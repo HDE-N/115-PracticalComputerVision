@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<!--
+  S14 網頁檢視器：?scene=<名稱> 載入 assets/<名稱>.json（初始視角、資訊）與 assets/<名稱>.splat（S14/export.py 產生）。
+  開啟方式：cd web && python -m http.server 8080 → http://localhost:8080/?scene=box_001（遠端用 ssh -L 8080:localhost:8080）
+
+  程式來源：
+    ① 外部（從 jsDelivr CDN 載入，未複製原始碼）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）
+       的 Viewer、addSplatScene、SceneFormat；three.js 0.160.0（MIT，GaussianSplats3D 的 peerDependency ≥ 0.160.0）
+    ② 本專題既有：S14/export.py 產生的 assets/<scene>.json、<scene>.splat
+    ③ 自行撰寫：參數讀取、載入流程、資訊框、錯誤顯示
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 沒有 ?scene= 時載入的場景；S14 產生 site/ 時會改成該場景 -->
+<meta name="default-scene" content="box_001">
+<title>3DGS 檢視器</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden;
+               font-family: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  #panel { position: fixed; top: 12px; left: 12px; z-index: 10; max-width: 340px; padding: 12px 14px;
+           background: rgba(20, 20, 20, 0.82); color: #eee; border-radius: 8px; font-size: 14px; line-height: 1.6; }
+  #panel h1 { margin: 0 0 6px; font-size: 16px; }
+  #panel .muted { color: #aaa; font-size: 12px; }
+  #panel .err { color: #ff8a80; white-space: pre-wrap; }
+  #panel table { border-collapse: collapse; }
+  #panel td { padding: 0 10px 0 0; vertical-align: top; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="panel"><h1 id="title">3DGS 檢視器</h1><div id="body">載入中…</div></div>
+
+<script>
+  // 模組載入失敗（例如連不到 CDN）時，下面的模組程式完全不會執行；20 秒後模組還沒開始執行就顯示提示
+  // （模組開始執行後的錯誤由模組自己顯示；模型下載較久不會觸發這個提示）
+  setTimeout(function () {
+    if (!window.__moduleLoaded) {
+      document.getElementById("body").innerHTML =
+        '<div class="err">20 秒內函式庫沒有載入完成。可能原因：\n' +
+        '1. 這台電腦連不到 cdn.jsdelivr.net（three.js / GaussianSplats3D 從 CDN 載入）\n' +
+        '2. 瀏覽器太舊，不支援 import map / ES module\n' +
+        '請按 F12 → Console，把紅字貼回。</div>';
+    }
+  }, 20000);
+</script>
+
+<script type="module">
+  import * as GaussianSplats3D from "@mkkellogg/gaussian-splats-3d";
+  window.__moduleLoaded = true;
+
+  const body = document.getElementById("body");
+  const defaultScene = document.querySelector('meta[name="default-scene"]')?.content || "box_001";
+  const scene = (new URLSearchParams(location.search).get("scene") || defaultScene).replace(/[^A-Za-z0-9_\-]/g, "");
+
+  function row(label, value) {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td"); a.textContent = label;
+    const b = document.createElement("td"); b.textContent = value;
+    tr.append(a, b);
+    return tr;
+  }
+
+  function showError(msg) {
+    window.__viewerError = true;
+    body.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "err";
+    d.textContent = msg;
+    body.append(d);
+  }
+
+  try {
+    const res = await fetch(`assets/${scene}.json`, { cache: "no-store" });
+    if (!res.ok) {
+      throw new Error(`找不到 assets/${scene}.json（HTTP ${res.status}）。\n請先在伺服器執行：python S14/export.py --scene ${scene}`);
+    }
+    const cfg = await res.json();
+
+    document.getElementById("title").textContent = cfg.scene + (cfg.description ? `：${cfg.description}` : "");
+    body.innerHTML = "";
+    const t = document.createElement("table");
+    t.append(row("高斯數", cfg.n_gaussians.toLocaleString()));
+    t.append(row("檔案", `${cfg.splat}（${cfg.size_mb} MB）`));
+    if (cfg.object_dims_mm) {
+      const [l, w, h] = cfg.object_dims_mm;
+      t.append(row("盒子（量測）", `${l} × ${w} × ${h} mm`));
+      t.append(row("盒子（實測）", cfg.object_measured_mm ? cfg.object_measured_mm.join(" × ") + " mm" : "未提供"));
+    }
+    body.append(t);
+    const hint = document.createElement("div");
+    hint.className = "muted";
+    hint.textContent = `左鍵旋轉、右鍵平移、滾輪縮放｜單位公尺、Y 朝上｜匯出 ${cfg.export_run}`;
+    body.append(hint);
+
+    // [引用] GaussianSplats3D Viewer：cameraUp / initialCameraPosition / initialCameraLookAt；
+    //        python -m http.server 不送 COOP/COEP 標頭，不能用 SharedArrayBuffer → sharedMemoryForWorkers: false，
+    //        README 建議同時 gpuAcceleratedSort: false
+    const viewer = new GaussianSplats3D.Viewer({
+      cameraUp: cfg.camera_up,
+      initialCameraPosition: cfg.position,
+      initialCameraLookAt: cfg.look_at,
+      sharedMemoryForWorkers: false,
+      gpuAcceleratedSort: false,
+    });
+    // [引用] GaussianSplats3D addSplatScene：format（SceneFormat.Splat）、splatAlphaRemovalThreshold、showLoadingUI、progressiveLoad
+    await viewer.addSplatScene(`assets/${cfg.splat}`, {
+      format: GaussianSplats3D.SceneFormat.Splat,
+      splatAlphaRemovalThreshold: cfg.alpha_threshold ?? 5,
+      showLoadingUI: true,
+      progressiveLoad: true,
+    });
+    viewer.start();
+    window.__viewerStarted = true;
+  } catch (e) {
+    console.error(e);
+    showError(`載入失敗：${e.message || e}\n（F12 → Console 有詳細訊息）`);
+  }
+</script>
+</body>
+</html>

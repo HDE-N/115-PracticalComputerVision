@@ -1,6 +1,6 @@
 # S14：網頁匯出與檢視（.splat + GaussianSplats3D）
 
-> 狀態：**計畫與程式已寫（2026-12-03），等待使用者執行**（依使用者要求，程式只由使用者執行）。
+> 狀態：**通過（2026-12-03，run_20261203_111127）**：使用者回報網頁可正常顯示、操作。第 2 版加入 `site/` 靜態網站輸出（使用者要求分享），等待使用者執行。
 
 ## 目標
 - 把 S12 的 `cleaned.ply` 轉成瀏覽器可直接載入的 `.splat`，大小 < 100 MB（場景門檻）。
@@ -56,6 +56,17 @@ cd web && python -m http.server 8080
    - 場景檔的 viewer 初始視角；
    - 顆數、檔案大小、匯出 run；
    - S11 的盒子尺寸（有的話）。
+6. **靜態網站 `site/`**（`export.site: true`；第 2 版，2026-12-03 使用者要求）：在 run 資料夾產生可直接部署的網站：
+   ```
+   output/14_export/<scene>/run_*/site/
+   ├── index.html            web/index.html 的副本，預設場景改成本場景（<meta name="default-scene">），網址不用加 ?scene=
+   ├── .nojekyll             讓 GitHub Pages 原樣提供檔案（不經過 Jekyll）
+   └── assets/
+       ├── <scene>.json      網頁設定（同 web/assets）
+       └── <scene>.splat     硬連結到本 run 的 .splat（不佔額外空間）
+   ```
+   - 檢查（門檻）：檔案都存在、`.splat` 大小相同、index.html 的預設場景確實改成本場景。
+   - 只在前面的門檻都通過時產生；log 印出複製到家目錄的指令。
 
 ## 網頁（`web/index.html`）
 - three.js **0.160.0**（GaussianSplats3D 0.4.7 的 peerDependency 為 `three >= 0.160.0`）與 GaussianSplats3D **0.4.7**，以 import map 從 jsDelivr 載入（`build/gaussian-splats-3d.module.js`）。
@@ -77,6 +88,7 @@ cd web && python -m http.server 8080
 | 讀回：位置最大差 ≤ `max_pos_err_m` | 門檻 | 欄位順序或型別錯了 |
 | 讀回：RGBA 最大差 ≤ `max_color_err`（0.5） | 門檻 | 顏色 / 不透明度換算錯了 |
 | 渲染：cleaned.ply vs .splat 的不透明區域 PSNR | 只列出 | .splat 捨棄高階 SH 與量化的畫質損失，請一起看 `render_compare.jpg` |
+| `site/` 輸出完整 | 門檻（`site: true` 時） | index.html、.nojekyll、assets/<scene>.json、.splat 都存在、大小正確，預設場景已改 |
 
 ## 輸出
 | 路徑 | 內容 |
@@ -85,6 +97,33 @@ cd web && python -m http.server 8080
 | `output/14_export/<scene>/run_*/render_compare.jpg` | 實拍 \| cleaned.ply \| .splat |
 | `output/14_export/<scene>/run_*/stats.json` 等 | 框架共用：顆數、大小、驗證結果、PSNR |
 | `web/assets/<scene>.splat`、`web/assets/<scene>.json` | 網頁使用（硬連結 / 設定；不上傳 GitHub） |
+| `output/14_export/<scene>/run_*/site/` | 可直接部署的靜態網站（見流程 6、下方「分享」） |
+
+## 分享（靜態網站，例：GitHub Pages）
+網站只需要 `site/` 裡的檔案。three.js 與 GaussianSplats3D 從 CDN 載入，主機不需要特別的標頭，任何靜態主機都可以。
+**另開一個 repo，不要放進課程 repo**：CLAUDE.md 規定 `.splat` 不上傳課程 repo。以下由使用者執行：
+```bash
+cp -r output/14_export/box_001/<run>/site ~/box001-site     # export.py 的 log 會印出完整路徑
+cd ~/box001-site
+git init && git add . && git commit -m "box_001 3DGS viewer"
+git branch -M main
+git remote add origin git@github.com:<帳號>/box001-3dgs.git  # 先在 GitHub 建立空的 public repo
+git push -u origin main
+```
+接著到 GitHub → Settings → Pages → Deploy from a branch → `main` / `(root)`。約 1–2 分鐘後網址為 `https://<帳號>.github.io/box001-3dgs/`。
+- 40.7 MB 低於 GitHub 單檔上限 100 MB，但超過 50 MB 的提醒線，推送時可能出現警告。
+- Cloudflare Pages 單檔上限 25 MiB，目前的檔案放不上去。
+- 公開前請確認模型中沒有個資，例如文件夾上的表格內容。public repo 的模型任何人都能下載。
+
+## 測試紀錄
+### 第 1 次：run_20261203_111127（box_001，輸入 S12 run_20261203_105257，**通過**）
+| 項目 | 結果 |
+|------|------|
+| .splat | 1,273,256 顆、**40.74 MB**（≤ 100 MB），依重要度排序 |
+| 讀回 | 位置最大差 0；RGBA 最大差 0.49999（≤ 0.5）；四元數量化旋轉誤差中位數 0.43°、最大 0.87° |
+| 渲染比較（15 張測試視角，GPU） | 不透明區域 PSNR vs 實拍：cleaned.ply 25.03 → .splat 23.61 dB（−1.42 dB）；.splat vs cleaned.ply：不透明區域 27.61 dB、整張 31.40 dB |
+| `render_compare.jpg` | .splat 與 cleaned.ply 幾乎看不出差別；下降來自捨棄高階 SH，視角相關的反光與亮度變化消失 |
+| 網頁 | 使用者回報成功：可顯示、旋轉、縮放 |
 
 ## 通過條件
 大小與 3 項讀回驗證都通過（結束碼 0，更新 `latest.txt`）。之後由使用者在瀏覽器確認：可以旋轉、縮放，盒子方向正確（Y 朝上，桌面水平）。
@@ -96,7 +135,7 @@ cd web && python -m http.server 8080
 | 參考格式 | `.splat` 欄位排列與排序方式依 antimatter15/splat 的 `convert.py`（github.com/antimatter15/splat，MIT），本檔以 NumPy 重寫 |
 | 外部套件 | NumPy；gsplat v1.5.3 `rasterization`（經 `common/core/gs_render.py`，GPU 渲染比較）；OpenCV（檢查圖） |
 | 本專題既有模組 | `common/core/gs_ply.py`、`common/core/gs_render.py`、`common/core/colmap_txt.py`、`common/core/step.py`、`common/core/io_utils.py` |
-| 本檔自行撰寫 | .splat 寫出與讀回驗證、.splat → Gaussians 轉換、渲染比較、網頁設定 json、`web/index.html` 的載入流程與資訊框 |
+| 本檔自行撰寫 | .splat 寫出與讀回驗證、.splat → Gaussians 轉換、渲染比較、網頁設定 json、`site/` 靜態網站打包與檢查、`web/index.html` 的載入流程、預設場景（`<meta name="default-scene">`）與資訊框 |
 
 ## GPU
 | 部分 | 裝置 |

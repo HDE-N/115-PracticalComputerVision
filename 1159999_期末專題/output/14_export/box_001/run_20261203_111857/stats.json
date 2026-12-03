@@ -1,0 +1,59 @@
+{
+  "input_run": "run_20261203_105257",
+  "n_gaussians": 1273256,
+  "splat": "box_001.splat",
+  "splat_mb": 40.744192,
+  "sorted_by_importance": true,
+  "readback": {
+    "pos_err_m": 0.0,
+    "rgba_err": 0.4999997317790985,
+    "rot_err_deg_median": 0.4330744467651187,
+    "rot_err_deg_max": 0.8713734359560741
+  },
+  "render_compare": {
+    "n_views": 15,
+    "psnr_opaque_ply_vs_gt": 25.029779826432193,
+    "psnr_opaque_splat_vs_gt": 23.60773593121079,
+    "psnr_opaque_splat_vs_ply": 27.612500393620987,
+    "psnr_full_splat_vs_ply": 31.40059412861481,
+    "opaque_ratio": 0.32042414557840065,
+    "opaque_alpha": 0.99
+  },
+  "web_assets": "web/assets",
+  "web_config": {
+    "scene": "box_001",
+    "description": "放在桌上的一個盒子（P0 小規模試行）",
+    "splat": "box_001.splat",
+    "n_gaussians": 1273256,
+    "size_mb": 40.7,
+    "export_run": "run_20261203_111857",
+    "source_run": "run_20261203_105257",
+    "created": "2026-12-03T11:19:01",
+    "camera_up": [
+      0,
+      1,
+      0
+    ],
+    "position": [
+      0.45,
+      0.35,
+      0.45
+    ],
+    "look_at": [
+      0.0,
+      0.02,
+      0.0
+    ],
+    "alpha_threshold": 5,
+    "object_dims_mm": [
+      212.5,
+      140.9,
+      103.2
+    ],
+    "object_measured_mm": null
+  },
+  "site": "output/14_export/box_001/run_20261203_111857/site",
+  "gpu_used": {
+    "render": true
+  }
+}

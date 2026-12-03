@@ -13,6 +13,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 沒有 ?scene= 時載入的場景；S14 產生 site/ 時會改成該場景 -->
+<meta name="default-scene" content="box_001">
 <title>3DGS 檢視器</title>
 <style>
   html, body { margin: 0; height: 100%; background: #111; overflow: hidden;
@@ -58,7 +60,8 @@
   window.__moduleLoaded = true;
 
   const body = document.getElementById("body");
-  const scene = (new URLSearchParams(location.search).get("scene") || "box_001").replace(/[^A-Za-z0-9_\-]/g, "");
+  const defaultScene = document.querySelector('meta[name="default-scene"]')?.content || "box_001";
+  const scene = (new URLSearchParams(location.search).get("scene") || defaultScene).replace(/[^A-Za-z0-9_\-]/g, "");
 
   function row(label, value) {
     const tr = document.createElement("tr");

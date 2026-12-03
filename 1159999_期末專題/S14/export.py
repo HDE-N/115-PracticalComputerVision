@@ -12,6 +12,8 @@
 輸出：
   output/14_export/<scene>/run_*/<scene>.splat、render_compare.jpg、stats.json、checks.json、timing.json、config_used.yaml、run.log
   web/assets/<scene>.splat（硬連結，失敗時複製）、web/assets/<scene>.json（網頁設定：初始視角、資訊）——只在門檻通過時更新
+  run_*/site/：可直接部署的靜態網站（index.html 預設場景改為本場景、.nojekyll、assets/<scene>.json、assets/<scene>.splat 硬連結）
+              ——export.site: true 且門檻通過時產生；複製到課程 repo 以外的地方，再放上 GitHub Pages 等靜態主機
 
 範例：
   python S14/export.py --scene box_001
@@ -30,10 +32,11 @@ GPU：cleaned.ply / .splat 的渲染比較用 GPU（gsplat）；沒有 GPU 時�
      - common/core/gs_ply.py：read_ply、Gaussians、SH_C0；common/core/gs_render.py：GaussianRenderer、psnr（S12 新增）
      - common/core/colmap_txt.py：read_model；common/core/step.py、common/core/io_utils.py
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
-     - .splat 寫出與讀回驗證、.splat → Gaussians 轉換、渲染比較、網頁設定 json
+     - .splat 寫出與讀回驗證、.splat → Gaussians 轉換、渲染比較、網頁設定 json、site/ 靜態網站打包與檢查
 """
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -221,11 +224,55 @@ def main() -> int:
     else:
         log.warning("門檻未通過：不更新 web/assets/")
 
+    # ---- 5. 靜態網站 site/（可直接部署；只在門檻通過時）
+    site_dir = None
+    if passed and P_.get("site", True):
+        with step.stage("產生 site/"):
+            site_dir = build_site(web_assets.parent / "index.html", run, key, out, web_cfg)
+        ok_site, detail = check_site(site_dir, key, out)
+        step.check("site/ 輸出", ok_site, detail)
+        if ok_site:
+            log.info(f"靜態網站：{rel(site_dir, root)}/（{size_mb:.1f} MB）。部署：cp -r {rel(site_dir, root)} ~/{key}-site，"
+                     f"再放到 GitHub Pages 等靜態主機（步驟見 S14/README.md「分享」；不要放進課程 repo）")
+
     return step.finish({"input_run": s12.name, "n_gaussians": int(len(arr)), "splat": out.name, "splat_mb": size_mb,
                         "sorted_by_importance": sort, "readback": {"pos_err_m": pos_err, "rgba_err": col_err,
                                                                    "rot_err_deg_median": rot_med, "rot_err_deg_max": rot_max},
                         "render_compare": cmp, "web_assets": rel(web_assets, root) if passed else None, "web_config": web_cfg,
+                        "site": rel(site_dir, root) if site_dir else None,
                         "gpu_used": {"render": bool(has_gpu and ok_len)}})
+
+
+META_RE = re.compile(r'(<meta name="default-scene" content=")[^"]*(">)')
+
+
+def build_site(index_src: Path, run: Path, key: str, splat: Path, web_cfg: dict) -> Path:
+    """run/site/：index.html（預設場景改成 key）、.nojekyll、assets/<key>.json、assets/<key>.splat（硬連結）。"""
+    site = run / "site"
+    (site / "assets").mkdir(parents=True, exist_ok=True)
+    html = index_src.read_text(encoding="utf-8")
+    html, n = META_RE.subn(rf"\g<1>{key}\g<2>", html)
+    if n != 1:
+        raise RuntimeError(f"{index_src} 中找不到唯一的 <meta name=\"default-scene\">（找到 {n} 個）")
+    (site / "index.html").write_text(html, encoding="utf-8")
+    (site / ".nojekyll").write_text("", encoding="utf-8")
+    save_json(site / "assets" / f"{key}.json", web_cfg)
+    link_or_copy(splat, site / "assets" / f"{key}.splat")
+    return site
+
+
+def check_site(site: Path, key: str, splat: Path) -> tuple[bool, str]:
+    need = [site / "index.html", site / ".nojekyll", site / "assets" / f"{key}.json", site / "assets" / f"{key}.splat"]
+    missing = [rel(p, site) for p in need if not p.exists()]
+    if missing:
+        return False, f"缺少 {missing}"
+    if (site / "assets" / f"{key}.splat").stat().st_size != splat.stat().st_size:
+        return False, ".splat 大小與匯出檔不同"
+    m = META_RE.search((site / "index.html").read_text(encoding="utf-8"))
+    if not m or f'content="{key}"' not in m.group(0):
+        return False, "index.html 的預設場景沒有改成本場景"
+    files = sum(1 for p in site.rglob("*") if p.is_file())
+    return True, f"{files} 個檔案（index.html、.nojekyll、assets/{key}.json、assets/{key}.splat），預設場景 {key}"
 
 
 def fmt_e(v) -> str:
