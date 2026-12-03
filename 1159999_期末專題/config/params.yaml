@@ -113,3 +113,5 @@ export:                       # S14（輸入：S12 的 cleaned.ply）
   max_color_err: 0.5          # （門檻）讀回的 RGBA 與原值（0–255 浮點）最大差；量化到整數最多差 0.5
   render_views: 4             # 檢查圖「實拍 | cleaned.ply | .splat」的測試視角張數（GPU 渲染）
   splat_alpha_threshold: 5    # 網頁載入時忽略 alpha < 此值（0–255）的高斯（GaussianSplats3D splatAlphaRemovalThreshold）
+  site: true                  # 另外輸出可直接部署的靜態網站 run_*/site/（index.html、assets/<scene>.json、.splat 硬連結、.nojekyll）；
+                              # site/index.html 的預設場景改成本場景，網址不用加 ?scene=；複製到別處即可放上 GitHub Pages 等靜態主機

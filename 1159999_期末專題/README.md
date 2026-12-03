@@ -50,7 +50,7 @@
 | S10 | 3DGS 訓練 | `S10/train.py` | **使用者接受（2026-12-03）**：PSNR 22.63 dB < 28 dB（背景漂浮物、拍攝時電線移動），SSIM / LPIPS / 時間通過；門檻不變（[S10/README.md](S10/README.md)） |
 | S12 | 模型清理 | `S12/cleanup.py` | **通過（2026-12-03，run_20261203_105257）**：1.27M 高斯、.splat 約 40.7 MB、不透明區域 PSNR +0.90 dB、檢查全部 OK、55 秒。過程：第 2 次通過門檻（49 秒）但有警告，物體區域 PSNR −2.27 dB，第 3 次加 SOR 尺寸保護後盒面黑斑消失；剩下的 −3.54 dB 來自裁切切到桌面；crop 底面改為 −0.03 m 後（第 4 次）物體區域 −4.54 dB、不透明區域 +0.90 dB；檢查改用不透明區域 PSNR（使用者同意），等待第 5 次確認（[S12/README.md](S12/README.md)） |
 | S11 | 評估 | `S11/evaluate.py` | **通過（2026-12-03）**：盒子量測 212.5 × 140.9 × 103.2 mm（尚無實測值，尺寸門檻跳過）；目標除 PSNR（使用者接受）外皆達成（[S11/README.md](S11/README.md)） |
-| S14 | 網頁匯出與檢視 | `S14/export.py`、`web/index.html` | **計畫與程式已寫（2026-12-03），等待使用者執行**（[S14/README.md](S14/README.md)） |
+| S14 | 網頁匯出與檢視 | `S14/export.py`、`web/index.html` | **通過（2026-12-03）**：.splat 40.7 MB，網頁可正常顯示；第 2 版加入可直接部署的 `site/` 靜態網站輸出（[S14/README.md](S14/README.md)） |
 | — | 一鍵執行 S6–S14 | `run_pipeline.py` | 待實作 |
 
 ---
@@ -279,6 +279,7 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
 | `output/11_eval/<scene>/run_*/measure_check.jpg`、`components.csv` | jpg / csv | 盒子量測檢查圖（俯視外接矩形、側視高度）；前幾大物體列表 |
 | `output/14_export/<scene>/run_*/<scene>.splat`、`render_compare.jpg` | splat / jpg | 網頁模型；實拍 \| cleaned.ply \| .splat 渲染對照 |
 | `web/assets/<scene>.splat`、`<scene>.json` | splat / json | 網頁使用的模型（硬連結）與設定（初始視角、資訊） |
+| `output/14_export/<scene>/run_*/site/` | 靜態網站 | 可直接部署（GitHub Pages 等）：index.html（預設本場景）、assets/、.nojekyll；部署方式見 S14/README.md「分享」 |
 
 每個 run 資料夾都有 `config_used.yaml`、`run.log`、`stats.json`、`checks.json`、`timing.json`；各步驟資料夾的 `latest.txt` 記錄目前採用的 run。
 
@@ -312,6 +313,8 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
   - **盒子量測 長 212.5、寬 140.9、高 103.2 mm**（cleaned.ply 中高於桌面 1 cm 的不透明高斯，最大一團 70,332 顆）。
   - 實測尺寸尚未提供，誤差待補。
   - S6–S12 合計 19.0 分鐘（S10 訓練 16.6 分鐘）。
+- 網頁匯出（S14，2026-12-03，run_20261203_111127）：.splat 1,273,256 顆、40.7 MB（< 100 MB），讀回驗證通過。
+  不透明區域 PSNR cleaned.ply 25.03 → .splat 23.61 dB（.splat 捨棄高階 SH）；瀏覽器可正常顯示、旋轉、縮放 → **通過**
 
 ---
 
