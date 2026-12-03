@@ -2,8 +2,22 @@
 # 結果未達門檻時不會更新 latest.txt；請先找原因，不要直接放寬門檻。
 # 場景可在 config/scenes/<scene>.yaml 的 params_override 覆寫（例：物品場景的畫質門檻較高）。
 
-calib:                        # S3（實際門檻沿用 1151125 config/params.yaml 的 intrinsic / extrinsic）
-  max_baseline_err_pct: 2.0   # rig 相機間距：標定值 vs 實測值
+calib:                        # S3（Pi 端標定 common/pi_calib.py；門檻沿用 1151125 config/params.yaml 的 intrinsic / extrinsic）
+  max_baseline_err_pct: 2.0   # rig 相機間距：標定值 vs 實測值（實測值填在 config/pi.yaml rig_measured_baseline_mm）
+  intrinsic:                  # 各相機內參（calibrateCamera）
+    min_corners: 6            # 單張照片最少角點數
+    min_images: 10            # 最少採用照片數
+    max_rms_px: 0.5           # RMS 重投影誤差門檻
+    reject_worst: true        # RMS 超過門檻時逐張剔除誤差最大的照片後重算
+    max_reject_ratio: 0.2     # 最多自動剔除的比例
+    coverage_grid: [8, 6]     # 涵蓋率的格數（寬, 高）
+    min_coverage: 0.6         # 涵蓋率低於此值時警告（提醒補拍畫面四角）
+  extrinsic:                  # rig 外參（stereoCalibrate，固定內參）
+    min_common_corners: 6     # 一組中兩台共同看到的最少角點數
+    min_pairs: 5              # 最少採用組數
+    max_rms_px: 1.0           # 外參 RMS 門檻
+    reject_worst: true
+    max_reject_ratio: 0.2
 
 ingest:                       # S6
   require_all_cams: true      # 每組都要有所有相機的影像

@@ -124,25 +124,192 @@ def v4l2_get(device: str, names: list[str]) -> dict:
     return out_vals
 
 
-def wanted_controls(cfg: dict, profile: str | None) -> dict:
+def profile_camera_overrides(cfg: dict, profile: str | None, cam_id: int | None) -> dict:
+    """profiles.<profile>.cameras.<cam_id> 的個別覆寫（例如每台相機自己的 focus_absolute）。"""
+    if not profile or cam_id is None:
+        return {}
+    cams = ((cfg.get("profiles") or {}).get(profile) or {}).get("cameras") or {}
+    return dict(cams.get(cam_id) or cams.get(str(cam_id)) or {})
+
+
+def wanted_controls(cfg: dict, profile: str | None, cam_id: int | None = None) -> dict:
+    """要套用的控制項：controls → profiles.<profile>（不含 cameras）→ profiles.<profile>.cameras.<cam_id>。"""
     ctrls = dict(cfg.get("controls") or {})
     if profile:
         profiles = cfg.get("profiles") or {}
         if profile not in profiles:
             raise ValueError(f"config/pi.yaml 沒有對焦設定檔 {profile}（可用：{list(profiles)}）")
-        ctrls.update(profiles[profile] or {})
+        ctrls.update({k: v for k, v in (profiles[profile] or {}).items() if k != "cameras"})
+        ctrls.update(profile_camera_overrides(cfg, profile, cam_id))
     return ctrls
 
 
-def apply_controls(device: str, cfg: dict, profile: str | None) -> dict:
-    """套用共同控制項 + 設定檔，讀回比對。回傳 {"wanted", "readback", "errors", "mismatch"}。"""
-    wanted = wanted_controls(cfg, profile)
+def apply_controls(device: str, cfg: dict, profile: str | None, cam_id: int | None = None) -> dict:
+    """套用共同控制項 + 設定檔（+ 該相機的個別覆寫），讀回比對。回傳 {"wanted", "readback", "errors", "mismatch"}。"""
+    wanted = wanted_controls(cfg, profile, cam_id)
     errors = v4l2_set(device, wanted)
     time.sleep(0.2)
     readback = v4l2_get(device, list(wanted))
     mismatch = {k: {"wanted": int(v), "readback": readback.get(k)}
                 for k, v in wanted.items() if v is not None and readback.get(k) != int(v)}
     return {"wanted": wanted, "readback": readback, "errors": errors, "mismatch": mismatch}
+
+
+# ---------------------------------------------------------------- 軟體自動對焦（相機內建 AF 不可靠、也不回報鏡頭位置）
+def frame_sharpness(cam: "Camera", t_after: float, n: int = 2, timeout: float = 2.0) -> float | None:
+    """t_after 之後 n 張影格的中央清晰度中位數（1/2 尺寸，與 set_controls 掃描相同）。"""
+    vals = []
+    for f in cam.frames_after(t_after, n, timeout):
+        img = decode_reduced(f.data, 2)
+        if img is not None:
+            vals.append(sharpness(img))
+    return float(np.median(vals)) if vals else None
+
+
+def software_autofocus(cams: list, coarse_step: int = 50, fine_half: int = 40, fine_step: int = 5,
+                       settle_s: float = 0.7, vmin: int = 0, vmax: int = 1023, progress=None) -> dict:
+    """以對比度掃描找出每台相機最清晰的 focus_absolute，並鎖定在該值（手動對焦）。
+
+    粗掃 vmin..vmax（間隔 coarse_step，所有相機同步移動）→ 各相機在最佳值 ±fine_half 細掃（間隔 fine_step）
+    → 設定為最佳值並驗證。progress(done, total, text) 用於回報進度。
+    回傳 {cam_id: {"best", "peak_sharpness", "final_sharpness", "coarse": [[v, s]], "fine": [[v, s]], "warnings"}}。
+    """
+    for c in cams:
+        v4l2_set(c.device, {"focus_automatic_continuous": 0})
+    coarse = list(range(vmin, vmax + 1, coarse_step))
+    curves: dict[int, dict[str, list]] = {c.cam_id: {"coarse": [], "fine": []} for c in cams}
+    fine_lists: dict[int, list[int]] = {}
+
+    def measure(values: dict[int, int], kind: str, extra: float = 0.0) -> None:
+        for c in cams:
+            if c.cam_id in values:
+                v4l2_set(c.device, {"focus_absolute": values[c.cam_id]})
+        time.sleep(settle_s + extra)
+        t = time.monotonic()
+        for c in cams:
+            if c.cam_id in values:
+                curves[c.cam_id][kind].append([values[c.cam_id], frame_sharpness(c, t)])
+
+    def best_of(cid: int) -> tuple[int, float]:
+        pts = [p for k in ("coarse", "fine") for p in curves[cid][k] if p[1] is not None]
+        v, s = max(pts, key=lambda p: p[1]) if pts else (vmin, 0.0)
+        return int(v), float(s)
+
+    total = len(coarse)
+    for i, v in enumerate(coarse):
+        measure({c.cam_id: v for c in cams}, "coarse", extra=0.8 if i == 0 else 0.0)
+        if progress:
+            progress(i + 1, total + 2 * fine_half // fine_step + 2, f"粗掃 focus={v}")
+    for c in cams:
+        b, _ = best_of(c.cam_id)
+        fine_lists[c.cam_id] = [v for v in range(max(vmin, b - fine_half), min(vmax, b + fine_half) + 1, fine_step)]
+    n_fine = max(len(v) for v in fine_lists.values())
+    for i in range(n_fine):
+        measure({cid: lst[i] for cid, lst in fine_lists.items() if i < len(lst)}, "fine", extra=0.8 if i == 0 else 0.0)
+        if progress:
+            progress(total + i + 1, total + n_fine + 1, "細掃 " + "、".join(
+                f"cam{cid}={lst[i]}" for cid, lst in fine_lists.items() if i < len(lst)))
+
+    result = {}
+    best = {c.cam_id: best_of(c.cam_id) for c in cams}
+    for c in cams:   # 從略遠處回到最佳值，再驗證
+        v4l2_set(c.device, {"focus_absolute": max(vmin, best[c.cam_id][0] - fine_half)})
+    time.sleep(settle_s)
+    for c in cams:
+        v4l2_set(c.device, {"focus_absolute": best[c.cam_id][0]})
+    time.sleep(settle_s + 0.5)
+    t = time.monotonic()
+    for c in cams:
+        v, peak = best[c.cam_id]
+        final = frame_sharpness(c, t, n=3)
+        coarse_vals = [s for _, s in curves[c.cam_id]["coarse"] if s is not None]
+        warns = []
+        if coarse_vals and peak < 3 * min(coarse_vals):
+            warns.append("清晰度曲線太平（畫面中央缺少紋理或物體太遠），結果可能不可靠")
+        if v in (vmin, vmax):
+            warns.append(f"最佳值在掃描邊界 {v}，物體可能超出對焦範圍")
+        if final is not None and peak > 0 and final < 0.85 * peak:
+            warns.append(f"鎖定後清晰度 {final:.0f} 低於掃描峰值 {peak:.0f} 的 85%（物體或相機移動？），建議重做")
+        readback = v4l2_get(c.device, ["focus_absolute"]).get("focus_absolute")
+        if readback != v:
+            warns.append(f"focus_absolute 讀回 {readback}，與設定 {v} 不同")
+        result[c.cam_id] = {"best": v, "peak_sharpness": round(peak, 1),
+                            "final_sharpness": round(final, 1) if final is not None else None,
+                            "readback": readback, "coarse": curves[c.cam_id]["coarse"],
+                            "fine": curves[c.cam_id]["fine"], "warnings": warns}
+    if progress:
+        progress(1, 1, "完成")
+    return result
+
+
+def write_profile_camera_controls(path: Path, profile: str, per_cam: dict[int, dict], note: str = "") -> None:
+    """把每台相機的控制項寫入 pi.yaml 的 profiles.<profile>.cameras（以文字方式修改，保留其他內容與註解）。
+
+    寫入後重新讀取驗證；驗證失敗時還原原檔並丟出錯誤。
+    """
+    path = Path(path)
+    original = path.read_text(encoding="utf-8-sig")
+    lines = original.splitlines()
+
+    def indent(s: str) -> int:
+        return len(s) - len(s.lstrip(" "))
+
+    def block_end(start: int, parent_indent: int) -> int:
+        """start 行之後第一個縮排 <= parent_indent 的非空白、非註解行。"""
+        for j in range(start + 1, len(lines)):
+            s = lines[j]
+            if s.strip() and not s.lstrip().startswith("#") and indent(s) <= parent_indent:
+                return j
+        return len(lines)
+
+    p_idx = next((i for i, s in enumerate(lines) if re.match(r"^profiles:\s*(#.*)?$", s)), None)
+    if p_idx is None:
+        raise ValueError(f"{path} 沒有 profiles 區塊")
+    p_end = block_end(p_idx, 0)
+    prof_idx = next((i for i in range(p_idx + 1, p_end)
+                     if re.match(rf"^\s+{re.escape(profile)}:\s*(#.*)?$", lines[i])), None)
+    if prof_idx is None:
+        raise ValueError(f"{path} 的 profiles 沒有 {profile}")
+    pi_ = indent(lines[prof_idx])
+    prof_end = block_end(prof_idx, pi_)
+    child = pi_ + 2
+    for i in range(prof_idx + 1, prof_end):   # 實際的子項縮排
+        if lines[i].strip() and not lines[i].lstrip().startswith("#"):
+            child = indent(lines[i])
+            break
+    pad = " " * child
+    comment = "# 各相機個別覆寫" + (f"（{note}）" if note else "")
+    new_block = [f"{pad}cameras:".ljust(39) + comment]
+    for cid in sorted(per_cam):
+        body = ", ".join(f"{k}: {int(v)}" for k, v in per_cam[cid].items())
+        new_block.append(f"{pad}  {cid}: {{{body}}}")
+    cam_idx = next((i for i in range(prof_idx + 1, prof_end)
+                    if indent(lines[i]) == child and re.match(r"^\s*cameras:", lines[i])), None)
+    if cam_idx is not None:
+        cam_end = block_end(cam_idx, child)
+        while cam_end > cam_idx + 1 and not lines[cam_end - 1].strip():   # 保留區塊後的空行
+            cam_end -= 1
+        lines[cam_idx:cam_end] = new_block
+    else:
+        last = max([i for i in range(prof_idx, prof_end) if lines[i].strip()] or [prof_idx])
+        lines[last + 1:last + 1] = new_block
+
+    text = "\n".join(lines) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    write_bytes_fsync(tmp, text.encode("utf-8"))
+    try:
+        cfg = load_yaml(tmp)
+        for cid, ctrls in per_cam.items():
+            got = profile_camera_overrides(cfg, profile, int(cid))
+            if any(int(got.get(k, -10**9)) != int(v) for k, v in ctrls.items()):
+                raise ValueError(f"驗證失敗：cam{cid} 讀回 {got}")
+        if yaml.safe_load(original) and set(cfg) != set(yaml.safe_load(original)):
+            raise ValueError("驗證失敗：寫入後頂層設定項目改變")
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
 
 
 # ---------------------------------------------------------------- 供電、溫度

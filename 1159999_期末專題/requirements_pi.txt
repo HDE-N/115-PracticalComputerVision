@@ -3,6 +3,7 @@
 numpy
 opencv-python-headless>=4.8   # 4.7 起 cv2.aruco 在主套件中（標定模式顯示角點數）；Pi 不需要 GUI
 pyyaml
+flask>=3.0                   # S1/cam_web.py 網頁預覽 / 拍照工具（其他 Pi 腳本不需要）
 # 選用：實體按鈕 / 蜂鳴器（config/pi.yaml gpio）
 # gpiozero
 # lgpio

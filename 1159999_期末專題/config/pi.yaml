@@ -34,9 +34,18 @@ controls:
 
 # 對焦設定檔（僅能軟體對焦）：每個設定檔各做一次 S3 標定
 # 對焦值與距離的關係待實測：用 S1/set_controls.py --sweep focus_absolute 找最清晰的值
+# 每台相機可個別覆寫（優先於上面的共用值），由 S1/cam_web.py「自動對焦並鎖定」→「寫入 pi.yaml」自動產生：
+#   object:
+#     focus_absolute: 300
+#     cameras:
+#       0: {focus_absolute: 150}
+#       1: {focus_absolute: 140}
 profiles:
   object:                              # 物品（約 0.5–1 m）
     focus_absolute: 300
+    cameras:                           # 各相機個別覆寫（S1/cam_web.py 自動對焦 2026-12-02 15:59）
+      0: {focus_absolute: 150}
+      1: {focus_absolute: 150}
   room:                                # 教室（約 2–3 m）
     focus_absolute: 100
   outdoor:                             # 建築外觀（遠景）
@@ -65,4 +74,5 @@ gpio:                                  # 選用：實體按鈕 / 蜂鳴器（BCM
   button_pin: null
   buzzer_pin: null
 
-board_yaml: board.yaml                 # 標定模式顯示 ChArUco 角點數用（相對於 config/）
+board_yaml: board.yaml                 # 標定模式的 ChArUco 板設定（相對於本檔所在資料夾）
+rig_measured_baseline_mm: null         # 游標卡尺實測的兩台相機鏡頭中心距離（mm），S3 驗證基線用；網頁上也可輸入

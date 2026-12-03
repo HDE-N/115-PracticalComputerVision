@@ -40,7 +40,7 @@
 |------|------|------|------|
 | S1 | 相機與環境檢查、鎖定相機參數 | `S1/check_cameras.py`、`S1/set_controls.py`、`S1/check_env.py` | **完成，等待實機驗證**（[S1/README.md](S1/README.md)） |
 | S2 | 行動供電燒機測試 | `S2/check_power.py` | 已寫，S1 通過後驗證（[S2/README.md](S2/README.md)） |
-| S3 | 相機標定（內參 + rig 外參） | `S5/capture_rig.py --mode calib`、`S3/calib.py` | Pi 端已寫；calib.py 待實作 |
+| S3 | 相機標定（內參 + rig 外參） | `S5/capture_rig.py --mode calib` + `common/pi_calib.py`（Pi 上拍完立即計算） | **通過（2026-12-02）**：外參 0.93 px、基線誤差 0.22%（[S3/README.md](S3/README.md)） |
 | S5 | 同步拍攝 | `S5/capture_rig.py` | 已寫，S1、S2 通過後驗證（[S5/README.md](S5/README.md)） |
 | S6 | 資料匯入與完整性檢查 | `S6/ingest.py` | 待實作 |
 | S7 | 影像前處理（模糊、重複、曝光） | `S7/preprocess.py` | 待實作 |
@@ -60,7 +60,7 @@
 | 技術 | 用在 | 為什麼這樣做 | 來源 / 論文 |
 |------|------|-------------|-------------|
 | ChArUco 標定、平面標定法 | S3 內參 | 有編碼的標定板，局部入鏡也能辨識角點；沿用 1151125 | Zhang, TPAMI 2000 [11]；Garrido-Jurado et al., Pattern Recognition 2014 [12]；OpenCV `cv2.aruco` |
-| solvePnP + 最大生成樹 + Bundle Adjustment | S3 rig 外參 | 求兩台相機的相對位姿並最小化重投影誤差；沿用 1151125 | Triggs et al., BA；Hartley & Zisserman [21] |
+| stereoCalibrate（固定內參） | S3 rig 外參 | 最小化兩台相機的重投影誤差求相對位姿；2 台相機時與 1151125 的 solvePnP + BA 等價，且可在 Pi（OpenCV 5、無 scipy）上執行 | Triggs et al., BA；Hartley & Zisserman [21] |
 | 固定式 camera rig + 軟體同步 | S5 | 一次多拍一個角度；USB 相機無硬體同步，採停拍並挑時間差最小的影格組合 | — |
 | 保存 MJPEG 原始資料 | S5 | Pi 不解碼、不重新壓縮，CPU / 記憶體負擔最小、無二次壓縮損失 | V4L2 / OpenCV `CAP_PROP_CONVERT_RGB=0` |
 | Laplacian 變異數清晰度 | S7 | 快速剔除動態模糊與失焦影像 | — |
@@ -92,7 +92,7 @@
 | PyTorch | download.pytorch.org（cu128） | 2.11.0+cu128 | BSD | S10 |
 | GaussianSplats3D | github.com/mkkellogg/GaussianSplats3D（CDN） | （待填） | MIT | S14 |
 | SuperSplat | superspl.at（PlayCanvas） | 網頁版 | MIT | S12 手動清理 |
-| 1151125 標定程式 | 本倉庫 `../1151125_3D稀疏點雲` | — | — | S3 |
+| 1151125 標定程式 | 本倉庫 `../1151125_3D稀疏點雲` | — | — | S3 演算法參考（Pi 端以 OpenCV 內建函式重寫於 `common/pi_calib.py`） |
 
 ### 參考論文
 期刊論文（分區以學校 JCR 為準）：
@@ -137,9 +137,11 @@
 | `config/rig.yaml` | 相機內參與 rig 外參（S3 自動寫入，依對焦設定檔分組） |
 | `config/board.yaml` | ChArUco 標定板（自 1151125 複製） |
 | `config/scenes/book_001.yaml` | 場景設定：類型、對焦設定檔、對齊方式、裁切範圍、實測尺寸、門檻覆寫、網頁初始視角、拍攝計畫 |
-| `common/pi_common.py` | Pi 共用：V4L2 控制、相機讀取執行緒、同步挑選、供電 / 溫度 / SSD 檢查、fsync 寫檔 |
+| `common/pi_common.py` | Pi 共用：V4L2 控制、相機讀取執行緒、同步挑選、供電 / 溫度 / SSD 檢查、fsync 寫檔、軟體自動對焦 |
+| `common/pi_calib.py` | Pi 端標定（S3）：ChArUco 偵測、內參、rig 外參、每組誤差、寫入 `config/rig.yaml` |
 | `S1/set_controls.py` | 套用並讀回相機控制項；掃描對焦 / 曝光值 |
 | `S1/check_cameras.py` | 相機格式、同時串流 fps、掉幀、CPU、電壓（可測 4 台） |
+| `S1/cam_web.py`、`S1/cam_web.html` | Flask 網頁工具：即時串流、拍照 / 連拍（原始 MJPEG）、調整控制項並讀回、軟體自動對焦並鎖定（每台相機各自的對焦值寫入 `pi.yaml`） |
 | `S1/check_env.py` | 伺服器環境檢查：CUDA、PyTorch、gsplat（GPU 實測）、COLMAP、OpenCV、1151125 程式、硬碟空間 |
 | `S2/check_power.py` | 電池供電燒機測試 |
 | `S5/capture_rig.py` | 同步拍攝（場景 / 標定模式），網頁預覽與操作 |
@@ -165,13 +167,14 @@ python S1/set_controls.py --list                                   # 目前的�
 python S1/set_controls.py --profile object                         # 套用 controls + object 對焦，讀回比對
 python S1/set_controls.py --profile object --sweep focus_absolute --values 0:1023:100      # 找最清晰的對焦值
 python S1/set_controls.py --profile object --sweep exposure_time_absolute --values 65524,65526,65528,65530,65532
+python S1/cam_web.py --profile object                             # 網頁即時預覽、拍照、調控制項（http://<Pi IP>:8000）
 python S1/check_cameras.py --seconds 600                           # 2 台同時串流 10 分鐘
 python S1/check_cameras.py --all-usb --seconds 600                 # 測試 4 台
 
 # S2：燒機測試（以 PB-Y37 供電）
 python S2/check_power.py --minutes 30
 
-# S3：拍標定照片（ChArUco 板入鏡，畫面顯示每台的角點數）
+# S3：拍標定照片並在 Pi 上計算（網頁「執行標定」→ 看誤差、排除壞組、補拍 → 「寫入 config/rig.yaml」）
 python S5/capture_rig.py --mode calib --profile object
 
 # S5：拍攝場景（在 tmux 中執行）
@@ -190,8 +193,7 @@ python S5/capture_rig.py --scene book_001 --profile object --session <既有 ses
 # S1：環境檢查
 python S1/check_env.py
 
-# S3：標定計算（待實作）→ 寫入 config/rig.yaml 的 profiles.object
-python S3/calib.py --profile object --session <SSD 上的 calib_object/<session> 路徑>
+# S3：標定已在 Pi 上完成（S5/capture_rig.py --mode calib），config/rig.yaml 以 git / scp 帶到伺服器
 
 # 一鍵執行 S6–S14（待實作）
 python run_pipeline.py --scene book_001 --source ~/capture_in/book_001/<session>
@@ -239,7 +241,7 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
 | `.../session.json`、`session_summary.json` | json | 相機路徑、控制項設定與讀回、統計 |
 | `/mnt/ssd/3dgs_capture/_tests/` | csv / json / jpg | check_cameras、check_power、set_controls 掃描結果 |
 | `config/rig.yaml` | yaml | 各對焦設定檔的內參（COLMAP FULL_OPENCV）與 rig 外參（公尺） |
-| `output/03_calib/<profile>/run_*/` | — | 標定工作區與 1151125 程式的輸出 |
+| `/mnt/ssd/3dgs_capture/calib_<profile>/<session>/calib/run_*/` | json / csv / png | Pi 端標定結果：summary.json、per_group_errors.csv、角點分布圖 |
 | `output/06_ingest/<scene>/run_*/manifest.csv` | csv | 每張影像的 SHA-256、大小、狀態 |
 | `output/07_preprocess/<scene>/run_*/frames.csv` | csv | 每張影像的清晰度、亮度、保留與否、原因 |
 | `output/08_sfm/<scene>/run_*/undistorted/`、`sparse_txt/` | COLMAP | 去畸變影像與模型 |
@@ -256,9 +258,10 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
 
 ---
 
-## 實際數據（待補）
-- 相機設定：解析度、對焦值、曝光值（實測後填入）
-- 供電：整機功耗（USB 電流表）、燒機測試結果
+## 實際數據
+- 相機設定（2026-11-29，Pi 實測）：2048×1536 MJPG 30 fps；對焦 `object` 設定檔 cam0 = 150、cam1 = 140（軟體自動對焦，物體約 0.5–0.8 m）；曝光固定 256（曝光控制項無作用）、gain 0、白平衡 3。一般室內照明下 gain 0 仍有約 10–12% 像素過曝（白色物體），未達 < 1% 門檻
+- 串流（`check_cameras.py --seconds 600`，原廠電源）：2 台皆 29.84 fps、無效影格 0、重連 0、電壓不足 0、5V 最低 5.10 V、CPU 1.1%、記憶體 1536 MB、最高 49.6°C → **通過**
+- 供電：整機功耗（USB 電流表）、燒機測試結果（S2 尚未執行）
 - 標定：內參 RMS、外參誤差、基線計算值 vs 實測值
 - 書：拍攝組數與時間、註冊率、尺度誤差、PSNR / SSIM / LPIPS、尺寸誤差、各步驟耗時、模型大小
 

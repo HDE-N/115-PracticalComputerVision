@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pi 相機</title>
+<style>
+:root{--bg:#121417;--panel:#1c1f24;--line:#2d323a;--fg:#e6e8eb;--dim:#9aa3ad;--acc:#2fa46a;--warn:#e0a83a;--bad:#e5534b}
+*{box-sizing:border-box}
+body{margin:0;padding:12px 16px 40px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+h2{font-size:15px;margin:18px 0 8px;color:var(--dim);font-weight:600}
+button,select,input{font:inherit;color:var(--fg);background:#2a2f37;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer} button:hover{border-color:#4a525d} button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-size:18px;padding:10px 26px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.bar label{display:flex;gap:6px;align-items:center;color:var(--dim)}
+#status{color:var(--dim);font-size:13px;margin-top:8px}
+#msg{min-height:1.5em;margin:8px 0}
+.ok{color:#5fcf8f}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;margin-top:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+.card h3{margin:0 0 6px;font-size:15px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.view{position:relative;background:#000;border-radius:6px;overflow:hidden;aspect-ratio:4/3}
+.view img{width:100%;height:100%;object-fit:contain;display:block}
+.grid::before,.grid::after{content:"";position:absolute;inset:0;pointer-events:none}
+.grid::before{background:
+ linear-gradient(to right,transparent calc(33.33% - .5px),rgba(255,255,255,.35) 33.33%,transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.35) 66.66%,transparent calc(66.66% + .5px)),
+ linear-gradient(to bottom,transparent calc(33.33% - .5px),rgba(255,255,255,.35) 33.33%,transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.35) 66.66%,transparent calc(66.66% + .5px))}
+.grid::after{left:25%;top:25%;width:50%;height:50%;border:1px dashed rgba(255,220,0,.7)}
+.stats{font-size:13px;color:var(--dim);margin:6px 0;font-variant-numeric:tabular-nums}
+.stats b{color:var(--fg);font-weight:600}
+details{margin-top:6px} summary{cursor:pointer;color:var(--dim)}
+.ctrl{display:grid;grid-template-columns:minmax(0,190px) 1fr 64px;gap:8px;align-items:center;margin:4px 0;font-size:13px}
+.ctrl input[type=range]{width:100%;padding:0}
+.ctrl .rb{color:var(--dim);text-align:right;font-variant-numeric:tabular-nums}
+.ctrl.inactive span:first-child{color:#6c747e}
+.note{font-size:12px;color:var(--dim)}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.shot{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px;font-size:12px;color:var(--dim)}
+.shot img{width:100%;border-radius:4px;display:block;background:#000;aspect-ratio:4/3;object-fit:cover}
+.shot a{color:#8cc4ff}
+.af{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px}
+.af table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.af th,.af td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:middle}
+.af .tbl{overflow-x:auto}
+progress{width:min(100%,360px);height:12px;vertical-align:middle}
+svg.curve{width:180px;height:44px;display:block}
+textarea{width:100%;min-height:150px;background:#0d0f12;color:var(--fg);border:1px solid var(--line);border-radius:8px;font:12px/1.5 ui-monospace,Consolas,monospace;padding:8px}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <button class="primary" id="btnAll" onclick="capture('all')">拍照（全部，空白鍵）</button>
+  <label>連拍 <input id="burstN" type="number" min="1" max="500" value="10" style="width:70px"> 組，每
+    <input id="burstS" type="number" min="0.5" step="0.5" value="2" style="width:70px"> 秒</label>
+  <button id="btnBurst" onclick="toggleBurst()">開始連拍</button>
+</div>
+<div class="bar" style="margin-top:8px">
+  <label>預覽 <select id="scale" onchange="setStreams()">
+    <option value="8">1/8（省流量）</option><option value="4" selected>1/4</option><option value="2">1/2（細節）</option></select></label>
+  <label>fps <select id="fps" onchange="setStreams()"><option>5</option><option selected>10</option><option>15</option><option>30</option></select></label>
+  <label><input type="checkbox" id="grid" checked onchange="toggleGrid()"> 九宮格 + 中央 50% 框</label>
+  <label>對焦設定檔 <select id="profile"></select></label>
+  <button onclick="applyProfile()">套用 pi.yaml 設定</button>
+  <button id="btnAF" onclick="startAF()">自動對焦並鎖定</button>
+</div>
+<div class="af" id="afBox" hidden>
+  <div class="bar"><b>自動對焦（軟體對比度掃描）</b> <progress id="afProg" max="1" value="0"></progress> <span id="afText" class="note"></span></div>
+  <div class="tbl" id="afTable"></div>
+  <div class="bar" style="margin-top:8px">
+    <button id="btnAFSave" onclick="saveAF()" hidden>寫入 pi.yaml</button>
+    <span id="afSaveNote" class="note"></span>
+  </div>
+  <div class="note">掃描期間請勿移動相機與物體；清晰度以畫面中央 50%（黃色框）計算，請讓物體位於框內。對焦值會鎖定在相機上，按「寫入 pi.yaml」並確認後才會存檔。</div>
+</div>
+<div id="status"></div>
+<div id="msg"></div>
+
+<div class="cams" id="cams"></div>
+
+<h2>pi.yaml 設定片段（依目前讀回值產生，確認後手動貼回 config/pi.yaml）</h2>
+<textarea id="yaml" readonly></textarea>
+
+<h2>本次拍攝的照片 <span id="outdir" class="note"></span></h2>
+<div class="gallery" id="gallery"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let camIds = [], busy = false, burstTimer = null, burstLeft = 0, lastSnaps = -1;
+let ac = null;
+function tone(f, ms){ try{ ac = ac || new AudioContext(); const o = ac.createOscillator(), g = ac.createGain();
+  o.frequency.value = f; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => o.stop(), ms); }catch(e){} }
+function say(text, cls){ const m = $('msg'); m.className = cls || ''; m.textContent = text; }
+async function post(url, body){ const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}); return r.json(); }
+
+// ---------------------------------------------------------------- 相機卡片
+function buildCams(cams){
+  camIds = cams.map(c => c.id);
+  $('cams').innerHTML = cams.map(c => `
+    <div class="card">
+      <h3><span>cam${c.id} ${c.name ? '（' + c.name + '）' : ''} <span class="note">${c.size ? c.size.join('×') : ''}</span></span>
+        <span class="bar"><button onclick="capture([${c.id}])">只拍 cam${c.id}</button>
+        <a href="/frame/${c.id}.jpg"><button>下載目前原圖</button></a></span></h3>
+      <div class="view grid" id="view${c.id}"><img id="img${c.id}" alt="cam${c.id} 即時畫面"></div>
+      <div class="stats" id="st${c.id}"></div>
+      <details id="det${c.id}" ontoggle="if(this.open) loadControls(${c.id})">
+        <summary>控制項（v4l2-ctl）</summary>
+        <label class="note"><input type="checkbox" id="sync${c.id}" checked> 同時套用到全部相機</label>
+        <div id="ctrls${c.id}"></div>
+        <div class="note">曝光（exposure_time_absolute）範圍回報異常、驅動會夾到 256，亮度請用 gain 調整。白平衡、對焦要先關閉對應的自動模式才會生效。</div>
+      </details>
+    </div>`).join('');
+  setStreams(); toggleGrid();
+}
+function setStreams(){
+  const s = $('scale').value, f = $('fps').value;
+  camIds.forEach(id => { $('img' + id).src = `/stream/${id}?scale=${s}&fps=${f}&t=${Date.now()}`; });
+}
+function toggleGrid(){ camIds.forEach(id => $('view' + id).classList.toggle('grid', $('grid').checked)); }
+
+// ---------------------------------------------------------------- 控制項
+async function loadControls(id){
+  const list = await (await fetch('/api/controls/' + id)).json();
+  $('ctrls' + id).innerHTML = list.map(c => {
+    const inactive = (c.flags || []).includes('inactive');
+    let input;
+    if (c.type === 'bool') {
+      input = `<input type="checkbox" ${c.value ? 'checked' : ''} onchange="setCtrl(${id},'${c.name}',this.checked?1:0)">`;
+    } else if (c.type === 'menu' || c.type === 'intmenu') {
+      // 驅動只列出部分選項（例如 auto_exposure 只列 1: Manual Mode），目前值不在清單時也要列出
+      const menu = Object.assign({}, c.menu || {});
+      if (!Object.keys(menu).length) for (let k = c.min ?? 0; k <= (c.max ?? 0); k++) menu[k] = String(k);
+      if (!(String(c.value) in menu)) menu[c.value] = '（目前值）';
+      const opts = Object.entries(menu).sort((a, b) => a[0] - b[0])
+        .map(([k, v]) => `<option value="${k}" ${+k === c.value ? 'selected' : ''}>${k}: ${v}</option>`).join('');
+      input = `<select onchange="setCtrl(${id},'${c.name}',+this.value)">${opts}</select>`;
+    } else if (c.min !== undefined && c.max !== undefined && c.min <= c.max) {
+      input = `<input type="range" min="${c.min}" max="${c.max}" step="${c.step || 1}" value="${c.value}"
+        oninput="this.closest('.ctrl').querySelector('.rb').textContent=this.value"
+        onchange="setCtrl(${id},'${c.name}',+this.value)">`;
+    } else {
+      input = `<input type="number" value="${c.value}" style="width:110px" onchange="setCtrl(${id},'${c.name}',+this.value)">
+        <span class="note">範圍異常 min=${c.min} max=${c.max}</span>`;
+    }
+    return `<div class="ctrl ${inactive ? 'inactive' : ''}" title="${(c.flags || []).join(', ')}">
+      <span>${c.name}${inactive ? '（inactive）' : ''}</span><span>${input}</span><span class="rb" id="rb${id}_${c.name}">${c.value}</span></div>`;
+  }).join('') || '<div class="note">讀不到控制項</div>';
+}
+async function setCtrl(id, name, value){
+  const cams = $('sync' + id).checked ? 'all' : [id];
+  const r = await post('/api/control', {name, value, cams});
+  if (!r.ok) { say('設定失敗：' + r.error, 'bad'); return; }
+  const parts = Object.entries(r.result).map(([k, v]) => v.error ? `${k} ${v.error}` : `${k} 讀回 ${v.readback}`);
+  const bad = Object.values(r.result).some(v => v.error || v.readback !== value);
+  say(`${name}=${value}：${parts.join('，')}` + (bad ? '（與設定不同：可能需先關閉自動模式，或值超出範圍）' : ''), bad ? 'warn' : 'ok');
+  camIds.forEach(c => { if ($('det' + c).open) loadControls(c); });   // 自動模式切換會改變其他控制項的 inactive 狀態
+}
+async function applyProfile(){
+  const r = await post('/api/profile', {profile: $('profile').value});
+  say(r.message, r.ok ? 'ok' : 'warn');
+  camIds.forEach(c => { if ($('det' + c).open) loadControls(c); });
+}
+
+// ---------------------------------------------------------------- 拍照
+async function capture(cams){
+  if (busy) return false; busy = true; $('btnAll').disabled = true;
+  try {
+    const r = await post('/api/capture', {cams});
+    if (!r.ok) { say('拍照失敗：' + r.error, 'bad'); tone(220, 500); return false; }
+    const skew = r.files.length > 1 ? `，時間差 ${r.skew_ms} ms` : '';
+    if (r.warning) { say(`${r.snap}：${r.warning}`, 'warn'); tone(330, 400); }
+    else { say(`${r.snap} 完成：${r.files.join('、')}${skew}`, 'ok'); tone(880, 100); }
+    loadGallery();
+    return true;
+  } catch (e) { say('拍照失敗：與 Pi 的連線中斷', 'bad'); return false; }
+  finally { busy = false; $('btnAll').disabled = false; }
+}
+function toggleBurst(){
+  if (burstTimer) { stopBurst('已停止連拍'); return; }
+  burstLeft = Math.max(1, +$('burstN').value);
+  const ms = Math.max(0.5, +$('burstS').value) * 1000;
+  $('btnBurst').textContent = '停止連拍';
+  const step = async () => {
+    if (!burstTimer) return;
+    const ok = await capture('all');
+    burstLeft--;
+    if (!ok) { stopBurst('連拍中止（拍照失敗）'); return; }
+    if (burstLeft <= 0) { stopBurst('連拍完成'); return; }
+    $('btnBurst').textContent = `停止連拍（剩 ${burstLeft}）`;
+    burstTimer = setTimeout(step, ms);
+  };
+  burstTimer = setTimeout(step, 0);
+}
+function stopBurst(text){ clearTimeout(burstTimer); burstTimer = null; $('btnBurst').textContent = '開始連拍'; say(text, 'ok'); }
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) { e.preventDefault(); capture('all'); }
+});
+
+// ---------------------------------------------------------------- 照片
+async function loadGallery(){
+  const list = await (await fetch('/api/photos')).json();
+  $('gallery').innerHTML = list.flatMap(s => s.files.map(f => `
+    <div class="shot"><a href="/photos/${f}" target="_blank"><img loading="lazy" src="/photos/${f}?thumb=1" alt="${f}"></a>
+      ${f}<br>${s.time.slice(11, 19)}${s.files.length > 1 ? '，差 ' + s.skew_ms + ' ms' : ''}
+      · <a href="/photos/${f}?download=1">下載</a></div>`)).join('') || '<div class="note">尚未拍照</div>';
+}
+
+// ---------------------------------------------------------------- 自動對焦
+let afSeen = false, saveArmed = null;
+async function startAF(){
+  const r = await post('/api/autofocus', {profile: $('profile').value});
+  if (!r.ok) { say(r.error, 'bad'); return; }
+  afSeen = true; $('afBox').hidden = false; $('btnAFSave').hidden = true; $('afSaveNote').textContent = '';
+  say('自動對焦進行中（約 30 秒），請勿移動相機與物體…', '');
+}
+function curveSVG(r){
+  const pts = [...r.coarse, ...r.fine].filter(p => p[1] !== null).sort((a, b) => a[0] - b[0]);
+  if (!pts.length) return '';
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys) || 1;
+  const X = v => 4 + (v - x0) / ((x1 - x0) || 1) * 172, Y = s => 40 - s / y1 * 36;
+  return `<svg class="curve" viewBox="0 0 180 44" role="img" aria-label="清晰度曲線">
+    <polyline fill="none" stroke="#5fa8ff" stroke-width="1.5" points="${pts.map(p => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ')}"/>
+    <line x1="${X(r.best)}" x2="${X(r.best)}" y1="2" y2="42" stroke="#e0a83a" stroke-dasharray="2 2"/></svg>`;
+}
+function renderAF(af, focusCfg){
+  if (!afSeen && !af.running && !af.result) return;
+  afSeen = true; $('afBox').hidden = false;
+  $('afProg').max = af.total || 1; $('afProg').value = af.running ? af.done : (af.total || 1);
+  $('afText').textContent = af.error ? '失敗：' + af.error : (af.running ? af.text : (af.result ? '完成（設定檔 ' + af.profile + '）' : ''));
+  $('btnAF').disabled = af.running;
+  if (af.result) {
+    $('afTable').innerHTML = `<table><tr><th>相機</th><th>最佳 focus</th><th>峰值清晰度</th><th>鎖定後清晰度</th><th>pi.yaml 目前值</th><th>清晰度曲線（0–1023）</th><th>警告</th></tr>` +
+      Object.entries(af.result).map(([k, r]) => `<tr><td>${k}</td><td><b>${r.best}</b></td><td>${r.peak_sharpness}</td><td>${r.final_sharpness}</td>
+        <td>${focusCfg[k] ?? '-'}</td><td>${curveSVG(r)}</td><td class="${r.warnings.length ? 'warn' : 'ok'}">${r.warnings.join('<br>') || '無'}</td></tr>`).join('') + '</table>';
+    $('btnAFSave').hidden = af.saved;
+    if (af.saved) $('afSaveNote').innerHTML = '<span class="ok">已寫入 pi.yaml</span>';
+    if (af.record && !af.saved && !saveArmed) $('afSaveNote').textContent = '掃描紀錄：' + af.record;
+  } else if (af.running) { $('afTable').innerHTML = ''; }
+}
+async function saveAF(){
+  const prof = $('profile').value;
+  if (!saveArmed) {   // 第一次按：要求確認
+    saveArmed = setTimeout(() => { saveArmed = null; $('btnAFSave').textContent = '寫入 pi.yaml'; }, 6000);
+    $('btnAFSave').textContent = `確定寫入 profiles.${prof}.cameras？（6 秒內再按一次）`;
+    return;
+  }
+  clearTimeout(saveArmed); saveArmed = null; $('btnAFSave').textContent = '寫入 pi.yaml';
+  const r = await post('/api/autofocus/save', {profile: prof});
+  if (!r.ok) { say(r.error, 'bad'); return; }
+  say('已寫入 config/pi.yaml：' + Object.entries(r.focus_config).map(([k, v]) => `${k} focus ${v}`).join('、'), 'ok');
+  yamlSnippet();
+}
+
+// ---------------------------------------------------------------- 狀態輪詢
+async function yamlSnippet(){
+  const rows = await Promise.all(camIds.map(async id => [id, await (await fetch('/api/controls/' + id)).json()]));
+  const keys = ['power_line_frequency','focus_automatic_continuous','white_balance_automatic','auto_exposure',
+                'exposure_time_absolute','white_balance_temperature','gain','sharpness','backlight_compensation'];
+  const vals = rows.map(([id, list]) => [id, Object.fromEntries(list.map(c => [c.name, c.value]))]);
+  const v0 = vals.length ? vals[0][1] : {};
+  let txt = '# 目前的讀回值（controls 對全部相機共用，以 cam' + (vals[0] ? vals[0][0] : 0) + ' 為準；兩台不同處見下方註解）\ncontrols:\n'
+    + keys.filter(k => k in v0).map(k => {
+        const diff = vals.filter(([, v]) => v[k] !== v0[k]).map(([id, v]) => `cam${id}=${v[k]}`);
+        return `  ${k}: ${v0[k]}` + (diff.length ? `    # 不同：${diff.join(', ')}` : '');
+      }).join('\n')
+    + `\nprofiles:\n  ${$('profile').value || 'object'}:\n    cameras:\n`
+    + vals.map(([id, v]) => `      ${id}: {focus_absolute: ${v.focus_absolute}}`).join('\n') + '\n';
+  $('yaml').value = txt;
+}
+async function poll(){
+  try {
+    const s = await (await fetch('/api/status')).json();
+    if (s.cams.map(c => c.id).join() !== camIds.join()) buildCams(s.cams);
+    if (!$('profile').options.length) {
+      $('profile').innerHTML = s.profiles.map(p => `<option ${p === s.profile ? 'selected' : ''}>${p}</option>`).join('');
+    }
+    s.cams.forEach(c => {
+      const st = c.stats || {};
+      const bcls = st.brightness < 80 || st.brightness > 170 ? 'warn' : '';
+      const scls = st.saturated_pct >= 1 ? 'bad' : '';
+      const fcls = c.fps < 24 && !s.af.running ? 'warn' : '';
+      $('st' + c.id).innerHTML = `fps <b class="${fcls}">${c.fps}</b> · 亮度 <b class="${bcls}">${st.brightness ?? '-'}</b>
+        · 過曝 <b class="${scls}">${st.saturated_pct ?? '-'}%</b> · 清晰度 <b>${st.sharpness ?? '-'}</b>
+        · 無效 ${c.invalid} · 重連 ${c.reconnects} · 原始 MJPEG ${c.raw_mjpeg ? '是' : '<span class="bad">否</span>'}
+        ${c.age_s > 2 ? ' · <span class="bad">' + c.age_s + ' 秒沒有新影格</span>' : ''}`;
+    });
+    const thr = s.throttled ? `<span class="bad">供電/溫度旗標 0x${s.throttled.toString(16)}：${s.throttled_text.join('、')}</span>` : '供電正常';
+    $('status').innerHTML = `溫度 ${s.temp_c}°C · ${thr} · 記憶體 ${Math.round(s.mem_used_mb)} MB · 設定檔 ${s.profile || '（未套用）'} · 已拍 ${s.snaps} 組`;
+    $('outdir').textContent = s.out_dir ? s.out_dir : '';
+    renderAF(s.af, s.focus_config || {});
+    if (s.snaps !== lastSnaps) { lastSnaps = s.snaps; loadGallery(); }
+  } catch (e) { $('status').innerHTML = '<span class="bad">與 Pi 的連線中斷</span>'; }
+  setTimeout(poll, 1000);
+}
+poll().then(() => setTimeout(yamlSnippet, 800));
+setInterval(yamlSnippet, 5000);
+</script>
+</body>
+</html>
