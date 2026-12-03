@@ -65,7 +65,7 @@ def main() -> int:
         time.sleep(0.5)
         bad = False
         for c in specs:
-            res = apply_controls(c["device"], cfg, args.profile)
+            res = apply_controls(c["device"], cfg, args.profile, int(c["id"]))
             print(f"== cam{c['id']} ({c.get('name', '')})")
             for k, want in res["wanted"].items():
                 got = res["readback"].get(k)

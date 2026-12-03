@@ -39,7 +39,7 @@
 | 相機 | 與 1151125 同一批通用 USB 相機（USB ID `5843:e603`，名稱「WebCamera」，內建麥克風），共 4 台，**預設用 2 台**；USB 2.0 裝置 |
 | 相機格式 | MJPG：2048×1536、1920×1080、1280×720…皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG，直接保存原始 JPEG bytes** |
 | 相機接法 | cam0（下）= `/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0`（Bus 001）；cam1（上）= `/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0`（Bus 003）。**一律用 by-path 開相機**，`/dev/videoN` 會互換 |
-| V4L2 控制項 | `focus_automatic_continuous` / `focus_absolute`（0–1023，**僅能軟體對焦**）；`auto_exposure`（預設 0 = 自動，1 = 手動）/ `exposure_time_absolute`（**回報範圍異常 min=65522 max=256**，**實測（2026-11-28）：min > max，驅動把任何寫入值夾到 256，手動曝光固定在 256，亮度改用 `gain` 調整**）；`white_balance_automatic` / `white_balance_temperature`（**只有 1–5 五段**）；`gain` 0–255；`power_line_frequency` 預設 50 Hz → **台灣要設 2（60 Hz）**；`sharpness` 維持 0 |
+| V4L2 控制項 | `focus_automatic_continuous` / `focus_absolute`（0–1023，**僅能軟體對焦**）；`auto_exposure`（預設 0 = 自動，1 = 手動）/ `exposure_time_absolute`（**回報範圍異常 min=65522 max=256**，**實測（2026-11-28）：min > max，驅動把任何寫入值夾到 256，手動曝光固定在 256，亮度改用 `gain` 調整**；**2026-11-29 再測：寫入 1–200 讀回 65522、其他值讀回 256，但畫面亮度完全不變（手動 / 自動曝光皆同），曝光控制項實際上無作用；gain 0 是最暗，室內一般照明下仍有約 10–12% 像素過曝，`brightness` 1–10 只是數位調整、無法救回過曝**）；`white_balance_automatic` / `white_balance_temperature`（**只有 1–5 五段**）；`gain` 0–255；`power_line_frequency` 預設 50 Hz → **台灣要設 2（60 Hz）**；`sharpness` 維持 0 |
 | SSD | SanDisk Extreme Portable 2 TB（USB 3.2 Gen 2，`uas`，Bus 002 5000M），已格式化為 **ext4**，以 UUID 掛載在 **`/mnt/ssd`**；影像根目錄 `/mnt/ssd/3dgs_capture/` |
 | 供電 | Aukey PB-Y37（20,000 mAh / 74 Wh，5V 最高 3A），**不使用 UPS HAT**。`/boot/firmware/config.txt` 已加 `usb_max_current_enable=1`（2026-11-28 確認生效，`get_throttled=0x0`） |
 | 操作方式 | 筆電在旁邊，以 SSH + 瀏覽器（`http://<Pi IP>:8000`）操作；不使用 VNC |
@@ -82,16 +82,16 @@
 每個階段腳本開頭以 `sys.path.insert(0, <專題資料夾>)` 後 `from common.xxx import ...`。
 
 ```
-Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
+Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 + Pi 端標定計算（寫入 config/rig.yaml）/ S5 場景拍攝
           │ rsync / scp 傳到伺服器 ~/capture_in/（伺服器沒有 sudo，不能掛載 SSD）
-伺服器：S3 標定計算 → S6 匯入 → S7 前處理 → S8 SfM → S9 對齊 → S10 訓練 → S12 清理 → S11 評估 → S14 網頁匯出
+伺服器：S6 匯入 → S7 前處理 → S8 SfM → S9 對齊 → S10 訓練 → S12 清理 → S11 評估 → S14 網頁匯出
 ```
 
 | 步驟 | 程式 | 輸入 → 輸出 | 狀態 |
 |------|------|------------|------|
-| S1 | `S1/check_cameras.py`、`S1/set_controls.py`、`S1/check_env.py` | Pi：相機格式、fps、控制項讀回、掃描對焦 / 曝光；伺服器：環境檢查 | **已完成，等待使用者驗證**（合成測試通過） |
+| S1 | `S1/check_cameras.py`、`S1/set_controls.py`、`S1/check_env.py`、`S1/cam_web.py`（Flask 預覽 / 拍照工具） | Pi：相機格式、fps、控制項讀回、掃描對焦 / 曝光；伺服器：環境檢查 | **已完成，等待使用者驗證**（合成測試通過） |
 | S2 | `S2/check_power.py` | 燒機測試（電壓旗標、溫度、斷線） | 已寫，未實測 |
-| S3 | `S5/capture_rig.py --mode calib` → `S3/calib.py` | Pi 拍 ChArUco → 1151125 標定程式 → `config/rig.yaml` | Pi 端已寫；`S3/calib.py` **待實作** |
+| S3 | `S5/capture_rig.py --mode calib` + `common/pi_calib.py`（說明在 `S3/README.md`） | Pi 拍 ChArUco → **Pi 上立即計算**內參 / rig 外參、顯示每組誤差、排除與補拍 → `config/rig.yaml` | **通過（2026-12-02）**，已寫入 `config/rig.yaml` profiles.object |
 | S5 | `S5/capture_rig.py --scene book_001` | `group_xxxxx/cam{0,1}.jpg` + `group.json` | 已寫，未實測 |
 | S6 | `S6/ingest.py` | rsync 傳來的 session（`~/capture_in/<scene>/<session>`）→ `data/raw/<scene>/<session>/`、`manifest.csv`（SHA-256） | 待實作 |
 | S7 | `S7/preprocess.py` | 模糊 / 重複 / 曝光檢查 → `images/cam{i}/`、`frames.csv` | 待實作 |
@@ -111,6 +111,8 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
 - **尺度與座標（物品場景）**：ChArUco 板平放在**書旁**（不能被書蓋住），S9 在去畸變影像上偵測角點、用 SfM 位姿三角化，再以 Umeyama 求相似轉換到板子座標：
   公尺、**Y 軸朝上**（板子座標 → 世界：`BOARD_TO_YUP = [[1,0,0],[0,0,-1],[0,1,0]]`）、原點在板子中心。**在訓練前對齊**，之後所有步驟都在同一座標系。
 - **對焦設定檔**：`object`（書，約 0.5–1 m）/ `room` / `outdoor`；每個設定檔各標定一次內參。拍攝時每組讀回對焦值比對。
+  **每台相機有自己的對焦值**（2026-11-29 使用者決定）：`pi.yaml` 的 `profiles.<p>.cameras.<id>.focus_absolute` 優先於共用的 `profiles.<p>.focus_absolute`，由 `pi_common.wanted_controls(cfg, profile, cam_id)` 合併；`apply_controls` 呼叫時一律傳 `cam_id`。
+  **對焦用軟體對比度掃描**（`pi_common.software_autofocus`，cam_web「自動對焦並鎖定」），不用相機內建 AF：內建 AF 觸發不穩定、且不回報鏡頭實際位置（讀回值是最後寫入的值）。
 - **SfM**：每台相機各自 `feature_extractor`（`--ImageReader.single_camera 1` + 該相機內參），再 `rig_configurator`；
   rig 或 `ba_refine_sensor_from_rig` 不被支援時**自動退回不使用 rig** 並記錄警告。沒有標定結果時讓 COLMAP 自行估內參（`OPENCV`）。
   物品場景用 `exhaustive_matcher`。去畸變後轉成 TXT 給後續步驟。
@@ -125,16 +127,19 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
 - 前置作業 [../1151125_3D稀疏點雲](../1151125_3D稀疏點雲/)（README、Task.md、CLAUDE.md）已完成 ChArUco 多相機標定的完整程式：
   `calib_intrinsic.py`（calibrateCamera、逐張剔除）、`calib_extrinsic.py`（solvePnP 初值 + 最大生成樹 + Bundle Adjustment）。
 - **沿用程式、不沿用結果**：1151125 是在 Windows / DSHOW 下拍的，對焦與控制項數值和 Pi（V4L2）不同，內參不能直接用。
-- 標定板：`config/board.yaml`（自 1151125 複製）——型號 CC400-30-22.5、`DICT_5X5_1000`、7×5 方格、方格 30 mm、ArUco 22.5 mm。
+- 標定板：`config/board.yaml`——**`DICT_5X5_100`、12×9 方格（內角點 11×8 = 88、marker 54 個）、方格 30 mm、ArUco 22.5 mm、板子 360×270 mm**（2026-12-02 依使用者實際板子更新並以實機偵測確認：marker id 2–52、cam0 偵測 84/88 角點；原本自 1151125 複製的 7×5 / 5X5_1000 設定偵測不到此板）。
   方格數 / 字典若與實物不符，用 1151125 的 `detect_board.py` 偵測後更新。
-- 流程（`S3/calib.py` 待實作）：
+- 流程（**2026-12-02 使用者決定：在 Pi 上拍完立即標定**，看到誤差可即時重拍；原規劃的伺服器端 `S3/calib.py` 不再實作）：
   1. Pi：`python S5/capture_rig.py --mode calib --profile object`，2 台同時拍 20–30 組 ChArUco（涵蓋畫面四角、不同距離與傾斜；兩台重疊區也要有），畫面會顯示每台的角點數。
-  2. 伺服器：`S3/calib.py --session <路徑> --profile object` 建立工作區 `output/03_calib/<profile>/run_*/workspace/`，
-     把 `group_xxxxx/cam{i}.jpg` 轉成 1151125 的資料結構（`data/intrinsic/cam{i}/*.png`、`data/extrinsic/frame_xxxxx/cam{i}.png`），
-     寫入 `config/{board,cameras,params}.yaml`，再以子行程執行
-     `python ../1151125_3D稀疏點雲/src/calib_intrinsic.py --root <workspace> --nogui` 與 `calib_extrinsic.py --root <workspace> --nogui`。
-  3. 讀回 `extrinsics.yaml`（cv2.FileStorage：`cam{i}_K`、`cam{i}_dist`、`cam{i}_R`、`cam{i}_t`，mm）→ 寫入 `config/rig.yaml` 的 `profiles.<profile>`
-     （COLMAP `FULL_OPENCV` 參數、cam_from_rig 的 R / t（**公尺**）、基線、來源 run、RMS）。
+  2. 同一個網頁按「執行標定」：`common/pi_calib.py` 在 Pi 上計算（Pi 是 OpenCV 5.x、無 scipy，1151125 程式無法直接執行，因此以 OpenCV 內建函式重寫同一流程）：
+     ChArUco 偵測（快取於 `<session>/calib/detections_cache.json`）→ 各相機 `calibrateCameraExtended` + 逐張剔除（同 1151125 calib_intrinsic）→
+     `stereoCalibrateExtended`（`CALIB_FIX_INTRINSIC`，2 台時等同 1151125 BA）+ 逐組剔除 → 門檻判定、每組「建議重拍」。
+     結果存 `<session>/calib/run_<時間>/`（summary.json、per_group_errors.csv、coverage_cam{i}.png），通過才更新 `calib/latest.txt`。
+  3. 壞組按「排除」只記錄在 `<session>/calib/exclude.json`（原始影像不刪），以 `--session` 接續同一個 session 補拍後重算。
+  4. 通過後按「寫入 config/rig.yaml」（兩次確認）→ `profiles.<profile>`：每台 COLMAP `FULL_OPENCV` 參數、`cam_from_rig` 的 R / t（**公尺**）、
+     解析度、對焦值、RMS、基線與實測值、來源 session / run。未通過不允許寫入。rig.yaml 以 git / scp 帶到伺服器。
+  - 門檻在 `config/params.yaml` 的 `calib`（沿用 1151125 數值）；游標卡尺實測間距在 `config/pi.yaml` 的 `rig_measured_baseline_mm`（網頁也可輸入）。
+  - 合成資料測試：fx / fy 誤差 < 0.5%、基線誤差 0.13%、配錯的組第 1 輪即被剔除。
 - **不要修改 1151125 的任何檔案**；只能讀取與以子行程呼叫。1151125 的 `common` 套件與本專題 `common/core` 名稱不同，不要互相 import（需要時以 `importlib` 依檔案路徑載入，例如 `common/board.py`）。
 - 門檻沿用 1151125：內參 RMS < 0.5 px、BA 後外參 < 1 px；另加相機間距（游標卡尺實測）誤差 < 2%。
 
@@ -180,7 +185,7 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
 ## 7. 實作規範
 
 - Python 3.10+（伺服器 conda 環境 `gs3d`，Python 3.12；Pi 用 conda 環境 `rig`）。各階段腳本放 `S<n>/`，伺服器共用模組放 `common/core/`，Pi 共用模組為 `common/pi_common.py`。
-  **Pi 執行的腳本（S1 的 set_controls / check_cameras、S2、S5）只能 import `common.pi_common`**（只依賴 numpy、opencv、PyYAML 與系統指令），不可 import `common.core`。
+  **Pi 執行的腳本（S1 的 set_controls / check_cameras / cam_web、S2、S5）只能 import `common.pi_common` 與 `common.pi_calib`**（只依賴 numpy、opencv、PyYAML 與系統指令），不可 import `common.core`。例外：`S1/cam_web.py` 另需 Flask。
 - 每個伺服器步驟使用 `core.step.Step`：共用參數 `--scene`、`--root`、`--input-run`、`--force-latest`、`--set KEY=VALUE`；
   `step.stage()` 計時、`step.run_cmd()` 執行外部指令並寫 `logs/<name>.log`、`step.check()` 登記門檻、`step.finish()` 決定是否更新 latest。
   結束碼：0 通過、2 未過門檻、1 執行錯誤（`run_pipeline.py` 依此決定是否繼續）。
@@ -227,16 +232,16 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
 
 | 階段 | 狀態 |
 |------|------|
-| S1 環境與相機檢查 | **程式完成，等待使用者驗證**（見 `S1/README.md` 的驗證步驟與要貼回的資訊） |
+| S1 環境與相機檢查 | **Pi 端通過（2026-11-29，原廠電源）**：控制項全部 OK；對焦以軟體自動對焦寫入 cam0=150、cam1=140；2 台 10 分鐘串流 29.84 fps、無效 0、重連 0、電壓不足 0、最高 49.6°C。**未達標**：gain 0 時過曝約 10–12%（門檻 < 1%，曝光控制項無作用，待以場景 / 照明處理）。伺服器 `check_env.py` 未執行 |
 | S2 供電燒機 | 程式已寫（`S2/check_power.py`），S1 通過後驗證 |
-| S3 標定 | Pi 拍照用 `S5/capture_rig.py --mode calib`（已寫）；`S3/calib.py` 待實作 |
+| S3 標定 | **通過（2026-12-02）**：內參 RMS 0.195 / 0.202 px（各 18 張）、外參 RMS 0.933 px（17 組）、基線 340.2 mm（實測 341 mm，誤差 0.22%），session 20261202_172847 / run_20261202_174227。第一次 session 外參 4.7 px，原因是搬動 rig 時其中一台相機相對俯仰跳動約 1°；加固相機後通過。**解析度、兩台對焦值（皆 150）、相機固定方式都不能再改** |
 | S5 拍攝 | 程式已寫（`S5/capture_rig.py`），S1、S2 通過後驗證 |
 | S6–S14、run_pipeline、web | 待實作（依序一次一個階段） |
 
 已完成：
-- `config/`：pi.yaml、pipeline.yaml、params.yaml、rig.yaml（空）、board.yaml、scenes/book_001.yaml
+- `config/`：pi.yaml、pipeline.yaml、params.yaml、rig.yaml（S3 已寫入 object）、board.yaml、scenes/book_001.yaml
 - `common/pi_common.py`、`common/core/`（io_utils、step、geometry、colmap_txt）
-- `S1/`：set_controls.py、check_cameras.py、check_env.py、README.md；`S2/`、`S5/`：程式 + README
+- `S1/`：set_controls.py、check_cameras.py、check_env.py、cam_web.py + cam_web.html（2026-11-29，Flask 即時串流 / 拍照 / 控制項；Pi 實機測試通過：2 台約 30 fps、同步拍照時間差 6.5 ms、原始 MJPEG），README.md；`S2/`、`S5/`：程式 + README
 - 合成資料測試已通過：同步挑選、JPEG 完整性、throttled / PMIC / v4l2-ctl 輸出解析、四元數往返（`R_to_qvec` 正負號已修正）、
   Umeyama、DLT 三角化、位姿相似轉換、GPU 架構相容判斷；所有腳本 `--help` 可執行；`check_env.py` 在 Windows 上可產出報告。
 - 文件：Task.md、CLAUDE.md、PATH.md、README.md、`.gitignore`
@@ -259,5 +264,5 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 / S5 場景拍攝
 - 兩台相機鏡頭中心的間距（游標卡尺，mm）→ S3 驗證基線。
 
 待實作（依序，每個階段完成後先請使用者驗證）：
-S2 驗證 → S3（`S3/calib.py`、`common/core/charuco.py`）→ S5 驗證 → S6 `ingest.py` → S7 `preprocess.py` → S8 `sfm.py` →
+S2 驗證 → S3 實機標定（Pi 端，程式已完成）→ S5 驗證 → S6 `ingest.py` → S7 `preprocess.py` → S8 `sfm.py` →
 S9 `align.py` → S10 `train.py`（`common/core/gs_ply.py`）→ S12 `cleanup.py` → S11 `evaluate.py` → S14 `export.py` + `web/index.html` → `run_pipeline.py`。

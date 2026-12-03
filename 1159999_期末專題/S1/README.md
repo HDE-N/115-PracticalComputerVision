@@ -9,6 +9,7 @@
 |------|-----------|------|
 | `set_controls.py` | Pi | 套用並讀回相機控制項（對焦、曝光、白平衡…）；掃描某個控制項找出合適的值 |
 | `check_cameras.py` | Pi | 相機格式、2 台（或 4 台）同時串流的 fps、無效影格、重新連線、CPU、電壓 |
+| `cam_web.py`（+ `cam_web.html`） | Pi | Flask 網頁工具：即時串流、拍照 / 連拍、以滑桿調整控制項並讀回（輔助步驟 3、4） |
 | `check_env.py` | 伺服器 | CUDA、PyTorch、gsplat（GPU 實測）、COLMAP、OpenCV、1151125 標定程式、硬碟空間 |
 
 共用程式：`../common/pi_common.py`（Pi）、`../common/core/`（伺服器）。設定：`../config/pi.yaml`、`../config/pipeline.yaml`。
@@ -36,6 +37,7 @@ python S1/set_controls.py --profile object
 每一行應為 `OK`。出現 `!!` 代表該控制項沒有生效。曝光、白平衡這類控制項，要先關閉對應的自動模式才會生效。
 
 ### 3. Pi：找對焦值（書放在約 0.6 m 處）
+建議改用 `cam_web.py` 的「自動對焦並鎖定」（見下方「網頁工具」），可為每台相機各找一個值並寫入 `pi.yaml`。以下為指令列的掃描方式（兩台共用同一組掃描值）：
 把書（或任何有文字的物品）放在相機前約 0.6 m，**佔滿畫面中央**：
 ```bash
 python S1/set_controls.py --profile object --sweep focus_absolute --values 0:1023:100
@@ -97,6 +99,48 @@ python S1/check_env.py
 3. 步驟 6 最後的摘要（`checks`、每台的 fps / 無效影格 / 重連、`cpu_percent`、`max_temp_c`）。
 4. （選用）步驟 7 的摘要。
 5. 步驟 8 的完整輸出（或 `output/01_env/<主機名稱>/run_*/env_report.json`）。
+
+## 網頁工具：`cam_web.py`（即時預覽、拍照、調整控制項）
+
+先安裝 Flask（只需一次）：`conda activate rig && pip install flask`（已列在 `requirements_pi.txt`）。
+```bash
+python S1/cam_web.py                          # 依 config/pi.yaml 開啟全部相機，不改控制項
+python S1/cam_web.py --profile object         # 開始串流後套用 controls + object 對焦設定（建議）
+python S1/cam_web.py --cam 0 --size 1280x720  # 只開 cam0、改解析度（比較解析度時用）
+python S1/cam_web.py --port 8001              # 換埠
+```
+筆電瀏覽器開 `http://<Pi 的 IP>:8000`（`hostname -I` 查 IP），Ctrl+C 結束。
+
+| 功能 | 說明 |
+|------|------|
+| 即時串流 | 每台相機一個畫面（MJPEG 串流），可選預覽尺寸 1/8、1/4、1/2 與 fps；九宮格 + 中央 50% 框（清晰度的計算範圍） |
+| 即時數據 | 實際 fps、亮度、過曝 %、中央清晰度（與 `set_controls.py` 掃描算法相同，可直接比較）、無效影格、重連、是否為原始 MJPEG；溫度、供電旗標、記憶體 |
+| 拍照 | 「拍照（全部）」或空白鍵：所有相機同步拍一組（挑時間差最小的影格）；也可只拍單一台；「連拍」每隔 S 秒拍 N 組 |
+| 下載 | 「下載目前原圖」直接下載全解析度原始 JPEG（不存檔）；照片區可看縮圖、開原圖、下載 |
+| 控制項 | 展開「控制項」以滑桿 / 選單調整（`v4l2-ctl`），立即讀回；預設同時套用到全部相機。「套用 pi.yaml 設定」重新讀取並套用 `controls` + 對焦設定檔（含每台相機的個別對焦值） |
+| 自動對焦並鎖定 | 軟體對比度掃描（粗掃 0–1000 間隔 50 → 各相機在最佳值 ±40 細掃間隔 5，約 35 秒），每台相機鎖定在自己最清晰的 `focus_absolute`；顯示峰值 / 鎖定後清晰度、曲線與警告。按「寫入 pi.yaml」並在 6 秒內再按一次確認，寫入 `profiles.<設定檔>.cameras.<id>` |
+| pi.yaml 片段 | 依目前讀回值產生，確認後**手動**貼回 `config/pi.yaml`（程式不會改設定檔） |
+
+照片存在 `<capture_root>/_tests/cam_web_<時間>/`：`snap_00001_cam0.jpg`（相機原始 MJPEG，不重新壓縮）與 `snap_00001.json`（時間差、時間戳、亮度 / 清晰度、控制項讀回值、溫度、供電旗標）。
+SSD 未掛載或剩餘空間低於 `min_free_gb` 時拒絕拍照（預覽仍可用）。
+
+**為什麼不用相機內建的自動對焦**（2026-11-29 實測）：內建 AF 有時觸發、有時不動（同一台相機同場景一次成功一次失敗），成功時也不一定最清晰，而且 `focus_absolute` 讀回的是最後寫入的值、不是鏡頭實際位置，無法記錄與重現（標定內參與對焦位置綁定）。因此改用軟體掃描，結果是明確的數值。
+
+每台相機的對焦值寫在 `config/pi.yaml`：
+```yaml
+profiles:
+  object:
+    focus_absolute: 300        # 共用值（沒有個別設定的相機使用）
+    cameras:                   # 個別覆寫，優先於共用值
+      0: {focus_absolute: 150}
+      1: {focus_absolute: 140}
+```
+`set_controls.py`、`cam_web.py`、`S5/capture_rig.py`（含每組的對焦讀回檢查）都會使用每台相機自己的值。
+
+用法建議（步驟 3、4）：以 `--profile object` 啟動 → 書放在 0.6 m、位於畫面中央黃色框內 → 按「自動對焦並鎖定」→ 確認兩台都無警告後「寫入 pi.yaml」→ 拖動 `gain` 讓亮度約 100–150、過曝 < 1% → 拍一組確認 → 把 pi.yaml 片段的值填回設定檔。
+正式數據仍以 `set_controls.py --sweep` 的掃描結果為準（每個值固定等待後取樣，較客觀）。
+
+注意：相機同一時間只能被一支程式開啟，不要與 `check_cameras.py`、`set_controls.py`、`S5/capture_rig.py` 同時執行（預設埠也同為 8000）。
 
 ## 常見問題
 - **`裝置不存在`**：相機插孔與 `config/pi.yaml` 的 by-path 不符。執行 `ls -l /dev/v4l/by-path/` 對照後修改設定，或把相機插回原本的孔。
