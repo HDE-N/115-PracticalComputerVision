@@ -6,32 +6,55 @@ calib_toolkit: ../1151125_3D稀疏點雲    # S3 沿用的標定程式（相對�
 
 colmap:                                # S8 位姿估計
   bin: ~/miniconda3/envs/colmap/bin/colmap   # COLMAP 執行檔（PATH.md B5：conda-forge CUDA 版，位置 = $(conda info --base)/envs/colmap/bin/colmap）
-  use_gpu: auto                        # auto：先用 GPU 版 SIFT，失敗時自動改用 CPU | true | false
+  use_gpu: auto                        # auto：每一步（SIFT、配對、mapper 的 BA）各自先用 GPU，該步失敗時才改用 CPU | true | false（一律 CPU）
   camera_model_calibrated: FULL_OPENCV # 有 S3 標定結果時使用（k1 k2 p1 p2 k3 k4 k5 k6）
   camera_model_uncalibrated: OPENCV    # 沒有標定結果時讓 COLMAP 自行估計內參
-  use_rig: true                        # 以 rig 約束同一組影像（需有 S3 外參；失敗時自動改為不使用 rig）
+  # 是否使用 rig 改在 config/params.yaml 的 sfm.use_rig（可依場景覆寫）
   matcher: auto                        # auto：object 場景 exhaustive、room 場景 sequential；也可直接填 exhaustive / sequential
-  sequential_overlap: 10               # sequential 配對的前後組數
+  sequential_overlap: 10               # sequential 配對的前後組數（S8 自行產生「前後 N 組 × 所有相機」的配對清單，用 matches_importer 配對）
   vocab_tree_path: null                # sequential 配對的迴路偵測詞彙樹（.bin），null = 不做迴路偵測
+  mapper: incremental                  # incremental：COLMAP mapper（增量式，Schönberger & Frahm 2016，box_001 已驗證）
+                                       # global：COLMAP 4 的 global_mapper（GLOMAP 全域式，Pan et al. 2024；通常較快，GPU 用得較多）
+  # 以下參數都依 mapper 種類分開（名稱以 COLMAP 4.2.1 `colmap mapper -h` / `colmap global_mapper -h` 確認，2026-12-03）
+  mapper_gpu_args:                     # use_gpu 為 auto / true 時加入；Ceres 沒有編入 CUDA 時 COLMAP 會自動改用 CPU（S8 從記錄判斷並寫入 stats.json）
+    incremental: ["--Mapper.ba_use_gpu", "1"]                         # BA 用 GPU（COLMAP 預設 0）
+    global: ["--GlobalMapper.gp_use_gpu", "1", "--GlobalMapper.ba_ceres_use_gpu", "1"]   # 全域定位 + BA 用 GPU
+  mapper_cpu_args:                     # use_gpu: false，或 GPU 失敗後重跑時
+    incremental: ["--Mapper.ba_use_gpu", "0"]
+    global: ["--GlobalMapper.gp_use_gpu", "0", "--GlobalMapper.ba_ceres_use_gpu", "0"]
   mapper_args_calibrated:              # 有標定結果時固定內參
-    ["--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
-     "--Mapper.ba_refine_extra_params", "0"]
-  mapper_args_rig:                     # 使用 rig 時固定相機間相對位姿（不支援時自動重試、不加此參數）
-    ["--Mapper.ba_refine_sensor_from_rig", "0"]
+    incremental:
+      ["--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
+       "--Mapper.ba_refine_extra_params", "0",
+       # COLMAP 會把 |畸變參數| > max_extra_param（預設 1）的相機視為估計失敗、不三角化任何點；
+       # 這個檢查是給「自行估計」的內參用的，S3 標定值 k2 ≈ -1.0、k3 ≈ 1.5 是合理的，固定內參時關掉
+       "--Mapper.max_extra_param", "1e9"]
+    global:
+      ["--GlobalMapper.ba_refine_focal_length", "0", "--GlobalMapper.ba_refine_principal_point", "0",
+       "--GlobalMapper.ba_refine_extra_params", "0"]
+  mapper_args_rig:                     # 使用 rig 時固定相機間相對位姿
+    incremental: ["--Mapper.ba_refine_sensor_from_rig", "0"]
+    global: ["--GlobalMapper.refine_sensor_from_rig", "0"]
   extra_args:                          # 各指令的額外參數（依 COLMAP 版本調整）
     feature_extractor: []
     matcher: []
     mapper: []
+    global_mapper: []
     image_undistorter: []
 
-trainer:                               # S10 3DGS 訓練（gsplat examples/simple_trainer.py）
-  gsplat_dir: ~/gsplat                 # git clone https://github.com/nerfstudio-project/gsplat 的位置
+trainer:                               # S10 3DGS 訓練（gsplat examples/simple_trainer.py，只能在 GPU 上執行）
+  gsplat_dir: ~/gsplat                 # git clone https://github.com/nerfstudio-project/gsplat 的位置（v1.5.3）
   strategy: default                    # default（同 3DGS 原始論文）| mcmc（可設高斯數量上限）
   max_steps: 30000
-  data_factor: 1                       # 影像縮小倍率（1 = 原尺寸；2048x1536 訓練太慢時改 2）
-  command:                             # {xxx} 會被替換；參數名稱依 gsplat v1.5.3 simple_trainer.py --help（tyro，連字號格式）
+  data_factor: 1                       # 影像縮小倍率（1 = 原尺寸；2048x1536 訓練太慢時改 2，S10 自行產生縮小的 PNG）
+  test_every: 8                        # 每 8 張取 1 張當測試影像（依檔名排序，同 3DGS 論文 / gsplat 預設）
+  disable_video: true                  # true：不輸出軌跡影片（需要 ffmpeg，且 rig 兩台相機的排序會讓路徑跳動）
+  command:                             # {xxx} 會被替換；參數名稱依 gsplat v1.5.3 simple_trainer.py 的 Config（tyro，連字號格式）
+    # --no-normalize-world-space：gsplat 預設會把場景重新正規化（平移、縮放、旋轉），
+    # 關掉後高斯直接在 S9 的座標（公尺、Y 朝上、原點 = 板子中心）；scene_scale 由相機範圍自動計算，學習率與增密門檻跟著縮放
     ["{python}", "{gsplat_dir}/examples/simple_trainer.py", "{strategy}",
      "--data-dir", "{data_dir}", "--data-factor", "{data_factor}", "--result-dir", "{result_dir}",
+     "--test-every", "{test_every}", "--no-normalize-world-space",
      "--max-steps", "{max_steps}", "--eval-steps", "{max_steps}", "--save-steps", "{max_steps}",
      "--save-ply", "--ply-steps", "{max_steps}", "--disable-viewer"]
   extra_args: []                       # 例：mcmc 時 ["--strategy.cap-max", "1000000"]

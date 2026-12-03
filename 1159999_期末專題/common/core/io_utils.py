@@ -78,7 +78,7 @@ def load_configs(root: Path, scene: str | None, overrides: Iterable[str] | None 
     if scene:
         p = cdir / "scenes" / f"{scene}.yaml"
         if not p.exists():
-            raise FileNotFoundError(f"找不到場景設定 {p}（複製 config/scenes/book_001.yaml 改名後修改）")
+            raise FileNotFoundError(f"找不到場景設定 {p}（複製 config/scenes/box_001.yaml 改名後修改）")
         cfg["scene"] = load_yaml(p)
         cfg["params"] = deep_merge(cfg["params"], cfg["scene"].get("params_override"))
     applied = apply_overrides(cfg, overrides)

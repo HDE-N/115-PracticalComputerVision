@@ -1,0 +1,382 @@
+step: align
+key: box_001
+args:
+  scene: box_001
+  root: /home/dluser/115-PracticalComputerVision/1159999_期末專題
+  input_run: null
+  force_latest: false
+  set: []
+config:
+  pipeline:
+    python: python
+    calib_toolkit: ../1151125_3D稀疏點雲
+    colmap:
+      bin: ~/miniconda3/envs/colmap/bin/colmap
+      use_gpu: auto
+      camera_model_calibrated: FULL_OPENCV
+      camera_model_uncalibrated: OPENCV
+      matcher: auto
+      sequential_overlap: 10
+      vocab_tree_path: null
+      mapper: incremental
+      mapper_gpu_args:
+        incremental:
+        - --Mapper.ba_use_gpu
+        - '1'
+        global:
+        - --GlobalMapper.gp_use_gpu
+        - '1'
+        - --GlobalMapper.ba_ceres_use_gpu
+        - '1'
+      mapper_cpu_args:
+        incremental:
+        - --Mapper.ba_use_gpu
+        - '0'
+        global:
+        - --GlobalMapper.gp_use_gpu
+        - '0'
+        - --GlobalMapper.ba_ceres_use_gpu
+        - '0'
+      mapper_args_calibrated:
+        incremental:
+        - --Mapper.ba_refine_focal_length
+        - '0'
+        - --Mapper.ba_refine_principal_point
+        - '0'
+        - --Mapper.ba_refine_extra_params
+        - '0'
+        - --Mapper.max_extra_param
+        - 1e9
+        global:
+        - --GlobalMapper.ba_refine_focal_length
+        - '0'
+        - --GlobalMapper.ba_refine_principal_point
+        - '0'
+        - --GlobalMapper.ba_refine_extra_params
+        - '0'
+      mapper_args_rig:
+        incremental:
+        - --Mapper.ba_refine_sensor_from_rig
+        - '0'
+        global:
+        - --GlobalMapper.refine_sensor_from_rig
+        - '0'
+      extra_args:
+        feature_extractor: []
+        matcher: []
+        mapper: []
+        global_mapper: []
+        image_undistorter: []
+    trainer:
+      gsplat_dir: ~/gsplat
+      strategy: default
+      max_steps: 30000
+      data_factor: 1
+      command:
+      - '{python}'
+      - '{gsplat_dir}/examples/simple_trainer.py'
+      - '{strategy}'
+      - --data-dir
+      - '{data_dir}'
+      - --data-factor
+      - '{data_factor}'
+      - --result-dir
+      - '{result_dir}'
+      - --max-steps
+      - '{max_steps}'
+      - --eval-steps
+      - '{max_steps}'
+      - --save-steps
+      - '{max_steps}'
+      - --save-ply
+      - --ply-steps
+      - '{max_steps}'
+      - --disable-viewer
+      extra_args: []
+      keep_last_ckpt_only: true
+    export:
+      web_dir: web
+  params:
+    calib:
+      max_baseline_err_pct: 2.0
+      intrinsic:
+        min_corners: 6
+        min_images: 10
+        max_rms_px: 0.5
+        reject_worst: true
+        max_reject_ratio: 0.2
+        coverage_grid:
+        - 8
+        - 6
+        min_coverage: 0.6
+      extrinsic:
+        min_common_corners: 6
+        min_pairs: 5
+        max_rms_px: 1.0
+        reject_worst: true
+        max_reject_ratio: 0.2
+    ingest:
+      raw_root: data/raw
+      link_mode: hardlink
+      require_all_cams: true
+      decode_check: true
+      max_skew_ms: 20
+      min_skew_ok_ratio: 0.95
+      require_calib_match: true
+      workers: 8
+      contact_sheet: true
+      contact_thumb_width: 320
+      contact_groups_per_page: 60
+    preprocess:
+      thumb_width: 640
+      blur_abs_min: 15.0
+      blur_rel_ratio: 0.35
+      group_reject_bad: 1
+      dedupe_min_diff: 1.5
+      saturated_max_ratio: 0.05
+      dark_mean_min: 25
+      reject_flagged: true
+      min_keep_ratio: 0.8
+    sfm:
+      min_registered_ratio: 0.95
+      max_mean_reproj_px: 1.0
+      require_single_model: true
+      use_rig: false
+      rig_check: true
+      rig_check_max_rot_deg: 2.0
+      rig_check_max_dir_deg: 3.0
+    align:
+      min_views: 3
+      max_corner_reproj_px: 2.0
+      min_corners: 8
+      max_square_err_pct: 1.0
+      max_rms_mm: 1.5
+      max_images: 300
+      detect_workers: 8
+      baseline_check_max_err_pct: 2.0
+      min_camera_height_m: 0.0
+    train:
+      max_minutes: 20
+      psnr_min: 28.0
+      ssim_min: 0.85
+      lpips_max: 0.25
+    cleanup:
+      min_opacity: 0.005
+      max_scale_m: 0.05
+      sor_neighbors: 20
+      sor_std_ratio: 2.0
+      max_psnr_drop_db: 0.3
+    evaluate:
+      max_dim_err_pct: 3.0
+    export:
+      max_size_mb: 100
+      sort_by_importance: true
+  board:
+    name: 5X5_100-12x9-30-22.5
+    dictionary: DICT_5X5_100
+    squares_x: 12
+    squares_y: 9
+    square_length_mm: 30.0
+    marker_length_mm: 22.5
+    legacy_pattern: false
+  rig:
+    profiles:
+      object:
+        calibrated: '2026-12-02T17:42:27.537'
+        source:
+          session: /mnt/ssd/3dgs_capture/calib_object/20261202_172847
+          run: run_20261202_174227
+          tool: S5/capture_rig.py --mode calib（Pi，OpenCV calibrateCamera + stereoCalibrate）
+        image_size:
+        - 2048
+        - 1536
+        cameras:
+          '0':
+            model: FULL_OPENCV
+            params:
+            - 2091.7593416055424
+            - 2093.190170707689
+            - 1018.0302020515729
+            - 744.146274122788
+            - 0.21993748941819632
+            - -1.0086195953359247
+            - -0.0020128080867880304
+            - 0.0015720366769258415
+            - 1.4791393711981466
+            - 0.0
+            - 0.0
+            - 0.0
+            image_size:
+            - 2048
+            - 1536
+            rms_px: 0.1952
+            n_images: 18
+            coverage: 0.979
+            focus_absolute: 150
+            cam_from_rig:
+              R:
+              - - 1.0
+                - 0.0
+                - 0.0
+              - - 0.0
+                - 1.0
+                - 0.0
+              - - 0.0
+                - 0.0
+                - 1.0
+              t:
+              - 0.0
+              - 0.0
+              - 0.0
+          '1':
+            model: FULL_OPENCV
+            params:
+            - 2067.3736113605123
+            - 2071.7931331180266
+            - 1021.0985717506958
+            - 770.5169604801177
+            - 0.22355365346011097
+            - -1.0541638841954595
+            - -0.0021167657676134832
+            - -0.00045871105843469517
+            - 1.6769228757924999
+            - 0.0
+            - 0.0
+            - 0.0
+            image_size:
+            - 2048
+            - 1536
+            rms_px: 0.2018
+            n_images: 18
+            coverage: 0.917
+            focus_absolute: 150
+            cam_from_rig:
+              R:
+              - - 0.979822475
+                - 0.061411604
+                - 0.190201295
+              - - -0.061238874
+                - 0.998100035
+                - -0.006791221
+              - - -0.190256979
+                - -0.004993522
+                - 0.981721624
+              t:
+              - -0.340130121
+              - -0.008598989
+              - -0.000662516
+        stereo_rms_px: 0.933
+        baseline_m: 0.340239
+        baseline_measured_mm: 341.0
+        baseline_err_pct: 0.22
+        passed: true
+  pi:
+    ssd_mount: /mnt/ssd
+    capture_root: /mnt/ssd/3dgs_capture
+    min_free_gb: 5
+    cameras:
+    - id: 0
+      name: left
+      device: /dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0
+    - id: 1
+      name: right
+      device: /dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0
+    stream:
+      width: 2048
+      height: 1536
+      fps: 30
+      fourcc: MJPG
+    controls:
+      power_line_frequency: 2
+      focus_automatic_continuous: 0
+      white_balance_automatic: 0
+      auto_exposure: 1
+      exposure_time_absolute: 256
+      white_balance_temperature: 3
+      gain: 0
+      sharpness: 0
+      backlight_compensation: 0
+    profiles:
+      object:
+        focus_absolute: 300
+        cameras:
+          '0':
+            focus_absolute: 150
+          '1':
+            focus_absolute: 150
+      room:
+        focus_absolute: 100
+      outdoor:
+        focus_absolute: 0
+    capture:
+      ring_size: 6
+      frames_after_trigger: 3
+      timeout_s: 2.0
+      max_skew_ms: 20
+      focus_check: true
+      reconnect_after_s: 2.0
+    power:
+      check_throttled: true
+      stop_after_undervoltage: 3
+      auto_shutdown: false
+      runtime_remind_hours: 3.5
+    web:
+      host: 0.0.0.0
+      port: 8000
+      thumb_width: 480
+    gpio:
+      button_pin: null
+      buzzer_pin: null
+    board_yaml: board.yaml
+    rig_measured_baseline_mm: null
+  scene:
+    name: box_001
+    type: object
+    profile: object
+    description: 放在桌上的一個盒子（P0 小規模試行）
+    align:
+      mode: charuco
+      origin: board_center
+    crop:
+      min:
+      - -0.4
+      - -0.01
+      - -0.4
+      max:
+      - 0.4
+      - 0.4
+      - 0.4
+    measured:
+      object_dims_mm: null
+    params_override:
+      sfm:
+        use_rig: false
+      train:
+        psnr_min: 28.0
+        max_minutes: 20
+      cleanup:
+        max_scale_m: 0.05
+    viewer:
+      camera_up:
+      - 0
+      - 1
+      - 0
+      position:
+      - 0.45
+      - 0.35
+      - 0.45
+      look_at:
+      - 0.0
+      - 0.02
+      - 0.0
+    capture_plan: '1. 盒子放在桌上，ChArUco 板平放在盒子旁（不要被盒子蓋住、不要蓋塑膠膜），兩者拍攝期間都不能移動。
+
+      2. 盒面若是素色 / 反光，貼幾張有圖案的貼紙或報紙增加紋理（SfM 需要特徵點）。
+
+      3. 對焦設定檔 object（兩台 focus 150，已標定）；rig 不可再調整相機。
+
+      4. 繞盒子 3 圈：rig 下俯約 0°、30°、60°，距離約 0.5–0.8 m，每 10–15° 停下 1 秒再拍一組。
+
+      5. 約 80–120 組（160–240 張），10–15 分鐘；每組都要同時拍到盒子，板子盡量也入鏡。
+
+      '

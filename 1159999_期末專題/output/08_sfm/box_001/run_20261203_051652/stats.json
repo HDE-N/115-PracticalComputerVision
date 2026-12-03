@@ -1,0 +1,93 @@
+{
+  "input_run": "run_20261203_042856",
+  "images_dir": "output/07_preprocess/box_001/run_20261203_042856/images",
+  "cameras": [
+    0,
+    1
+  ],
+  "n_groups": 60,
+  "n_input_images": 120,
+  "n_registered": 120,
+  "registered_ratio": 1.0,
+  "registered_per_cam": {
+    "cam0": 60,
+    "cam1": 60
+  },
+  "unregistered": [],
+  "n_models": 1,
+  "model_sizes": {
+    "0": 120
+  },
+  "model_used": "0",
+  "n_points3D": 32653,
+  "mean_track_length": 10.058953235537317,
+  "mean_reproj_px": 0.8035700402527406,
+  "points_per_image_median": 2923.5,
+  "calibrated": true,
+  "profile": "object",
+  "camera_model": "FULL_OPENCV",
+  "use_rig": false,
+  "rig_config": null,
+  "matcher": "exhaustive",
+  "gpu_used": {
+    "feature_extractor": true,
+    "matcher": true
+  },
+  "features": {
+    "n_images_db": 120,
+    "keypoints_mean": 10567.108333333334,
+    "keypoints_min": 8249,
+    "n_verified_pairs": 6644
+  },
+  "rig_check": {
+    "two_view": {
+      "cam1": {
+        "n_groups": 60,
+        "n_groups_total": 60,
+        "rot_deg_median": 1.3644495460607318,
+        "rig_yaml_rot_deg": 11.529459508018414,
+        "rot_diff_deg_median": 10.53911011160035,
+        "dir_diff_deg_median": 1.1911998028637156,
+        "inliers_median": 236.0
+      }
+    },
+    "model": {
+      "cam1": {
+        "n_groups": 60,
+        "rot_deg_median": 1.1719483092354452,
+        "rig_yaml_rot_deg": 11.529459508018414,
+        "rot_diff_deg_median": 10.585502847249355,
+        "rot_diff_deg_max": 10.831370940499479,
+        "dir_diff_deg_median": 0.9834575183548605,
+        "baseline_spread_pct": 0.2910994405813421
+      }
+    }
+  },
+  "undistorted_dir": "undistorted",
+  "undistorted_cameras": {
+    "1": {
+      "model": "PINHOLE",
+      "width": 2005,
+      "height": 1501,
+      "params": [
+        2091.7593,
+        2093.1902,
+        996.6555,
+        727.1898
+      ]
+    },
+    "2": {
+      "model": "PINHOLE",
+      "width": 1997,
+      "height": 1495,
+      "params": [
+        2067.3736,
+        2071.7931,
+        995.6708,
+        749.9498
+      ]
+    }
+  },
+  "sparse_txt": "sparse_txt",
+  "colmap": "/home/dluser/miniconda3/envs/colmap/bin/colmap"
+}

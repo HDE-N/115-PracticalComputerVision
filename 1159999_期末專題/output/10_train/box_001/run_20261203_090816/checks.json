@@ -1,0 +1,47 @@
+{
+  "passed": false,
+  "checks": [
+    {
+      "name": "gsplat 結束碼與 PLY",
+      "ok": true,
+      "detail": "結束碼 0，PLY 來源 gsplat/ply/point_cloud_29999.ply",
+      "warn_only": false
+    },
+    {
+      "name": "座標未正規化",
+      "ok": true,
+      "detail": "gsplat cfg.yml：normalize_world_space = false（高斯在 S9 的公尺座標）",
+      "warn_only": false
+    },
+    {
+      "name": "測試視角 PSNR",
+      "ok": false,
+      "detail": "22.63 dB（≥ 28.0 dB；15 張測試影像）",
+      "warn_only": false
+    },
+    {
+      "name": "測試視角 SSIM",
+      "ok": true,
+      "detail": "0.8902（≥ 0.85）",
+      "warn_only": false
+    },
+    {
+      "name": "測試視角 LPIPS",
+      "ok": true,
+      "detail": "0.1936（≤ 0.25，AlexNet）",
+      "warn_only": false
+    },
+    {
+      "name": "訓練時間",
+      "ok": true,
+      "detail": "15.8 分鐘（≤ 20.0 分鐘；含載入與評估的總時間 16.5 分鐘）",
+      "warn_only": false
+    },
+    {
+      "name": "高斯在 S9 座標範圍內",
+      "ok": true,
+      "detail": "96.5% 的高斯中心在 S9 稀疏點範圍內（≥ 80%；範圍 = 1–99 百分位外擴 25%）",
+      "warn_only": true
+    }
+  ]
+}

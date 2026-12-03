@@ -49,8 +49,8 @@ sudo chown -R $USER:$USER /mnt/ssd && mkdir -p /mnt/ssd/3dgs_capture
 ### A4. 取得專案程式
 ```bash
 cd ~
-git clone <本倉庫的 URL> cv_course          # 或用 scp / USB 把整個倉庫複製過來
-cd ~/cv_course/1159999_期末專題
+git clone <本倉庫的 URL> 115-PracticalComputerVision   # 或用 scp / USB 把整個倉庫複製過來
+cd ~/115-PracticalComputerVision/1159999_期末專題
 ```
 Pi 只會用到 `1159999_期末專題/` 底下的 `common/pi_common.py`、`config/`、`S1/`、`S2/`、`S5/`。
 
@@ -84,7 +84,7 @@ sudo nmcli device wifi hotspot ssid rig-pi password <至少 8 碼密碼>
 
 ### A8. 驗證
 ```bash
-conda activate rig && cd ~/cv_course/1159999_期末專題
+conda activate rig && cd ~/115-PracticalComputerVision/1159999_期末專題
 python -c "import cv2, numpy, yaml; print(cv2.__version__, hasattr(cv2, 'aruco'))"   # 版本 >= 4.8、True
 lsusb -t                                              # 相機在 Bus 001 / 003（480M），SSD 在 5000M
 python S1/set_controls.py --list                      # 讀出兩台相機的控制項
@@ -95,8 +95,8 @@ python S2/check_power.py --minutes 2 --no-cameras     # 供電狀態
 ### A9. 日常拍攝
 ```bash
 tmux new -s rig                                       # SSH 斷線後用 tmux attach -t rig 回來
-conda activate rig && cd ~/cv_course/1159999_期末專題
-python S5/capture_rig.py --scene book_001 --profile object
+conda activate rig && cd ~/115-PracticalComputerVision/1159999_期末專題
+python S5/capture_rig.py --scene box_001 --profile object
 # 結束：在終端機按 q；拔電前執行
 sudo shutdown -h now
 ```
@@ -114,10 +114,10 @@ sudo shutdown -h now
 ```bash
 nvidia-smi                                            # RTX PRO 5000 Blackwell、Driver 595.99
 nvidia-smi --query-compute-apps=pid,used_memory --format=csv   # 是否有其他人正在使用 GPU
-df -h ~                                               # 家目錄的可用空間（目前約 64 GB）
+df -h ~                                               # 家目錄的可用空間（2026-12-03 擴增後約 829 GB 可用）
 which git tmux rsync gcc; gcc --version | head -1     # 系統已經有哪些工具
 ```
-**空間估計**（家目錄只有約 64 GB，要先規劃）：
+**空間估計**（擴增前家目錄只有約 64 GB，當時用來規劃；現已不是限制）：
 
 | 項目 | 約略大小 |
 |------|---------|
@@ -230,7 +230,7 @@ $(conda info --base)/envs/colmap/bin/colmap -h | head -3      # 版本 >= 3.12�
 ### B6. 專案程式與套件
 ```bash
 conda activate gs3d
-cd ~ && git clone <本倉庫的 URL> cv_course && cd ~/cv_course/1159999_期末專題
+cd ~ && git clone <本倉庫的 URL> 115-PracticalComputerVision && cd ~/115-PracticalComputerVision/1159999_期末專題
 pip install -r requirements.txt
 # gsplat 的範例套件可能裝了 opencv-python，與本專題的 opencv-contrib-python-headless 衝突（都提供 cv2）
 pip uninstall -y opencv-python opencv-python-headless opencv-contrib-python
@@ -241,22 +241,23 @@ conda clean -a -y && pip cache purge                 # 清除安裝快取，節�
 - `config/pipeline.yaml` 的 `python` 預設是 `python`（在 `gs3d` 環境中執行即可）；在 tmux 中執行時，也要先 `conda activate gs3d`。
 
 ### B7. 取得拍攝資料（伺服器上不能掛載 SSD）
-在伺服器上掛載 USB 硬碟需要 root，因此**以網路傳輸**：
+在伺服器上掛載 USB 硬碟需要 root，因此**以網路傳輸**到專題的 `data/<scene>/<session>/`（`data/` 不上傳 GitHub；也可以放 `~/capture_in/<scene>/`）：
 - **Pi 直接傳到伺服器**（Pi 與伺服器網路互通時，最簡單）：在 Pi 上執行
   ```bash
-  rsync -avP /mnt/ssd/3dgs_capture/book_001/ <伺服器帳號>@<伺服器 IP>:~/capture_in/book_001/
+  rsync -avP /mnt/ssd/3dgs_capture/box_001/<session> <伺服器帳號>@<伺服器 IP>:~/115-PracticalComputerVision/1159999_期末專題/data/box_001/
   ```
-- **經筆電轉傳**（Pi 連不到伺服器時）：筆電先 `scp -r <pi>:/mnt/ssd/3dgs_capture/book_001 .`，再 `scp -r book_001 <伺服器>:~/capture_in/`。
-- 傳完後在伺服器上以 `S6/ingest.py --source ~/capture_in/book_001/<session>` 匯入；S6 會用 SHA-256 檢查檔案是否完整。
+- **經筆電轉傳**（Pi 連不到伺服器時）：筆電先 `scp -r <pi>:/mnt/ssd/3dgs_capture/box_001/<session> .`，再 `scp -r <session> <伺服器>:~/115-PracticalComputerVision/1159999_期末專題/data/box_001/`。
+- 傳完後在伺服器上以 `python S6/ingest.py --scene box_001 --source data/box_001/<session>` 匯入（見 [S6/README.md](S6/README.md)）：
+  S6 檢查每張 JPEG 的大小與 `group.json` 記錄一致、檔案結構完整，計算 SHA-256，並以硬連結放到 `data/raw/box_001/<session>/`（不佔額外空間）。
 
 ### B8. 硬碟空間
-目前家目錄可用約 64 GB，扣掉 B0 估計的環境大小後，只剩約 40 GB 給資料與輸出。
+2026-12-03 家目錄已擴增為 916 GB（可用約 829 GB），以下做法只在空間又不足時才需要。
 - 請管理者擴增家目錄空間，或提供另一個可寫入的大容量位置（例如 `/data/<帳號>`）；建議總共 ≥ 200 GB。
 - 有可寫入的大容量位置時，把專題的 `data/`、`output/` 改成符號連結（不需要 sudo）：
   ```bash
   mkdir -p /data/<帳號>/gs3d/{data,output}
-  ln -s /data/<帳號>/gs3d/data   ~/cv_course/1159999_期末專題/data
-  ln -s /data/<帳號>/gs3d/output ~/cv_course/1159999_期末專題/output
+  ln -s /data/<帳號>/gs3d/data   ~/115-PracticalComputerVision/1159999_期末專題/data
+  ln -s /data/<帳號>/gs3d/output ~/115-PracticalComputerVision/1159999_期末專題/output
   ```
 - 隨時可清：`conda clean -a -y`、`pip cache purge`、`~/gsplat/build/`、測試用的資料集。
 
@@ -266,7 +267,7 @@ conda clean -a -y && pip cache purge                 # 清除安裝快取，節�
 
 ### B10. 驗證
 ```bash
-conda activate gs3d && cd ~/cv_course/1159999_期末專題
+conda activate gs3d && cd ~/115-PracticalComputerVision/1159999_期末專題
 nvcc --version | tail -2
 python -c "import torch, gsplat, cv2; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_capability(0), gsplat.__version__, cv2.__version__, hasattr(cv2,'aruco'))"
 $(conda info --base)/envs/colmap/bin/colmap -h | head -3
@@ -284,11 +285,11 @@ python simple_trainer.py default --data_dir data/360_v2/room --data_factor 4 --r
 
 ## C. Windows 桌機（選用）
 
-- **檢視網頁模型**：在 `1159999_期末專題/web/` 執行 `python -m http.server 8080`，瀏覽器開 `http://localhost:8080/?scene=book_001`
+- **檢視網頁模型**：在 `1159999_期末專題/web/` 執行 `python -m http.server 8080`，瀏覽器開 `http://localhost:8080/?scene=box_001`
   （網頁檢視器需要以 http 開啟，直接雙擊 html 會因瀏覽器安全限制讀不到模型）。
 - **手動清理模型**：瀏覽器開 SuperSplat（`https://superspl.at/editor`，PlayCanvas 官方），拖入 `cleaned.ply` 檢查與刪除雜點。
 - **從伺服器備份資料**（Windows 10 / 11 內建 `scp`）：
   ```powershell
-  scp -r <使用者>@<伺服器 IP>:~/cv_course/1159999_期末專題/output/14_export D:\gs3d_backup\
+  scp -r <使用者>@<伺服器 IP>:~/115-PracticalComputerVision/1159999_期末專題/output/14_export D:\gs3d_backup\
   ```
 - SSD 是 ext4，Windows 無法直接讀取，請經 Pi 以網路傳輸（`scp`）。

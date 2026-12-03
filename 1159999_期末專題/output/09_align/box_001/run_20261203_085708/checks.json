@@ -1,0 +1,35 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "name": "三角化角點數",
+      "ok": true,
+      "detail": "88 個（≥ 8；被 ≥ 3 張看到且重投影 ≤ 2.0 px）",
+      "warn_only": false
+    },
+    {
+      "name": "方格邊長",
+      "ok": true,
+      "detail": "相鄰角點距離中位數 30.000 mm（實際 30.0 mm，誤差 0.00% < 1.0%；157 對）",
+      "warn_only": false
+    },
+    {
+      "name": "角點對齊殘差",
+      "ok": true,
+      "detail": "RMS 0.058 mm（< 1.5 mm），最大 0.113 mm；板面起伏（y 標準差）0.033 mm",
+      "warn_only": false
+    },
+    {
+      "name": "相機在桌面上方",
+      "ok": true,
+      "detail": "相機高度中位數 0.600 m（範圍 0.281–0.926 m，需 > 0.0 m）",
+      "warn_only": false
+    },
+    {
+      "name": "相機間距尺度（獨立檢查）",
+      "ok": true,
+      "detail": "模型中 cam0–cam1 距離中位數 344.0 mm vs 實測 341.0 mm，誤差 0.88%（≤ 2.0%）",
+      "warn_only": true
+    }
+  ]
+}

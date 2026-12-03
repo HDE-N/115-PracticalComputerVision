@@ -20,7 +20,17 @@ calib:                        # S3（Pi 端標定 common/pi_calib.py；門檻沿
     max_reject_ratio: 0.2
 
 ingest:                       # S6
+  raw_root: data/raw          # 匯入目的地：<raw_root>/<scene>/<session>/（相對於專題資料夾）
+  link_mode: hardlink         # hardlink：硬連結（同一檔案系統不佔額外空間，失敗時自動改為複製）| copy：一律複製
   require_all_cams: true      # 每組都要有所有相機的影像
+  decode_check: true          # 以 OpenCV 完整解碼每張影像，確認可讀且尺寸 = session.json 的解析度
+  max_skew_ms: 20             # 同組時間差上限（與 config/pi.yaml capture.max_skew_ms 相同）
+  min_skew_ok_ratio: 0.95     # 時間差合格的組比例（S5 門檻，匯入時再確認一次）
+  require_calib_match: true   # 解析度、設定檔、每組讀回的對焦值必須與 config/rig.yaml 的標定值相同（不同時內參無效）
+  workers: 8                  # 同時檢查幾張影像（SHA-256 與解碼）
+  contact_sheet: true         # 產生縮圖總覽 contact_sheet_pNN.jpg（每組 cam0 | cam1）
+  contact_thumb_width: 320    # 總覽中每張縮圖的寬度（px）
+  contact_groups_per_page: 60 # 每頁總覽的組數
 
 preprocess:                   # S7
   thumb_width: 640            # 計算清晰度時把影像縮到此寬度
@@ -35,8 +45,13 @@ preprocess:                   # S7
 
 sfm:                          # S8
   min_registered_ratio: 0.95  # 註冊成功的影像比例
-  max_mean_reproj_px: 1.0     # 平均重投影誤差
+  max_mean_reproj_px: 1.0     # 平均重投影誤差（同 COLMAP model_analyzer：各 3D 點誤差的平均）
   require_single_model: true  # 只產生 1 個模型（斷成多段代表拍攝不連續）
+  use_rig: true               # 以 config/rig.yaml 的外參固定同一組影像的相對位姿（場景可覆寫；外參不一致時不要開）
+  rig_check: true             # 以同組 cam0 / cam1 的兩視幾何檢查 rig.yaml 外參是否仍符合（相機被轉動 / 碰到時會不符）
+  rig_check_max_rot_deg: 2.0  # 各組相對旋轉與 rig.yaml 的差異中位數上限（單組雜訊約 1°）
+  rig_check_max_dir_deg: 3.0  # 各組平移方向與 rig.yaml 的差異中位數上限
+                              # use_rig: true 時外參不一致 = 門檻失敗；false 時只警告
 
 align:                        # S9（mode: charuco）
   min_views: 3                # 角點至少被幾張影像看到才三角化
@@ -45,23 +60,56 @@ align:                        # S9（mode: charuco）
   max_square_err_pct: 1.0     # 重建出的方格邊長 vs 實際值
   max_rms_mm: 1.5             # 角點對齊殘差 RMS
   max_images: 300             # 最多用幾張影像偵測 ChArUco（加快速度）
+  detect_workers: 8           # 同時偵測幾張影像
+  baseline_check_max_err_pct: 2.0   # （只警告）S8 模型中同組 cam0–cam1 距離 × 對齊尺度 vs 實測相機間距（獨立的尺度檢查）
+  min_camera_height_m: 0.0    # （防呆）相機中心高度中位數必須高於板子平面；不是代表座標軸方向錯了
 
-train:                        # S10
-  max_minutes: 30             # 訓練時間上限
+train:                        # S10（測試視角 = 每 test_every 張取 1 張，不參與訓練）
+  max_minutes: 30             # 訓練時間上限（gsplat 記錄的純訓練時間，不含載入與評估）
   psnr_min: 25.0              # 測試視角 PSNR 下限
-  ssim_min: 0.85
-  lpips_max: 0.25
+  ssim_min: 0.85              # 測試視角 SSIM 下限
+  lpips_max: 0.25             # 測試視角 LPIPS（AlexNet）上限
+  coord_check_min_ratio: 0.8  # （只警告）高斯中心落在 S9 稀疏點範圍（1–99 百分位、各軸外擴 25%）內的比例；太低代表座標被改動
+  progress_every_s: 60        # 訓練中每幾秒在終端機印一次進度
 
-cleanup:                      # S12
+cleanup:                      # S12（順序：裁切 → 不透明度 → 尺度 → 統計式離群點；裁切範圍在場景檔的 crop）
   min_opacity: 0.005          # 不透明度下限（sigmoid 後）
   max_scale_m: 0.5            # 單顆高斯最大軸長上限（公尺），過大的多半是霧狀雜點
   sor_neighbors: 20           # 統計式離群點濾除：鄰居數
-  sor_std_ratio: 2.0          # 統計式離群點濾除：平均 + n·σ
-  max_psnr_drop_db: 0.3       # （記錄用）清理後畫質下降上限
+  sor_std_ratio: 2.0          # 統計式離群點濾除：鄰居平均距離 > 全體平均 + n·σ 的刪除
+  sor_protect_sigma: 3.0      # 尺寸保護：超過上面門檻、但鄰居平均距離 ≤ 此倍數 × 自身最大軸長（exp(scale)，即 σ）的不刪
+                              # （平面上又大又扁的高斯中心稀疏，但本身碰得到鄰居，是表面的一部分；3σ = 渲染時高斯的可見範圍）
+                              # 0 = 不保護（第 1、2 次執行的做法，box_001 物體區域 PSNR 掉 2.41 dB）
+  knn_chunk: 1024             # GPU kNN 每批查詢點數（Morton 排序後連續的一段；GPU 記憶體約 批數 × 131072 × 4 bytes；OOM 時改小）
+  knn_radius_m: 0.01          # GPU kNN 第一輪候選範圍：每批的外框外擴此距離；第 k 鄰居超出者改用 4 倍、16 倍、全部點重算
+                              # 結果一律精確（只影響速度，不影響結果）
+  knn_verify_samples: 2000    # （只警告）隨機抽樣幾點與全體暴力法比對，確認 kNN 結果相同（0 = 不比對）
+  max_psnr_drop_db: 0.3       # （只警告）不透明區域 PSNR 清理前後的下降上限；不透明區域 = 清理後模型 alpha > opaque_alpha 的像素
+                              # 2026-12-03 使用者同意：原本用「物體區域（alpha > 0.5）」，但半透明像素的顏色有一部分來自被裁掉的背景，
+                              # 保留越多高斯下降越多（box_001 第 2–4 次 2.27 → 3.54 → 4.54 dB），量不到「有沒有刪到物體」；物體區域改為只列出
+  opaque_alpha: 0.99          # 「不透明區域」的定義：清理後 alpha > 此值的像素（max_psnr_drop_db 檢查用；排除半透明處）
+  below_crop_band_m: 0.05     # （診斷，不是門檻）統計裁切框底面下方此距離內被裁掉的高斯（桌面是否被重建在較低的位置）
+  crop_edge_band_m: 0.01      # （只警告）裁切框側面 / 頂面內側此寬度內的高斯，視為「被裁切框切到」
+  crop_edge_min_height_m: 0.02  # 只看桌面以上此高度的高斯（桌面本來就比裁切框大，一定會被切到）
+  crop_edge_max_ratio: 0.01   # 任一面被切到的比例超過此值時警告（可能把物體切掉，需放大 crop）
+  render_views: 4             # 檢查圖中「實拍 | 清理前 | 清理後」的測試視角張數
 
-evaluate:                     # S11
-  max_dim_err_pct: 3.0        # 物品尺寸 / 實測距離誤差
+evaluate:                     # S11（輸入：S12 的 cleaned.ply；各步指標沿 S12 → S10 → S9 → S8 → S7 → S6 的 input_run 追溯）
+  max_dim_err_pct: 3.0        # 物品尺寸誤差門檻（%）：量到的長寬高與場景檔 measured.object_dims_mm 比較（排序後逐一比，順序不限）
+                              # object_dims_mm 為 null 時跳過此門檻並警告（之後填入實測值再重跑 S11）
+  object_min_alpha: 0.5       # 量測只用不透明度 ≥ 此值的高斯
+  object_min_height_m: 0.01   # 只用桌面以上此高度的高斯（排除桌面與平放的板子、紙張）
+  table_y_m: 0.0              # 桌面高度（S9 對齊後板子平面 = y 0；板子是紙，厚度可忽略），物品高度 = 頂面 − 此值
+  grid_cell_m: 0.005          # 俯視格點大小：把高斯投到 x–z 平面的格子上找「一團一團」的物體
+  grid_min_count: 3           # 每格至少幾顆高斯才算有東西（排除零星雜點）
+  dim_percentile: [0.5, 99.5] # 長、寬、高取此百分位範圍（不用最大最小值，避免少數雜點撐大尺寸）
+  list_components: 5          # log 與 components.csv 列出前幾大的物體（確認選到的是盒子）
 
-export:                       # S14
-  max_size_mb: 100            # 網頁模型檔大小上限
-  sort_by_importance: true    # .splat 依重要度排序（大且不透明的在前，漸進載入較好看）
+export:                       # S14（輸入：S12 的 cleaned.ply）
+  max_size_mb: 100            # 網頁模型檔大小上限（門檻）
+  sort_by_importance: true    # .splat 依重要度排序（exp(三軸 log 尺度和) × 不透明度，大且不透明的在前；漸進載入時先出現主體）
+  web_dir: web                # 網頁資料夾（相對於專題資料夾）；模型與設定放在 <web_dir>/assets/<scene>.splat、<scene>.json
+  max_pos_err_m: 1.0e-6       # （門檻）.splat 讀回後位置與 cleaned.ply 的最大差（float32 原樣寫入，應為 0）
+  max_color_err: 0.5          # （門檻）讀回的 RGBA 與原值（0–255 浮點）最大差；量化到整數最多差 0.5
+  render_views: 4             # 檢查圖「實拍 | cleaned.ply | .splat」的測試視角張數（GPU 渲染）
+  splat_alpha_threshold: 5    # 網頁載入時忽略 alpha < 此值（0–255）的高斯（GaussianSplats3D splatAlphaRemovalThreshold）

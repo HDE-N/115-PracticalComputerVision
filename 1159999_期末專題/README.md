@@ -4,7 +4,8 @@
 以 Raspberry Pi 5 + 2 台 USB 相機拍攝，在 GPU 伺服器上以 COLMAP + 3D Gaussian Splatting（3DGS）重建，
 成果可在瀏覽器中自由觀看。整學期的目標是校園建築 / 教室（見 [Task.md](Task.md)）。
 
-**當前階段（P0）：建模出放置於桌上的一本書，並將此方法彙總成一個框架。**
+**當前階段（P0）：建模出放置於桌上的一個盒子（場景 `box_001`），並將此方法彙總成一個框架。**
+（2026-12-02 改以盒子取代原本規劃的書；`config/scenes/book_001.yaml` 保留作為其他物品場景的範本。）
 同一套程式之後只要新增場景設定檔，就能用在教室與建築。
 
 | 文件 | 內容 |
@@ -24,10 +25,10 @@
 
 ```
  ┌──────────── 拍攝端：Raspberry Pi 5（電池供電、手持） ────────────┐
- │ cam0（下）、cam1（上） ──USB──▶ capture_rig.py ──▶ SSD /mnt/ssd     │
+ │ cam0（左）、cam1（右） ──USB──▶ capture_rig.py ──▶ SSD /mnt/ssd     │
  │ 筆電瀏覽器 http://<Pi>:8000：預覽、拍攝、警告                      │
  └────────────────────────────┬────────────────────────────────────┘
-                              │ rsync / scp（伺服器沒有 sudo，不能掛載 SSD）
+                              │ rsync / scp → data/<scene>/<session>/（伺服器沒有 sudo，不能掛載 SSD）
  ┌────────────────────────────▼──── 運算端：Ubuntu + RTX PRO 5000 ───┐
  │ S6 匯入 → S7 前處理 → S8 SfM（COLMAP）→ S9 尺度對齊（ChArUco）     │
  │ → S10 3DGS 訓練（gsplat）→ S12 清理 → S11 評估 → S14 網頁匯出       │
@@ -38,18 +39,18 @@
 
 | 步驟 | 內容 | 程式 | 狀態 |
 |------|------|------|------|
-| S1 | 相機與環境檢查、鎖定相機參數 | `S1/check_cameras.py`、`S1/set_controls.py`、`S1/check_env.py` | **完成，等待實機驗證**（[S1/README.md](S1/README.md)） |
+| S1 | 相機與環境檢查、鎖定相機參數 | `S1/check_cameras.py`、`S1/set_controls.py`、`S1/check_env.py` | **Pi 端通過（2026-11-29）**；伺服器 `check_env.py` 未執行（[S1/README.md](S1/README.md)） |
 | S2 | 行動供電燒機測試 | `S2/check_power.py` | 已寫，S1 通過後驗證（[S2/README.md](S2/README.md)） |
 | S3 | 相機標定（內參 + rig 外參） | `S5/capture_rig.py --mode calib` + `common/pi_calib.py`（Pi 上拍完立即計算） | **通過（2026-12-02）**：外參 0.93 px、基線誤差 0.22%（[S3/README.md](S3/README.md)） |
-| S5 | 同步拍攝 | `S5/capture_rig.py` | 已寫，S1、S2 通過後驗證（[S5/README.md](S5/README.md)） |
-| S6 | 資料匯入與完整性檢查 | `S6/ingest.py` | 待實作 |
-| S7 | 影像前處理（模糊、重複、曝光） | `S7/preprocess.py` | 待實作 |
-| S8 | 位姿估計（SfM） | `S8/sfm.py` | 待實作 |
-| S9 | 尺度與座標對齊 | `S9/align.py` | 待實作 |
-| S10 | 3DGS 訓練 | `S10/train.py` | 待實作 |
-| S12 | 模型清理 | `S12/cleanup.py` | 待實作 |
-| S11 | 評估 | `S11/evaluate.py` | 待實作 |
-| S14 | 網頁匯出與檢視 | `S14/export.py`、`web/index.html` | 待實作 |
+| S5 | 同步拍攝 | `S5/capture_rig.py` | **box_001 首次實拍（2026-12-02）**：60 組、時間差最大 2.05 ms、待重拍 0（[S5/README.md](S5/README.md)） |
+| S6 | 資料匯入與完整性檢查 | `S6/ingest.py` | **通過（2026-12-03）**：60 組 / 120 張全部完整，12 項檢查全過（[S6/README.md](S6/README.md)） |
+| S7 | 影像前處理（模糊、重複、曝光） | `S7/preprocess.py` | **通過（2026-12-03）**：保留 60/60 組（[S7/README.md](S7/README.md)） |
+| S8 | 位姿估計（SfM） | `S8/sfm.py` | **通過（2026-12-03）**：120/120、0.804 px、1 個模型（[S8/README.md](S8/README.md)）；box_001 只固定內參、不加 rig |
+| S9 | 尺度與座標對齊 | `S9/align.py` | **通過（2026-12-03）**：88/88 角點、RMS 0.058 mm、相機間距尺度誤差 0.88%（[S9/README.md](S9/README.md)） |
+| S10 | 3DGS 訓練 | `S10/train.py` | **使用者接受（2026-12-03）**：PSNR 22.63 dB < 28 dB（背景漂浮物、拍攝時電線移動），SSIM / LPIPS / 時間通過；門檻不變（[S10/README.md](S10/README.md)） |
+| S12 | 模型清理 | `S12/cleanup.py` | **通過（2026-12-03，run_20261203_105257）**：1.27M 高斯、.splat 約 40.7 MB、不透明區域 PSNR +0.90 dB、檢查全部 OK、55 秒。過程：第 2 次通過門檻（49 秒）但有警告，物體區域 PSNR −2.27 dB，第 3 次加 SOR 尺寸保護後盒面黑斑消失；剩下的 −3.54 dB 來自裁切切到桌面；crop 底面改為 −0.03 m 後（第 4 次）物體區域 −4.54 dB、不透明區域 +0.90 dB；檢查改用不透明區域 PSNR（使用者同意），等待第 5 次確認（[S12/README.md](S12/README.md)） |
+| S11 | 評估 | `S11/evaluate.py` | **通過（2026-12-03）**：盒子量測 212.5 × 140.9 × 103.2 mm（尚無實測值，尺寸門檻跳過）；目標除 PSNR（使用者接受）外皆達成（[S11/README.md](S11/README.md)） |
+| S14 | 網頁匯出與檢視 | `S14/export.py`、`web/index.html` | **計畫與程式已寫（2026-12-03），等待使用者執行**（[S14/README.md](S14/README.md)） |
 | — | 一鍵執行 S6–S14 | `run_pipeline.py` | 待實作 |
 
 ---
@@ -63,15 +64,18 @@
 | stereoCalibrate（固定內參） | S3 rig 外參 | 最小化兩台相機的重投影誤差求相對位姿；2 台相機時與 1151125 的 solvePnP + BA 等價，且可在 Pi（OpenCV 5、無 scipy）上執行 | Triggs et al., BA；Hartley & Zisserman [21] |
 | 固定式 camera rig + 軟體同步 | S5 | 一次多拍一個角度；USB 相機無硬體同步，採停拍並挑時間差最小的影格組合 | — |
 | 保存 MJPEG 原始資料 | S5 | Pi 不解碼、不重新壓縮，CPU / 記憶體負擔最小、無二次壓縮損失 | V4L2 / OpenCV `CAP_PROP_CONVERT_RGB=0` |
-| Laplacian 變異數清晰度 | S7 | 快速剔除動態模糊與失焦影像 | — |
+| SHA-256、JPEG 結構檢查、硬連結匯入 | S6 | 發現傳輸不完整 / 損壞的影像；硬連結讓原始資料多一份目錄入口卻不佔空間，且只增不刪 | Python `hashlib`、`os.link`；JPEG SOI / EOI 標記（ITU-T T.81） |
+| Laplacian 變異數清晰度 | S7 | 快速剔除動態模糊與失焦影像；用「相機中位數 × 比例」的相對門檻，不受場景紋理多寡影響 | Pech-Pacheco et al., ICPR 2000（自行實作）；OpenCV `cv2.Laplacian` |
 | 增量式 Structure-from-Motion | S8 | 由影像估計相機位姿與稀疏點雲，作為 3DGS 的初始化 | Snavely et al., IJCV 2008 [13]；Schönberger & Frahm, CVPR 2016 [16]（COLMAP） |
 | SIFT 特徵 | S8 | COLMAP 預設特徵，穩定、GPU 加速 | Lowe, IJCV 2004 [14] |
-| 固定內參 + rig 約束 | S8 | 減少自由度、提升位姿穩定性；同一組影像共用 rig 位姿 | COLMAP rig 支援（3.12+） |
-| ChArUco 三角化 + Umeyama 相似轉換 | S9 | 讓模型以公尺為單位、桌面水平（Y 軸朝上），量測與網頁檢視都方便 | Umeyama, TPAMI 1991 |
+| 固定內參 + rig 約束 | S8 | 減少自由度、提升位姿穩定性；同一組影像共用 rig 位姿（box_001 因 rig.yaml 外參與拍攝不符，只固定內參） | COLMAP rig 支援（3.12+） |
+| 外參一致性檢查（本質矩陣） | S8 | 以同組 cam0 / cam1 的兩視幾何（`findEssentialMat` + `recoverPose`）檢查 rig 外參是否仍有效，抓出標定後被轉動的相機 | Hartley & Zisserman, Multiple View Geometry（五點法 / 本質矩陣分解，OpenCV 實作）；自行實作比較流程 |
+| ChArUco 三角化 + Umeyama 相似轉換 | S9 | 讓模型以公尺為單位、桌面水平（Y 軸朝上），量測與網頁檢視都方便；在去畸變影像上偵測角點，以 SfM 位姿多視角 DLT 三角化（逐一剔除誤差最大的觀測），再求相似轉換；同組 cam0–cam1 距離 vs 實測 341 mm 做獨立尺度檢查 | Umeyama, TPAMI 1991 [19]；Hartley & Zisserman [21]；OpenCV `CharucoDetector` [12] |
 | 3D Gaussian Splatting | S10 | 數十分鐘訓練出照片級場景、可即時渲染，適合網頁檢視 | Kerbl et al., ACM TOG 2023 [1] |
 | gsplat | S10 | 開源 CUDA 函式庫，記憶體約原始實作的 1/4；提供 default / MCMC 策略 | Ye et al., JMLR 2025 [3] |
-| 統計式離群點濾除、不透明度 / 尺度過濾 | S12 | 去除漂浮雜點（floaters）；離群點濾除沿用 1151125 | — |
-| PSNR / SSIM / LPIPS | S11 | 3DGS 論文的標準畫質指標（每 8 張取 1 張當測試影像） | [1] |
+| 裁切、統計式離群點濾除、不透明度 / 尺度過濾 | S12 | 只留物體周圍並去除漂浮雜點（floaters）；SOR 的 kNN 在 GPU 上以 Morton 排序 + 外擴候選精確計算（暴力法 125 萬點要 38 分鐘）；SOR 加尺寸保護（自身 3σ 碰得到鄰居的高斯不刪，避免誤刪平面上又大又扁的高斯）；以 gsplat 渲染清理前後的「不透明區域 PSNR」（清理後 alpha > 0.99；半透明處的顏色有一部分來自被裁掉的背景，所以排除），並逐步診斷確認沒有傷到物體 | Rusu et al., RAS 2008（PCL StatisticalOutlierRemoval 的做法，自行實作）；gsplat `rasterization` [3] |
+| PSNR / SSIM / LPIPS | S10、S11 | 3DGS 論文的標準畫質指標（每 8 張取 1 張當測試影像）；S10 計算，S11 彙整 | [1] |
+| 物體尺寸量測（高度分割 + 俯視連通區域 + 最小外接矩形） | S11 | 盒子放在已對齊的水平桌面上：取桌面以上的不透明高斯，俯視找最大的一團，以最小外接矩形求方向，長寬高取 0.5–99.5 百分位，避免雜點撐大 | OpenCV `connectedComponentsWithStats`、`minAreaRect`（自行組合） |
 | `.splat` 格式 + GaussianSplats3D | S14 | 每顆高斯 32 bytes，瀏覽器可直接載入 | mkkellogg/GaussianSplats3D |
 
 ### 下一階段（教室 / 建築）預計使用
@@ -90,7 +94,9 @@
 | COLMAP | github.com/colmap/colmap（conda-forge 預編譯） | 4.2.1（build `cuda_129gpl_h960d87c_409`，CUDA 12.9 執行環境） | BSD | S8 |
 | gsplat | github.com/nerfstudio-project/gsplat | v1.5.3（`937e29912570c372bed6747a5c9bf85fed877bae`） | Apache-2.0 | S10 |
 | PyTorch | download.pytorch.org（cu128） | 2.11.0+cu128 | BSD | S10 |
-| GaussianSplats3D | github.com/mkkellogg/GaussianSplats3D（CDN） | （待填） | MIT | S14 |
+| GaussianSplats3D | github.com/mkkellogg/GaussianSplats3D（npm `@mkkellogg/gaussian-splats-3d`，jsDelivr CDN） | 0.4.7（2026-12-03 npm 最新版；官方表示已不再積極開發） | MIT | S14 網頁檢視 |
+| three.js | threejs.org（npm `three`，jsDelivr CDN） | 0.160.0（GaussianSplats3D 的 peerDependency ≥ 0.160.0） | MIT | S14 網頁檢視 |
+| antimatter15/splat | github.com/antimatter15/splat | — | MIT | S14 `.splat` 格式參考（`convert.py`，本專題以 NumPy 重寫） |
 | SuperSplat | superspl.at（PlayCanvas） | 網頁版 | MIT | S12 手動清理 |
 | 1151125 標定程式 | 本倉庫 `../1151125_3D稀疏點雲` | — | — | S3 演算法參考（Pi 端以 OpenCV 內建函式重寫於 `common/pi_calib.py`） |
 
@@ -136,7 +142,8 @@
 | `config/params.yaml` | 各步驟參數與品質門檻 |
 | `config/rig.yaml` | 相機內參與 rig 外參（S3 自動寫入，依對焦設定檔分組） |
 | `config/board.yaml` | ChArUco 標定板（自 1151125 複製） |
-| `config/scenes/book_001.yaml` | 場景設定：類型、對焦設定檔、對齊方式、裁切範圍、實測尺寸、門檻覆寫、網頁初始視角、拍攝計畫 |
+| `config/scenes/box_001.yaml` | **目前的 P0 場景（盒子）**：類型、對焦設定檔、對齊方式、裁切範圍、實測尺寸、門檻覆寫、網頁初始視角、拍攝計畫 |
+| `config/scenes/book_001.yaml` | 場景範本（原本規劃的書） |
 | `common/pi_common.py` | Pi 共用：V4L2 控制、相機讀取執行緒、同步挑選、供電 / 溫度 / SSD 檢查、fsync 寫檔、軟體自動對焦 |
 | `common/pi_calib.py` | Pi 端標定（S3）：ChArUco 偵測、內參、rig 外參、每組誤差、寫入 `config/rig.yaml` |
 | `S1/set_controls.py` | 套用並讀回相機控制項；掃描對焦 / 曝光值 |
@@ -145,10 +152,22 @@
 | `S1/check_env.py` | 伺服器環境檢查：CUDA、PyTorch、gsplat（GPU 實測）、COLMAP、OpenCV、1151125 程式、硬碟空間 |
 | `S2/check_power.py` | 電池供電燒機測試 |
 | `S5/capture_rig.py` | 同步拍攝（場景 / 標定模式），網頁預覽與操作 |
+| `S6/ingest.py` | 匯入 session 到 `data/raw/`（硬連結、只增不刪）、逐張檢查完整性與 SHA-256、比對標定條件、縮圖總覽 |
+| `S7/preprocess.py` | 以組為單位剔除模糊 / 重複 / 待重拍的組，標記過曝 / 過暗，輸出 `images/cam{i}/` 給 S8 |
+| `S8/sfm.py` | COLMAP SfM（每台相機分開擷取特徵、固定 S3 內參、可選 rig）、外參一致性檢查、去畸變，輸出 `undistorted/`（S10）、`sparse_txt/`（S9）、相機軌跡圖 |
+| `S9/align.py` | 偵測 ChArUco 角點、三角化、Umeyama 相似轉換到公尺 / Y 朝上 / 板子中心，輸出 `dataset/`（S10 gsplat 用，二進位模型）、`sparse_aligned/`、檢查圖 |
+| `S10/train.py` | 檢查 GPU、以 gsplat `simple_trainer.py` 訓練 3DGS（不正規化座標，保持公尺 / Y 朝上）、讀取測試視角指標、輸出 `point_cloud.ply` 與檢查圖 |
+| `S12/cleanup.py` | 裁切 → 不透明度 → 尺度 → 統計式離群點（GPU kNN），輸出 `cleaned.ply`；GPU 渲染清理前後比較、裁切邊界檢查 |
+| `S14/export.py` | `cleaned.ply` → `.splat`（排序、讀回驗證）、GPU 渲染比較 cleaned.ply vs .splat、輸出到 `web/assets/` 並寫網頁設定 |
+| `web/index.html` | 網頁檢視器（GaussianSplats3D 0.4.7 + three.js 0.160.0，CDN）：`?scene=<名稱>` 載入 `assets/<名稱>.splat` |
+| `S11/evaluate.py` | 沿 S12 → S6 追溯各步 run 並彙整指標、量測盒子長寬高並與實測比較，輸出 `metrics.json`、`summary.md`、檢查圖 |
+| `common/core/charuco.py` | 伺服器端 ChArUco 板與角點偵測（S9） |
+| `common/core/gs_render.py` | 以 gsplat `rasterization` 從 COLMAP 相機渲染 3DGS（S12、S11） |
+| `common/core/gs_ply.py` | 3DGS PLY 讀寫（gsplat / Inria 格式）、checkpoint 轉 PLY（S10、S12、S14） |
 | `common/core/io_utils.py` | 設定讀取與覆寫、run 資料夾、latest.txt、log、檔案讀寫 |
 | `common/core/step.py` | 步驟框架：共用參數、計時、外部指令、門檻、結束碼 |
 | `common/core/geometry.py` | 四元數、Umeyama、多視角三角化、相似轉換套用到位姿 |
-| `common/core/colmap_txt.py` | COLMAP 文字模型讀寫與統計 |
+| `common/core/colmap_txt.py` | COLMAP 文字模型讀寫與統計；二進位模型寫出（`write_model_bin`，給 gsplat） |
 | `requirements.txt` / `requirements_pi.txt` | 運算端 / 拍攝端 Python 套件 |
 
 ---
@@ -156,7 +175,7 @@
 ## 執行方法
 
 環境安裝見 [PATH.md](PATH.md)（伺服器沒有 sudo，全部裝在使用者空間）。以下指令都在 `1159999_期末專題/` 下執行。
-伺服器上的拍攝資料以 rsync 從 Pi 傳到 `~/capture_in/<scene>/`（PATH.md B7）。
+伺服器上的拍攝資料以 rsync / scp 從 Pi 傳到專題的 `data/<scene>/<session>/`（或 `~/capture_in/<scene>/`，PATH.md B7），再由 S6 匯入。
 Pi 指令在 `conda activate rig` 後、伺服器指令在 `conda activate gs3d` 後執行。標示「待實作」的指令是框架預定的介面。
 
 ### 1. 拍攝端（Raspberry Pi）
@@ -178,14 +197,14 @@ python S2/check_power.py --minutes 30
 python S5/capture_rig.py --mode calib --profile object
 
 # S5：拍攝場景（在 tmux 中執行）
-python S5/capture_rig.py --scene book_001 --profile object
-python S5/capture_rig.py --scene book_001 --profile object --session <既有 session>   # 接續拍攝
+python S5/capture_rig.py --scene box_001 --profile object
+python S5/capture_rig.py --scene box_001 --profile object --session <既有 session>   # 接續拍攝
 ```
 拍攝操作：筆電瀏覽器開 `http://<Pi 的 IP>:8000`，按「拍攝」或空白鍵；終端機 Enter 也可拍攝，`q` 結束。
 有警告（時間差過大、電壓不足、對焦被重設、角點不足）時會發出提示音並標記「待重拍」。結束後 `sudo shutdown -h now` 再拔電。
 
-**書的拍攝方式**（`config/scenes/book_001.yaml` 的 `capture_plan`）：
-書平放在桌上，ChArUco 板平放在書旁（不要被蓋住），兩者都不能移動；繞書 3 圈（rig 下俯約 0°、30°、60°，距離 0.5–0.8 m），每 10–15° 停下拍一組，共約 80–120 組。
+**盒子的拍攝方式**（`config/scenes/box_001.yaml` 的 `capture_plan`）：
+盒子放在桌上，ChArUco 板平放在盒子旁（不要被蓋住），兩者都不能移動；繞盒子 3 圈（rig 下俯約 0°、30°、60°，距離 0.5–0.8 m），每 10–15° 停下拍一組，計畫約 80–120 組（2026-12-02 第一次拍了 60 組）。
 
 ### 2. 運算端（Linux 伺服器）
 
@@ -196,18 +215,18 @@ python S1/check_env.py
 # S3：標定已在 Pi 上完成（S5/capture_rig.py --mode calib），config/rig.yaml 以 git / scp 帶到伺服器
 
 # 一鍵執行 S6–S14（待實作）
-python run_pipeline.py --scene book_001 --source ~/capture_in/book_001/<session>
-python run_pipeline.py --scene book_001 --from sfm --to export        # 只重跑部分步驟
+python run_pipeline.py --scene box_001 --source data/box_001/<session>
+python run_pipeline.py --scene box_001 --from sfm --to export        # 只重跑部分步驟
 
 # 逐步執行（待實作；每一步預設讀上一步的 latest.txt）
-python S6/ingest.py     --scene book_001 --source ~/capture_in/book_001/<session>             # S6
-python S7/preprocess.py --scene book_001                                                      # S7
-python S8/sfm.py        --scene book_001                                                      # S8
-python S9/align.py      --scene book_001                                                      # S9
-python S10/train.py      --scene book_001                                                      # S10
-python S12/cleanup.py    --scene book_001                                                      # S12
-python S11/evaluate.py   --scene book_001                                                      # S11
-python S14/export.py     --scene book_001                                                      # S14
+python S6/ingest.py     --scene box_001 --source data/box_001/<session>                       # S6
+python S7/preprocess.py --scene box_001                                                       # S7
+python S8/sfm.py        --scene box_001                                                       # S8
+python S9/align.py      --scene box_001                                                       # S9
+python S10/train.py     --scene box_001                                                       # S10
+python S12/cleanup.py   --scene box_001                                                       # S12
+python S11/evaluate.py  --scene box_001                                                       # S11
+python S14/export.py    --scene box_001                                                       # S14
 ```
 所有伺服器步驟共用的參數：
 
@@ -222,12 +241,14 @@ python S14/export.py     --scene book_001                                       
 
 ### 3. 檢視成果
 ```bash
+python S14/export.py --scene box_001          # 產生 web/assets/box_001.splat 與 box_001.json
 cd web && python -m http.server 8080
-# 瀏覽器開 http://<主機>:8080/?scene=book_001
+# 筆電：ssh -L 8080:localhost:8080 <帳號>@<伺服器>，再開 http://localhost:8080/?scene=box_001
+# （同網段且防火牆允許時也可直接開 http://<伺服器 IP>:8080/?scene=box_001；看網頁的電腦要能上網載入 CDN）
 ```
 
 ### 4. 新增場景
-複製 `config/scenes/book_001.yaml` 為 `config/scenes/<新名稱>.yaml`，修改類型、對焦設定檔、裁切範圍、實測尺寸；
+複製 `config/scenes/box_001.yaml` 為 `config/scenes/<新名稱>.yaml`，修改類型、對焦設定檔、裁切範圍、實測尺寸；
 Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行，程式不需修改。
 
 ---
@@ -236,20 +257,28 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
 
 | 路徑 | 格式 | 內容 |
 |------|------|------|
-| `/mnt/ssd/3dgs_capture/<scene>/<session>/group_xxxxx/cam{0,1}.jpg` | MJPEG | 原始影像（相機輸出原樣保存） |
+| `/mnt/ssd/3dgs_capture/<scene>/<session>/group_xxxxx/cam{0,1}.jpg` | MJPEG | 原始影像（相機輸出原樣保存）；下載到伺服器的 `data/<scene>/<session>/` |
 | `.../group_xxxxx/group.json` | json | 時間戳、時間差、電壓旗標、溫度、對焦讀回、是否待重拍 |
 | `.../session.json`、`session_summary.json` | json | 相機路徑、控制項設定與讀回、統計 |
 | `/mnt/ssd/3dgs_capture/_tests/` | csv / json / jpg | check_cameras、check_power、set_controls 掃描結果 |
 | `config/rig.yaml` | yaml | 各對焦設定檔的內參（COLMAP FULL_OPENCV）與 rig 外參（公尺） |
 | `/mnt/ssd/3dgs_capture/calib_<profile>/<session>/calib/run_*/` | json / csv / png | Pi 端標定結果：summary.json、per_group_errors.csv、角點分布圖 |
-| `output/06_ingest/<scene>/run_*/manifest.csv` | csv | 每張影像的 SHA-256、大小、狀態 |
-| `output/07_preprocess/<scene>/run_*/frames.csv` | csv | 每張影像的清晰度、亮度、保留與否、原因 |
-| `output/08_sfm/<scene>/run_*/undistorted/`、`sparse_txt/` | COLMAP | 去畸變影像與模型 |
-| `output/09_align/<scene>/run_*/alignment.json`、`dataset/` | json / COLMAP | 相似轉換（s, R, t）、尺度驗證；gsplat 訓練資料 |
-| `output/10_train/<scene>/run_*/point_cloud.ply` | 3DGS PLY | 訓練結果與 val 指標 |
-| `output/12_cleanup/<scene>/run_*/cleaned.ply` | 3DGS PLY | 清理後模型（公尺、Y 朝上） |
-| `output/11_eval/<scene>/run_*/metrics.json`、`summary.md` | json / md | 所有步驟的指標、尺寸誤差、耗時 |
-| `output/14_export/<scene>/run_*/<scene>.splat`、`web/assets/` | splat | 網頁模型 |
+| `data/raw/<scene>/<session>/` | 原檔 | S6 匯入後的原始資料（硬連結） |
+| `output/06_ingest/<scene>/run_*/manifest.csv`、`groups.csv` | csv | 每張影像的 SHA-256、大小、JPEG 檢查、狀態；每組的時間差、待重拍、狀態 |
+| `output/06_ingest/<scene>/run_*/contact_sheet_pNN.jpg`、`stats.json` | jpg / json | 縮圖總覽；`raw_dir` 等統計（S7 讀取） |
+| `output/07_preprocess/<scene>/run_*/images/cam{i}/`、`frames.csv`、`groups.csv` | jpg / csv | 保留的影像（硬連結）；每張的清晰度、亮度、過曝比例、保留與否、原因 |
+| `output/08_sfm/<scene>/run_*/undistorted/`、`sparse_txt/` | COLMAP | 去畸變影像與模型（S10 / S9 讀取） |
+| `output/08_sfm/<scene>/run_*/camera_path.jpg`、`rig_check.csv`、`images.csv` | jpg / csv | 相機軌跡俯視圖、外參一致性、每張影像的註冊結果 |
+| `output/09_align/<scene>/run_*/dataset/images/`、`dataset/sparse/0/*.bin` | jpg / COLMAP bin | gsplat 訓練資料（S10 `--data-dir`） |
+| `output/09_align/<scene>/run_*/alignment.json`、`sparse_aligned/`、`corners.csv`、`align_check.jpg` | json / COLMAP txt / csv / jpg | 相似轉換（s, R, t, 4×4）與誤差；對齊後模型；三角化角點；俯視 / 側視檢查圖 |
+| `output/10_train/<scene>/run_*/point_cloud.ply` | 3DGS PLY | 訓練結果（公尺、Y 朝上），S12 / S14 的輸入 |
+| `output/10_train/<scene>/run_*/val_compare.jpg`、`gaussians_check.jpg`、`gsplat/` | jpg / gsplat 原始輸出 | 測試視角實拍 \| 渲染對照、高斯中心俯視 / 側視圖；gsplat 的 checkpoint、指標、渲染 |
+| `output/12_cleanup/<scene>/run_*/cleaned.ply` | 3DGS PLY | 清理後模型（公尺、Y 朝上），S11 / S14 的輸入 |
+| `output/12_cleanup/<scene>/run_*/cleanup_check.jpg`、`render_compare.jpg`、`filter_steps.csv` | jpg / csv | 清理後俯視 / 側視圖；測試視角實拍 \| 清理前 \| 清理後；各步刪除數量 |
+| `output/11_eval/<scene>/run_*/metrics.json`、`summary.md` | json / md | 所有步驟的指標、尺寸誤差、耗時、目標達成表 |
+| `output/11_eval/<scene>/run_*/measure_check.jpg`、`components.csv` | jpg / csv | 盒子量測檢查圖（俯視外接矩形、側視高度）；前幾大物體列表 |
+| `output/14_export/<scene>/run_*/<scene>.splat`、`render_compare.jpg` | splat / jpg | 網頁模型；實拍 \| cleaned.ply \| .splat 渲染對照 |
+| `web/assets/<scene>.splat`、`<scene>.json` | splat / json | 網頁使用的模型（硬連結）與設定（初始視角、資訊） |
 
 每個 run 資料夾都有 `config_used.yaml`、`run.log`、`stats.json`、`checks.json`、`timing.json`；各步驟資料夾的 `latest.txt` 記錄目前採用的 run。
 
@@ -262,8 +291,27 @@ Pi 以 `--scene <新名稱>` 拍攝，伺服器以 `--scene <新名稱>` 執行�
 - 相機設定（2026-11-29，Pi 實測）：2048×1536 MJPG 30 fps；對焦 `object` 設定檔 cam0 = 150、cam1 = 140（軟體自動對焦，物體約 0.5–0.8 m）；曝光固定 256（曝光控制項無作用）、gain 0、白平衡 3。一般室內照明下 gain 0 仍有約 10–12% 像素過曝（白色物體），未達 < 1% 門檻
 - 串流（`check_cameras.py --seconds 600`，原廠電源）：2 台皆 29.84 fps、無效影格 0、重連 0、電壓不足 0、5V 最低 5.10 V、CPU 1.1%、記憶體 1536 MB、最高 49.6°C → **通過**
 - 供電：整機功耗（USB 電流表）、燒機測試結果（S2 尚未執行）
-- 標定：內參 RMS、外參誤差、基線計算值 vs 實測值
-- 書：拍攝組數與時間、註冊率、尺度誤差、PSNR / SSIM / LPIPS、尺寸誤差、各步驟耗時、模型大小
+- 標定（S3，2026-12-02，object 設定檔，兩台對焦皆 150）：內參 RMS 0.195 / 0.202 px（各 18 張）、外參 RMS 0.933 px（17 組）、基線 340.2 mm vs 實測 341 mm（誤差 0.22%）→ **通過**
+- 盒子拍攝（S5，2026-12-02，session `20261202_175718`）：60 組 / 120 張，2048×1536 原始 MJPEG（平均 264 KB/張，共 32 MB），實際拍攝約 12.5 分鐘；時間差平均 1.9 ms、最大 2.05 ms（門檻 20 ms），待重拍 0、電壓不足 0、斷線 0，對焦讀回皆 150，溫度 44.7–49.1°C → **S5 門檻全過**
+- 匯入（S6，2026-12-03，run_20261203_042337）：硬連結 182 個檔案；120 張全部完整、可解碼、2048×1536，對焦與標定一致，待重拍 0、電壓旗標 0、重複影像 0，12 項檢查全過，耗時 < 1 秒 → **通過**
+- 前處理（S7，2026-12-03，run_20261203_042856）：保留 60/60 組（120 張），模糊 0、重複 0；過曝標記 1 張（group_00020 cam0，8.9%）→ **通過**
+- SfM（S8，2026-12-03，run_20261203_051652）：120/120 張註冊、平均重投影誤差 0.804 px、3D 點 32653、平均軌跡長度 10.06、1 個模型，90 秒（GPU SIFT 3 秒、GPU 配對 19 秒、mapper 64 秒）→ **通過**。
+  rig.yaml 外參與拍攝不符（拍攝時 cam1 相對旋轉約 1.2°，標定值 11.5°），本場景只固定內參、不加 rig
+- 尺度對齊（S9，2026-12-03，run_20261203_085708）：120/120 張看到 ChArUco 板、88/88 角點三角化，s = 0.154189；方格邊長 30.000 mm、角點殘差 RMS 0.058 mm（最大 0.113 mm）、板面起伏 0.033 mm；
+  獨立尺度檢查：模型中 cam0–cam1 距離 344.0 mm vs 實測 341 mm（誤差 0.88%）；相機高度中位數 0.60 m，3 秒 → **通過**
+- 3DGS 訓練（S10，2026-12-03，run_20261203_090816）：gsplat default 策略 30000 步、2048×1536，15.8 分鐘、GPU 峰值 4.6 GB；測試視角（15 張）PSNR 22.63 dB / SSIM 0.890 / LPIPS 0.194；
+  2.98M 高斯、PLY 704 MB → PSNR 未達 28 dB（周邊背景漂浮物、拍攝時電線移動；盒子與板子渲染良好），**使用者決定小規模測試接受**，門檻不變
+- 清理（S12 第 1 次，2026-12-03，run_20261203_094137）：2.98M → 1.23M 高斯（保留 41.1%），cleaned.ply 289.6 MB、預估 .splat 39.3 MB；盒子完整在裁切框內；
+  渲染一致性 22.63 dB = S10；**物體區域 PSNR 23.65 → 21.38 dB（警告，> 0.3 dB）**：白色盒面出現黑斑、框內桌面變黑。SOR 的 kNN（GPU 暴力法）花了 38 分鐘。
+  第 2 次（run_20261203_103107）：改寫後總時間 49 秒，kNN 與暴力法結果相同。逐步診斷：裁切 +0.14 dB、不透明度 / 尺度約 0、**SOR −2.41 dB**，下降全部來自 SOR（誤刪平面上又大又扁的高斯）。
+  第 3 次（run_20261203_103612，SOR 尺寸保護 3σ）：SOR 只刪 3,482 顆小而淡的雜點（−0.06 dB），盒面黑斑消失；1,245,368 顆、預估 .splat 39.9 MB。
+  物體區域 24.04 → 20.50 dB（警告），下降全部在裁切：被重建在 y = −1~−2 cm 的桌面被切掉，剩下半透明的桌面變暗；不透明區域反而 +0.60 dB。
+  第 4 次（run_20261203_104703，crop 底面 −0.03 m）：1,273,256 顆、預估 .splat 40.7 MB；桌面較完整但仍偏暗。物體區域 −4.54 dB（警告），不透明區域 +0.90 dB；保留越多，物體區域越大、下降越多。
+  **第 5 次（run_20261203_105257，採用）**：檢查改用不透明區域 PSNR（使用者同意），24.13 → 25.03 dB → 檢查全部 OK，55 秒 → **通過**
+- 評估（S11，2026-12-03，run_20261203_110205）：
+  - **盒子量測 長 212.5、寬 140.9、高 103.2 mm**（cleaned.ply 中高於桌面 1 cm 的不透明高斯，最大一團 70,332 顆）。
+  - 實測尺寸尚未提供，誤差待補。
+  - S6–S12 合計 19.0 分鐘（S10 訓練 16.6 分鐘）。
 
 ---
 

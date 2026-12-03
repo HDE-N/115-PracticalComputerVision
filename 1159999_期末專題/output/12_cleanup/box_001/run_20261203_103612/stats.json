@@ -1,0 +1,200 @@
+{
+  "input_run": "run_20261203_090816",
+  "align_run": "run_20261203_085708",
+  "n_input": 2984946,
+  "n_cleaned": 1245368,
+  "keep_ratio": 0.4172162578485507,
+  "filter_steps": [
+    {
+      "step": "輸入",
+      "removed": 0,
+      "remaining": 2984946,
+      "rule": "",
+      "psnr_full_db": 22.62819535366052,
+      "psnr_object_db": 24.040885374733897,
+      "psnr_opaque_db": 23.950420206089625
+    },
+    {
+      "step": "裁切",
+      "removed": 1522902,
+      "remaining": 1462044,
+      "rule": "中心在 crop [-0.4, -0.01, -0.4]–[0.4, 0.4, 0.4] m 內",
+      "psnr_full_db": 6.5390191123950485,
+      "psnr_object_db": 20.592832752317257,
+      "psnr_opaque_db": 24.545658579287412
+    },
+    {
+      "step": "不透明度",
+      "removed": 213155,
+      "remaining": 1248889,
+      "rule": "sigmoid(opacity) ≥ 0.005",
+      "psnr_full_db": 6.539018929283016,
+      "psnr_object_db": 20.592825707918394,
+      "psnr_opaque_db": 24.545642244567723
+    },
+    {
+      "step": "尺度",
+      "removed": 39,
+      "remaining": 1248850,
+      "rule": "最大軸長 ≤ 0.05 m",
+      "psnr_full_db": 6.517055787864027,
+      "psnr_object_db": 20.55871124223829,
+      "psnr_opaque_db": 24.554486011885547
+    },
+    {
+      "step": "統計式離群點",
+      "removed": 3482,
+      "remaining": 1245368,
+      "rule": "20 個鄰居平均距離 ≤ 4.26 mm（平均 1.12 + 2.0σ；kNN GPU），或 ≤ 3.0 × 自身最大軸長（尺寸保護 18461 顆）",
+      "psnr_full_db": 6.475844449859346,
+      "psnr_object_db": 20.496437345736823,
+      "psnr_opaque_db": 24.555838415711
+    }
+  ],
+  "ply": "cleaned.ply",
+  "ply_mb": 293.908326,
+  "splat_mb_estimate": 39.851776,
+  "crop": {
+    "min": [
+      -0.4,
+      -0.01,
+      -0.4
+    ],
+    "max": [
+      0.4,
+      0.4,
+      0.4
+    ]
+  },
+  "crop_edge_ratio": {
+    "x_min": 0.000111199143766593,
+    "x_max": 0.003891970031830755,
+    "z_min": 0.007561541776128324,
+    "z_max": 0.0,
+    "y_max": 0.0
+  },
+  "bounds_p1_m": [
+    -0.20510280892252922,
+    -0.008529533362016083,
+    -0.39093945413827896
+  ],
+  "bounds_p99_m": [
+    0.3818660178780556,
+    0.10135571390390397,
+    0.14841899618506435
+  ],
+  "psnr_full_before": 22.62819535366052,
+  "psnr_object_before": 24.040885374733897,
+  "psnr_object_after": 20.496437345736823,
+  "n_test_views": 15,
+  "psnr_by_step": [
+    {
+      "step": "輸入",
+      "n": 2984946,
+      "psnr_full_db": 22.62819535366052,
+      "psnr_object_db": 24.040885374733897,
+      "psnr_opaque_db": 23.950420206089625
+    },
+    {
+      "step": "裁切",
+      "n": 1462044,
+      "psnr_full_db": 6.5390191123950485,
+      "psnr_object_db": 20.592832752317257,
+      "psnr_opaque_db": 24.545658579287412
+    },
+    {
+      "step": "不透明度",
+      "n": 1248889,
+      "psnr_full_db": 6.539018929283016,
+      "psnr_object_db": 20.592825707918394,
+      "psnr_opaque_db": 24.545642244567723
+    },
+    {
+      "step": "尺度",
+      "n": 1248850,
+      "psnr_full_db": 6.517055787864027,
+      "psnr_object_db": 20.55871124223829,
+      "psnr_opaque_db": 24.554486011885547
+    },
+    {
+      "step": "統計式離群點",
+      "n": 1245368,
+      "psnr_full_db": 6.475844449859346,
+      "psnr_object_db": 20.496437345736823,
+      "psnr_opaque_db": 24.555838415711
+    }
+  ],
+  "below_crop": {
+    "band_m": 0.05,
+    "bins": [
+      {
+        "y_from_m": -0.02,
+        "y_to_m": -0.01,
+        "n": 24882,
+        "n_alpha_gt_0.5": 19008
+      },
+      {
+        "y_from_m": -0.03,
+        "y_to_m": -0.02,
+        "n": 4155,
+        "n_alpha_gt_0.5": 3009
+      },
+      {
+        "y_from_m": -0.04,
+        "y_to_m": -0.03,
+        "n": 2767,
+        "n_alpha_gt_0.5": 1218
+      },
+      {
+        "y_from_m": -0.05,
+        "y_to_m": -0.04,
+        "n": 672,
+        "n_alpha_gt_0.5": 431
+      },
+      {
+        "y_from_m": -0.060000000000000005,
+        "y_to_m": -0.05,
+        "n": 353,
+        "n_alpha_gt_0.5": 193
+      }
+    ],
+    "n_inside_crop": 1462044
+  },
+  "knn": {
+    "levels": [
+      {
+        "radius_m": 0.01,
+        "queries": 1248850,
+        "resolved": 1242594
+      },
+      {
+        "radius_m": 0.04,
+        "queries": 6256,
+        "resolved": 5884
+      },
+      {
+        "radius_m": 0.16,
+        "queries": 372,
+        "resolved": 359
+      },
+      {
+        "radius_m": null,
+        "queries": 13,
+        "resolved": 13
+      }
+    ],
+    "verify_samples": 2000,
+    "verify_max_diff_m": 0.0,
+    "sor": {
+      "threshold_m": 0.004264842020347714,
+      "candidates": 21943,
+      "protected": 18461,
+      "removed": 3482,
+      "protect_sigma": 3.0
+    }
+  },
+  "gpu_used": {
+    "knn": "GPU",
+    "render": true
+  }
+}

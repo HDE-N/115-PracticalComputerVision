@@ -1,0 +1,24 @@
+$ /home/dluser/miniconda3/envs/colmap/bin/colmap exhaustive_matcher --database_path /home/dluser/115-PracticalComputerVision/1159999_期末專題/output/08_sfm/box_001/run_20261203_084228/database.db --FeatureMatching.use_gpu 1 --log_target stderr
+I20261203 08:42:31.801680 138599953461248 feature_matching.cc:196] === Feature matching & geometric verification ===
+I20261203 08:42:31.857653 138599945068544 feature_matching_utils.cc:79] Bind FeatureMatcherWorker to GPU device 0
+I20261203 08:42:31.857853 138599945068544 sift.cc:1679] Creating SIFT GPU feature matcher
+I20261203 08:42:31.859007 138599953461248 pairing.cc:181] Generating exhaustive image pairs...
+I20261203 08:42:31.859012 138599953461248 pairing.cc:214] Processing block [1/3, 1/3]
+I20261203 08:42:34.571807 138599953461248 feature_matching.cc:218] in 2.713s
+I20261203 08:42:34.571835 138599953461248 pairing.cc:214] Processing block [1/3, 2/3]
+I20261203 08:42:37.372125 138599953461248 feature_matching.cc:218] in 2.800s
+I20261203 08:42:37.372151 138599953461248 pairing.cc:214] Processing block [1/3, 3/3]
+I20261203 08:42:37.967207 138599953461248 feature_matching.cc:218] in 0.595s
+I20261203 08:42:37.967234 138599953461248 pairing.cc:214] Processing block [2/3, 1/3]
+I20261203 08:42:41.610871 138599953461248 feature_matching.cc:218] in 3.644s
+I20261203 08:42:41.610897 138599953461248 pairing.cc:214] Processing block [2/3, 2/3]
+I20261203 08:42:44.338217 138599953461248 feature_matching.cc:218] in 2.727s
+I20261203 08:42:44.338245 138599953461248 pairing.cc:214] Processing block [2/3, 3/3]
+I20261203 08:42:44.843355 138599953461248 feature_matching.cc:218] in 0.505s
+I20261203 08:42:44.843381 138599953461248 pairing.cc:214] Processing block [3/3, 1/3]
+I20261203 08:42:47.176467 138599953461248 feature_matching.cc:218] in 2.333s
+I20261203 08:42:47.176492 138599953461248 pairing.cc:214] Processing block [3/3, 2/3]
+I20261203 08:42:49.683179 138599953461248 feature_matching.cc:218] in 2.507s
+I20261203 08:42:49.683208 138599953461248 pairing.cc:214] Processing block [3/3, 3/3]
+I20261203 08:42:50.350998 138599953461248 feature_matching.cc:218] in 0.668s
+I20261203 08:42:50.351023 138599953461248 timer.cc:90] Elapsed time: 0.309 [minutes]

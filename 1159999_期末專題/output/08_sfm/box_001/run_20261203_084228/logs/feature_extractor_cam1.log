@@ -1,0 +1,364 @@
+$ /home/dluser/miniconda3/envs/colmap/bin/colmap feature_extractor --database_path /home/dluser/115-PracticalComputerVision/1159999_期末專題/output/08_sfm/box_001/run_20261203_084228/database.db --image_path /home/dluser/115-PracticalComputerVision/1159999_期末專題/output/07_preprocess/box_001/run_20261203_042856/images --image_list_path /home/dluser/115-PracticalComputerVision/1159999_期末專題/output/08_sfm/box_001/run_20261203_084228/image_list_cam1.txt --ImageReader.single_camera 1 --ImageReader.camera_model FULL_OPENCV --FeatureExtraction.use_gpu 1 --ImageReader.camera_params 2067.3736113605123,2071.7931331180266,1021.0985717506958,770.51696048011775,0.22355365346011097,-1.0541638841954595,-0.0021167657676134832,-0.00045871105843469517,1.6769228757924999,0,0,0 --log_target stderr
+I20261203 08:42:30.193735 131936208941056 feature_extraction.cc:498] === Feature extraction ===
+I20261203 08:42:30.196119 131935841980416 sift.cc:758] Creating SIFT GPU feature extractor
+I20261203 08:42:30.286741 131935833587712 feature_extraction.cc:270] Processed file [1/60]
+I20261203 08:42:30.286767 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00001.jpg
+I20261203 08:42:30.286770 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.286772 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.286775 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.286782 131935833587712 feature_extraction.cc:294]   Features:        9084 (SIFT)
+I20261203 08:42:30.512023 131935833587712 feature_extraction.cc:270] Processed file [2/60]
+I20261203 08:42:30.512048 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00002.jpg
+I20261203 08:42:30.512050 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.512051 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.512053 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.512062 131935833587712 feature_extraction.cc:294]   Features:        9481 (SIFT)
+I20261203 08:42:30.513343 131935833587712 feature_extraction.cc:270] Processed file [3/60]
+I20261203 08:42:30.513361 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00003.jpg
+I20261203 08:42:30.513363 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.513364 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.513365 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.513369 131935833587712 feature_extraction.cc:294]   Features:        8249 (SIFT)
+I20261203 08:42:30.531132 131935833587712 feature_extraction.cc:270] Processed file [4/60]
+I20261203 08:42:30.531146 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00004.jpg
+I20261203 08:42:30.531148 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.531149 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.531152 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.531157 131935833587712 feature_extraction.cc:294]   Features:        11426 (SIFT)
+I20261203 08:42:30.548579 131935833587712 feature_extraction.cc:270] Processed file [5/60]
+I20261203 08:42:30.548596 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00005.jpg
+I20261203 08:42:30.548598 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.548599 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.548602 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.548608 131935833587712 feature_extraction.cc:294]   Features:        8694 (SIFT)
+I20261203 08:42:30.567863 131935833587712 feature_extraction.cc:270] Processed file [6/60]
+I20261203 08:42:30.567896 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00006.jpg
+I20261203 08:42:30.567899 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.567900 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.567903 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.567914 131935833587712 feature_extraction.cc:294]   Features:        12546 (SIFT)
+I20261203 08:42:30.585194 131935833587712 feature_extraction.cc:270] Processed file [7/60]
+I20261203 08:42:30.585221 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00007.jpg
+I20261203 08:42:30.585223 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.585225 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.585227 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.585236 131935833587712 feature_extraction.cc:294]   Features:        8605 (SIFT)
+I20261203 08:42:30.601268 131935833587712 feature_extraction.cc:270] Processed file [8/60]
+I20261203 08:42:30.601285 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00008.jpg
+I20261203 08:42:30.601286 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.601288 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.601290 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.601296 131935833587712 feature_extraction.cc:294]   Features:        8283 (SIFT)
+I20261203 08:42:30.618170 131935833587712 feature_extraction.cc:270] Processed file [9/60]
+I20261203 08:42:30.618186 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00009.jpg
+I20261203 08:42:30.618189 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.618190 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.618193 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.618200 131935833587712 feature_extraction.cc:294]   Features:        8794 (SIFT)
+I20261203 08:42:30.634947 131935833587712 feature_extraction.cc:270] Processed file [10/60]
+I20261203 08:42:30.634966 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00010.jpg
+I20261203 08:42:30.634968 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.634969 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.634972 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.634978 131935833587712 feature_extraction.cc:294]   Features:        8761 (SIFT)
+I20261203 08:42:30.652246 131935833587712 feature_extraction.cc:270] Processed file [11/60]
+I20261203 08:42:30.652270 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00011.jpg
+I20261203 08:42:30.652272 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.652274 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.652277 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.652285 131935833587712 feature_extraction.cc:294]   Features:        8916 (SIFT)
+I20261203 08:42:30.669836 131935833587712 feature_extraction.cc:270] Processed file [12/60]
+I20261203 08:42:30.669856 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00012.jpg
+I20261203 08:42:30.669858 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.669859 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.669862 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.669868 131935833587712 feature_extraction.cc:294]   Features:        9443 (SIFT)
+I20261203 08:42:30.690494 131935833587712 feature_extraction.cc:270] Processed file [13/60]
+I20261203 08:42:30.690514 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00013.jpg
+I20261203 08:42:30.690516 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.690518 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.690520 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.690527 131935833587712 feature_extraction.cc:294]   Features:        14217 (SIFT)
+I20261203 08:42:30.708202 131935833587712 feature_extraction.cc:270] Processed file [14/60]
+I20261203 08:42:30.708231 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00014.jpg
+I20261203 08:42:30.708233 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.708235 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.708238 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.708246 131935833587712 feature_extraction.cc:294]   Features:        9766 (SIFT)
+I20261203 08:42:30.725864 131935833587712 feature_extraction.cc:270] Processed file [15/60]
+I20261203 08:42:30.725892 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00015.jpg
+I20261203 08:42:30.725894 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.725896 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.725898 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.725908 131935833587712 feature_extraction.cc:294]   Features:        9309 (SIFT)
+I20261203 08:42:30.744194 131935833587712 feature_extraction.cc:270] Processed file [16/60]
+I20261203 08:42:30.744214 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00016.jpg
+I20261203 08:42:30.744215 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.744217 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.744219 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.744226 131935833587712 feature_extraction.cc:294]   Features:        10787 (SIFT)
+I20261203 08:42:30.764860 131935833587712 feature_extraction.cc:270] Processed file [17/60]
+I20261203 08:42:30.764885 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00017.jpg
+I20261203 08:42:30.764888 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.764889 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.764892 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.764901 131935833587712 feature_extraction.cc:294]   Features:        14523 (SIFT)
+I20261203 08:42:30.785329 131935833587712 feature_extraction.cc:270] Processed file [18/60]
+I20261203 08:42:30.785355 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00018.jpg
+I20261203 08:42:30.785357 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.785359 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.785362 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.785372 131935833587712 feature_extraction.cc:294]   Features:        14237 (SIFT)
+I20261203 08:42:30.806082 131935833587712 feature_extraction.cc:270] Processed file [19/60]
+I20261203 08:42:30.806105 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00019.jpg
+I20261203 08:42:30.806107 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.806109 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.806112 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.806120 131935833587712 feature_extraction.cc:294]   Features:        14299 (SIFT)
+I20261203 08:42:30.825521 131935833587712 feature_extraction.cc:270] Processed file [20/60]
+I20261203 08:42:30.825545 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00020.jpg
+I20261203 08:42:30.825547 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.825549 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.825552 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.825560 131935833587712 feature_extraction.cc:294]   Features:        12989 (SIFT)
+I20261203 08:42:30.843356 131935833587712 feature_extraction.cc:270] Processed file [21/60]
+I20261203 08:42:30.843383 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00021.jpg
+I20261203 08:42:30.843385 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.843387 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.843390 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.843399 131935833587712 feature_extraction.cc:294]   Features:        8329 (SIFT)
+I20261203 08:42:30.861185 131935833587712 feature_extraction.cc:270] Processed file [22/60]
+I20261203 08:42:30.861207 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00022.jpg
+I20261203 08:42:30.861210 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.861211 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.861214 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.861222 131935833587712 feature_extraction.cc:294]   Features:        8724 (SIFT)
+I20261203 08:42:30.879852 131935833587712 feature_extraction.cc:270] Processed file [23/60]
+I20261203 08:42:30.879867 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00023.jpg
+I20261203 08:42:30.879869 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.879871 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.879873 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.879879 131935833587712 feature_extraction.cc:294]   Features:        11081 (SIFT)
+I20261203 08:42:30.898615 131935833587712 feature_extraction.cc:270] Processed file [24/60]
+I20261203 08:42:30.898644 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00024.jpg
+I20261203 08:42:30.898646 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.898649 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.898651 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.898661 131935833587712 feature_extraction.cc:294]   Features:        12084 (SIFT)
+I20261203 08:42:30.916367 131935833587712 feature_extraction.cc:270] Processed file [25/60]
+I20261203 08:42:30.916392 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00025.jpg
+I20261203 08:42:30.916395 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.916396 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.916399 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.916407 131935833587712 feature_extraction.cc:294]   Features:        8549 (SIFT)
+I20261203 08:42:30.933662 131935833587712 feature_extraction.cc:270] Processed file [26/60]
+I20261203 08:42:30.933682 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00026.jpg
+I20261203 08:42:30.933684 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.933686 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.933688 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.933696 131935833587712 feature_extraction.cc:294]   Features:        10128 (SIFT)
+I20261203 08:42:30.952805 131935833587712 feature_extraction.cc:270] Processed file [27/60]
+I20261203 08:42:30.952816 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00027.jpg
+I20261203 08:42:30.952818 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.952820 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.952822 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.952827 131935833587712 feature_extraction.cc:294]   Features:        12273 (SIFT)
+I20261203 08:42:30.970530 131935833587712 feature_extraction.cc:270] Processed file [28/60]
+I20261203 08:42:30.970539 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00028.jpg
+I20261203 08:42:30.970541 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.970543 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.970545 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.970549 131935833587712 feature_extraction.cc:294]   Features:        11314 (SIFT)
+I20261203 08:42:30.988756 131935833587712 feature_extraction.cc:270] Processed file [29/60]
+I20261203 08:42:30.988765 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00029.jpg
+I20261203 08:42:30.988767 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:30.988769 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:30.988771 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:30.988775 131935833587712 feature_extraction.cc:294]   Features:        10393 (SIFT)
+I20261203 08:42:31.006881 131935833587712 feature_extraction.cc:270] Processed file [30/60]
+I20261203 08:42:31.006901 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00030.jpg
+I20261203 08:42:31.006903 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.006905 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.006907 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.006913 131935833587712 feature_extraction.cc:294]   Features:        12129 (SIFT)
+I20261203 08:42:31.024036 131935833587712 feature_extraction.cc:270] Processed file [31/60]
+I20261203 08:42:31.024046 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00031.jpg
+I20261203 08:42:31.024048 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.024050 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.024052 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.024057 131935833587712 feature_extraction.cc:294]   Features:        9094 (SIFT)
+I20261203 08:42:31.040654 131935833587712 feature_extraction.cc:270] Processed file [32/60]
+I20261203 08:42:31.040663 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00032.jpg
+I20261203 08:42:31.040665 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.040666 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.040668 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.040673 131935833587712 feature_extraction.cc:294]   Features:        8382 (SIFT)
+I20261203 08:42:31.057474 131935833587712 feature_extraction.cc:270] Processed file [33/60]
+I20261203 08:42:31.057486 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00033.jpg
+I20261203 08:42:31.057488 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.057489 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.057491 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.057495 131935833587712 feature_extraction.cc:294]   Features:        8538 (SIFT)
+I20261203 08:42:31.076830 131935833587712 feature_extraction.cc:270] Processed file [34/60]
+I20261203 08:42:31.076839 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00034.jpg
+I20261203 08:42:31.076841 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.076843 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.076845 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.076849 131935833587712 feature_extraction.cc:294]   Features:        13455 (SIFT)
+I20261203 08:42:31.095398 131935833587712 feature_extraction.cc:270] Processed file [35/60]
+I20261203 08:42:31.095407 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00035.jpg
+I20261203 08:42:31.095409 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.095411 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.095413 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.095417 131935833587712 feature_extraction.cc:294]   Features:        11738 (SIFT)
+I20261203 08:42:31.113707 131935833587712 feature_extraction.cc:270] Processed file [36/60]
+I20261203 08:42:31.113719 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00036.jpg
+I20261203 08:42:31.113721 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.113723 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.113725 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.113730 131935833587712 feature_extraction.cc:294]   Features:        12866 (SIFT)
+I20261203 08:42:31.132355 131935833587712 feature_extraction.cc:270] Processed file [37/60]
+I20261203 08:42:31.132366 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00037.jpg
+I20261203 08:42:31.132367 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.132369 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.132371 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.132375 131935833587712 feature_extraction.cc:294]   Features:        13072 (SIFT)
+I20261203 08:42:31.149762 131935833587712 feature_extraction.cc:270] Processed file [38/60]
+I20261203 08:42:31.149771 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00038.jpg
+I20261203 08:42:31.149773 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.149774 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.149776 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.149782 131935833587712 feature_extraction.cc:294]   Features:        9216 (SIFT)
+I20261203 08:42:31.170052 131935833587712 feature_extraction.cc:270] Processed file [39/60]
+I20261203 08:42:31.170065 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00039.jpg
+I20261203 08:42:31.170067 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.170068 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.170070 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.170075 131935833587712 feature_extraction.cc:294]   Features:        13332 (SIFT)
+I20261203 08:42:31.188847 131935833587712 feature_extraction.cc:270] Processed file [40/60]
+I20261203 08:42:31.188856 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00040.jpg
+I20261203 08:42:31.188858 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.188860 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.188862 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.188866 131935833587712 feature_extraction.cc:294]   Features:        13074 (SIFT)
+I20261203 08:42:31.206793 131935833587712 feature_extraction.cc:270] Processed file [41/60]
+I20261203 08:42:31.206805 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00041.jpg
+I20261203 08:42:31.206807 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.206808 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.206810 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.206814 131935833587712 feature_extraction.cc:294]   Features:        11041 (SIFT)
+I20261203 08:42:31.224517 131935833587712 feature_extraction.cc:270] Processed file [42/60]
+I20261203 08:42:31.224527 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00042.jpg
+I20261203 08:42:31.224528 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.224530 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.224532 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.224535 131935833587712 feature_extraction.cc:294]   Features:        10083 (SIFT)
+I20261203 08:42:31.242142 131935833587712 feature_extraction.cc:270] Processed file [43/60]
+I20261203 08:42:31.242151 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00043.jpg
+I20261203 08:42:31.242153 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.242154 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.242156 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.242159 131935833587712 feature_extraction.cc:294]   Features:        9012 (SIFT)
+I20261203 08:42:31.259746 131935833587712 feature_extraction.cc:270] Processed file [44/60]
+I20261203 08:42:31.259756 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00044.jpg
+I20261203 08:42:31.259758 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.259759 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.259761 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.259765 131935833587712 feature_extraction.cc:294]   Features:        8947 (SIFT)
+I20261203 08:42:31.277419 131935833587712 feature_extraction.cc:270] Processed file [45/60]
+I20261203 08:42:31.277427 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00045.jpg
+I20261203 08:42:31.277429 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.277430 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.277432 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.277436 131935833587712 feature_extraction.cc:294]   Features:        8837 (SIFT)
+I20261203 08:42:31.295648 131935833587712 feature_extraction.cc:270] Processed file [46/60]
+I20261203 08:42:31.295665 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00046.jpg
+I20261203 08:42:31.295667 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.295668 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.295670 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.295676 131935833587712 feature_extraction.cc:294]   Features:        10183 (SIFT)
+I20261203 08:42:31.314188 131935833587712 feature_extraction.cc:270] Processed file [47/60]
+I20261203 08:42:31.314199 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00047.jpg
+I20261203 08:42:31.314201 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.314203 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.314204 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.314209 131935833587712 feature_extraction.cc:294]   Features:        12453 (SIFT)
+I20261203 08:42:31.332042 131935833587712 feature_extraction.cc:270] Processed file [48/60]
+I20261203 08:42:31.332050 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00048.jpg
+I20261203 08:42:31.332052 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.332054 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.332056 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.332060 131935833587712 feature_extraction.cc:294]   Features:        10565 (SIFT)
+I20261203 08:42:31.350608 131935833587712 feature_extraction.cc:270] Processed file [49/60]
+I20261203 08:42:31.350627 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00049.jpg
+I20261203 08:42:31.350630 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.350632 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.350634 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.350641 131935833587712 feature_extraction.cc:294]   Features:        12759 (SIFT)
+I20261203 08:42:31.369009 131935833587712 feature_extraction.cc:270] Processed file [50/60]
+I20261203 08:42:31.369019 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00050.jpg
+I20261203 08:42:31.369020 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.369022 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.369024 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.369029 131935833587712 feature_extraction.cc:294]   Features:        11530 (SIFT)
+I20261203 08:42:31.387550 131935833587712 feature_extraction.cc:270] Processed file [51/60]
+I20261203 08:42:31.387558 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00051.jpg
+I20261203 08:42:31.387560 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.387561 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.387563 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.387567 131935833587712 feature_extraction.cc:294]   Features:        11960 (SIFT)
+I20261203 08:42:31.406811 131935833587712 feature_extraction.cc:270] Processed file [52/60]
+I20261203 08:42:31.406829 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00052.jpg
+I20261203 08:42:31.406831 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.406833 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.406835 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.406842 131935833587712 feature_extraction.cc:294]   Features:        13808 (SIFT)
+I20261203 08:42:31.425237 131935833587712 feature_extraction.cc:270] Processed file [53/60]
+I20261203 08:42:31.425258 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00053.jpg
+I20261203 08:42:31.425261 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.425263 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.425265 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.425272 131935833587712 feature_extraction.cc:294]   Features:        9868 (SIFT)
+I20261203 08:42:31.444562 131935833587712 feature_extraction.cc:270] Processed file [54/60]
+I20261203 08:42:31.444570 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00054.jpg
+I20261203 08:42:31.444572 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.444573 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.444575 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.444580 131935833587712 feature_extraction.cc:294]   Features:        13049 (SIFT)
+I20261203 08:42:31.462978 131935833587712 feature_extraction.cc:270] Processed file [55/60]
+I20261203 08:42:31.462987 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00055.jpg
+I20261203 08:42:31.462989 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.462990 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.462992 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.462997 131935833587712 feature_extraction.cc:294]   Features:        9974 (SIFT)
+I20261203 08:42:31.481397 131935833587712 feature_extraction.cc:270] Processed file [56/60]
+I20261203 08:42:31.481408 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00056.jpg
+I20261203 08:42:31.481410 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.481412 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.481413 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.481418 131935833587712 feature_extraction.cc:294]   Features:        11789 (SIFT)
+I20261203 08:42:31.499813 131935833587712 feature_extraction.cc:270] Processed file [57/60]
+I20261203 08:42:31.499821 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00057.jpg
+I20261203 08:42:31.499823 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.499825 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.499826 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.499830 131935833587712 feature_extraction.cc:294]   Features:        11088 (SIFT)
+I20261203 08:42:31.517274 131935833587712 feature_extraction.cc:270] Processed file [58/60]
+I20261203 08:42:31.517283 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00058.jpg
+I20261203 08:42:31.517284 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.517286 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.517287 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.517291 131935833587712 feature_extraction.cc:294]   Features:        9763 (SIFT)
+I20261203 08:42:31.534535 131935833587712 feature_extraction.cc:270] Processed file [59/60]
+I20261203 08:42:31.534544 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00059.jpg
+I20261203 08:42:31.534546 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.534548 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.534549 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.534554 131935833587712 feature_extraction.cc:294]   Features:        10604 (SIFT)
+I20261203 08:42:31.552576 131935833587712 feature_extraction.cc:270] Processed file [60/60]
+I20261203 08:42:31.552583 131935833587712 feature_extraction.cc:273]   Name:            cam1/group_00060.jpg
+I20261203 08:42:31.552584 131935833587712 feature_extraction.cc:282]   Dimensions:      2048 x 1536
+I20261203 08:42:31.552586 131935833587712 feature_extraction.cc:285]   Camera:          #2 - FULL_OPENCV
+I20261203 08:42:31.552587 131935833587712 feature_extraction.cc:289]   Focal Length:    2069.58px (Prior)
+I20261203 08:42:31.552591 131935833587712 feature_extraction.cc:294]   Features:        10306 (SIFT)
+I20261203 08:42:31.560501 131936208941056 timer.cc:90] Elapsed time: 0.023 [minutes]

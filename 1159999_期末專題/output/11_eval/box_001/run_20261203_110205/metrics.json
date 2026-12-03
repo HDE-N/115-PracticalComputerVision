@@ -1,0 +1,803 @@
+{
+  "scene": "box_001",
+  "generated": "2026-12-03T11:02:05",
+  "s11_run": "run_20261203_110205",
+  "runs": {
+    "S12": "run_20261203_105257",
+    "S10": "run_20261203_090816",
+    "S9": "run_20261203_085708",
+    "S8": "run_20261203_084228",
+    "S7": "run_20261203_042856",
+    "S6": "run_20261203_042337"
+  },
+  "steps": [
+    {
+      "tag": "S12",
+      "step": "cleanup",
+      "run": "run_20261203_105257",
+      "passed": true,
+      "status": "通過",
+      "is_latest": true,
+      "total_s": 54.59,
+      "metrics_line": "1,273,256 顆（42.7%），cleaned.ply 300.5 MB，預估 .splat 40.7 MB，不透明區域 PSNR 24.13 → 25.03 dB",
+      "stats": {
+        "input_run": "run_20261203_090816",
+        "align_run": "run_20261203_085708",
+        "n_input": 2984946,
+        "n_cleaned": 1273256,
+        "keep_ratio": 0.4265591404333613,
+        "filter_steps": [
+          {
+            "step": "輸入",
+            "removed": 0,
+            "remaining": 2984946,
+            "rule": "",
+            "psnr_full_db": 22.62819535366052,
+            "psnr_object_db": 24.39146630242904,
+            "psnr_opaque_db": 24.133092628232507
+          },
+          {
+            "step": "裁切",
+            "removed": 1493865,
+            "remaining": 1491081,
+            "rule": "中心在 crop [-0.4, -0.03, -0.4]–[0.4, 0.4, 0.4] m 內",
+            "psnr_full_db": 7.030896448409729,
+            "psnr_object_db": 20.105582415255377,
+            "psnr_opaque_db": 25.113756464037646
+          },
+          {
+            "step": "不透明度",
+            "removed": 213874,
+            "remaining": 1277207,
+            "rule": "sigmoid(opacity) ≥ 0.005",
+            "psnr_full_db": 7.030896161862142,
+            "psnr_object_db": 20.105575953013954,
+            "psnr_opaque_db": 25.113742495366225
+          },
+          {
+            "step": "尺度",
+            "removed": 114,
+            "remaining": 1277093,
+            "rule": "最大軸長 ≤ 0.05 m",
+            "psnr_full_db": 6.996456838242092,
+            "psnr_object_db": 19.933663385598106,
+            "psnr_opaque_db": 25.025419436621664
+          },
+          {
+            "step": "統計式離群點",
+            "removed": 3837,
+            "remaining": 1273256,
+            "rule": "20 個鄰居平均距離 ≤ 4.56 mm（平均 1.19 + 2.0σ；kNN GPU），或 ≤ 3.0 × 自身最大軸長（尺寸保護 22625 顆）",
+            "psnr_full_db": 6.957237311530148,
+            "psnr_object_db": 19.848708131902203,
+            "psnr_opaque_db": 25.029779826432193
+          }
+        ],
+        "ply": "cleaned.ply",
+        "ply_mb": 300.489894,
+        "splat_mb_estimate": 40.744192,
+        "crop": {
+          "min": [
+            -0.4,
+            -0.03,
+            -0.4
+          ],
+          "max": [
+            0.4,
+            0.4,
+            0.4
+          ]
+        },
+        "crop_edge_ratio": {
+          "x_min": 0.00011114198388441234,
+          "x_max": 0.003889969435954432,
+          "z_min": 0.0075576549041400385,
+          "z_max": 0.0,
+          "y_max": 0.0
+        },
+        "bounds_p1_m": [
+          -0.23808135092258453,
+          -0.013308722293004394,
+          -0.3908458188176155
+        ],
+        "bounds_p99_m": [
+          0.3817575395107269,
+          0.10134267397224903,
+          0.2408679597079754
+        ],
+        "psnr_full_before": 22.62819535366052,
+        "psnr_object_before": 24.39146630242904,
+        "psnr_object_after": 19.848708131902203,
+        "psnr_opaque_before": 24.133092628232507,
+        "psnr_opaque_after": 25.029779826432193,
+        "n_test_views": 15,
+        "psnr_by_step": [
+          {
+            "step": "輸入",
+            "n": 2984946,
+            "psnr_full_db": 22.62819535366052,
+            "psnr_object_db": 24.39146630242904,
+            "psnr_opaque_db": 24.133092628232507
+          },
+          {
+            "step": "裁切",
+            "n": 1491081,
+            "psnr_full_db": 7.030896448409729,
+            "psnr_object_db": 20.105582415255377,
+            "psnr_opaque_db": 25.113756464037646
+          },
+          {
+            "step": "不透明度",
+            "n": 1277207,
+            "psnr_full_db": 7.030896161862142,
+            "psnr_object_db": 20.105575953013954,
+            "psnr_opaque_db": 25.113742495366225
+          },
+          {
+            "step": "尺度",
+            "n": 1277093,
+            "psnr_full_db": 6.996456838242092,
+            "psnr_object_db": 19.933663385598106,
+            "psnr_opaque_db": 25.025419436621664
+          },
+          {
+            "step": "統計式離群點",
+            "n": 1273256,
+            "psnr_full_db": 6.957237311530148,
+            "psnr_object_db": 19.848708131902203,
+            "psnr_opaque_db": 25.029779826432193
+          }
+        ],
+        "below_crop": {
+          "band_m": 0.05,
+          "bins": [
+            {
+              "y_from_m": -0.04,
+              "y_to_m": -0.03,
+              "n": 2767,
+              "n_alpha_gt_0.5": 1218
+            },
+            {
+              "y_from_m": -0.05,
+              "y_to_m": -0.04,
+              "n": 672,
+              "n_alpha_gt_0.5": 431
+            },
+            {
+              "y_from_m": -0.06,
+              "y_to_m": -0.05,
+              "n": 353,
+              "n_alpha_gt_0.5": 193
+            },
+            {
+              "y_from_m": -0.07,
+              "y_to_m": -0.06,
+              "n": 213,
+              "n_alpha_gt_0.5": 137
+            },
+            {
+              "y_from_m": -0.08,
+              "y_to_m": -0.07,
+              "n": 119,
+              "n_alpha_gt_0.5": 58
+            }
+          ],
+          "n_inside_crop": 1491081
+        },
+        "knn": {
+          "levels": [
+            {
+              "radius_m": 0.01,
+              "queries": 1277093,
+              "resolved": 1268129
+            },
+            {
+              "radius_m": 0.04,
+              "queries": 8964,
+              "resolved": 8591
+            },
+            {
+              "radius_m": 0.16,
+              "queries": 373,
+              "resolved": 360
+            },
+            {
+              "radius_m": null,
+              "queries": 13,
+              "resolved": 13
+            }
+          ],
+          "verify_samples": 2000,
+          "verify_max_diff_m": 0.0,
+          "sor": {
+            "threshold_m": 0.004564221599139273,
+            "candidates": 26462,
+            "protected": 22625,
+            "removed": 3837,
+            "protect_sigma": 3.0
+          }
+        },
+        "gpu_used": {
+          "knn": "GPU",
+          "render": true
+        }
+      }
+    },
+    {
+      "tag": "S10",
+      "step": "train",
+      "run": "run_20261203_090816",
+      "passed": false,
+      "status": "未達門檻，使用者採用",
+      "is_latest": true,
+      "total_s": 994.77,
+      "metrics_line": "PSNR 22.63 dB / SSIM 0.890 / LPIPS 0.194，2,984,946 顆，訓練 15.8 分，GPU 峰值 4.6 GB",
+      "stats": {
+        "input_run": "run_20261203_085708",
+        "dataset_dir": "output/09_align/box_001/run_20261203_085708/dataset",
+        "n_images": 120,
+        "n_train": 105,
+        "n_val": 15,
+        "test_every": 8,
+        "strategy": "default",
+        "max_steps": 30000,
+        "data_factor": 1,
+        "psnr": 22.627056121826172,
+        "ssim": 0.8902060389518738,
+        "lpips": 0.19356349110603333,
+        "num_gaussians": 2984946,
+        "num_gaussians_gsplat": 2984946,
+        "n_init_gaussians": 32582,
+        "scene_scale": 1.1233959321394635,
+        "train_minutes": 15.8267010251681,
+        "wall_minutes": 16.522381273905435,
+        "peak_gpu_mem_gb": 4.620488166809082,
+        "render_s_per_image": 0.00928196907043457,
+        "ply": "point_cloud.ply",
+        "ply_from": "gsplat/ply/point_cloud_29999.ply",
+        "ply_mb": 704.448734,
+        "opacity_gt_0p5_ratio": 0.4895013176117759,
+        "axis_max_median_m": 0.002477045403793454,
+        "axis_max_p99_m": 0.02086401386186472,
+        "means_p1_m": [
+          -2.1378509163856507,
+          -0.7380049675703049,
+          -0.8324790358543396
+        ],
+        "means_p99_m": [
+          1.2926357328891749,
+          0.2933284237980842,
+          2.0846239328384395
+        ],
+        "in_sparse_bounds_ratio": 0.9645762435903363,
+        "in_crop_ratio": 0.4898058457338927,
+        "normalize_world_space": false,
+        "val_compare_images": 6,
+        "gpu": {
+          "torch": "2.11.0+cu128",
+          "torch_cuda": "12.8",
+          "cuda": true,
+          "name": "NVIDIA RTX PRO 5000 Blackwell",
+          "memory_gb": 47.3,
+          "capability": "12.0",
+          "n_gpus": 1
+        },
+        "gpu_used": {
+          "train": true,
+          "eval": true
+        },
+        "gsplat_dir": "/home/dluser/gsplat",
+        "gsplat_commit": "937e29912570c372bed6747a5c9bf85fed877bae",
+        "command": [
+          "/home/dluser/miniconda3/envs/gs3d/bin/python",
+          "/home/dluser/gsplat/examples/simple_trainer.py",
+          "default",
+          "--data-dir",
+          "/home/dluser/115-PracticalComputerVision/1159999_期末專題/output/09_align/box_001/run_20261203_085708/dataset",
+          "--data-factor",
+          "1",
+          "--result-dir",
+          "/home/dluser/115-PracticalComputerVision/1159999_期末專題/output/10_train/box_001/run_20261203_090816/gsplat",
+          "--test-every",
+          "8",
+          "--no-normalize-world-space",
+          "--max-steps",
+          "30000",
+          "--eval-steps",
+          "30000",
+          "--save-steps",
+          "30000",
+          "--save-ply",
+          "--ply-steps",
+          "30000",
+          "--disable-viewer",
+          "--disable-video"
+        ],
+        "gsplat_exit_code": 0
+      }
+    },
+    {
+      "tag": "S9",
+      "step": "align",
+      "run": "run_20261203_085708",
+      "passed": true,
+      "status": "通過",
+      "is_latest": true,
+      "total_s": 2.71,
+      "metrics_line": "方格邊長誤差 0.001%，角點殘差 RMS 0.058 mm，相機間距尺度誤差 0.88%",
+      "stats": {
+        "input_run": "run_20261203_084228",
+        "mode": "charuco",
+        "n_images": 120,
+        "board": {
+          "name": "5X5_100-12x9-30-22.5",
+          "dictionary": "DICT_5X5_100",
+          "squares_x": 12,
+          "squares_y": 9,
+          "square_length_mm": 30.0,
+          "marker_length_mm": 22.5
+        },
+        "n_images_with_board": 120,
+        "n_corner_ids_detected": 88,
+        "n_corners_triangulated": 88,
+        "scale": 0.15418913791295213,
+        "square_median_mm": 30.000159258248484,
+        "square_err_pct": 0.0005308608282798369,
+        "n_square_pairs": 157,
+        "resid_rms_mm": 0.05781214855499609,
+        "resid_max_mm": 0.11337057558953945,
+        "board_flatness_mm": 0.03327259249992847,
+        "corner_views_median": 92.5,
+        "corner_reproj_mean_px": 0.5199888146275099,
+        "baseline_from_model_mm": 344.01684051612773,
+        "baseline_measured_mm": 341.0,
+        "baseline_err_pct": 0.8847039636738209,
+        "camera_height_median_m": 0.6000869509491853,
+        "camera_height_range_m": [
+          0.28095085841271017,
+          0.9257226844623785
+        ],
+        "n_points3D": 32582,
+        "mean_reproj_px": 0.8044411998771854,
+        "dataset_dir": "dataset",
+        "sparse_aligned": "sparse_aligned"
+      }
+    },
+    {
+      "tag": "S8",
+      "step": "sfm",
+      "run": "run_20261203_084228",
+      "passed": true,
+      "status": "通過",
+      "is_latest": true,
+      "total_s": 87.54,
+      "metrics_line": "註冊 120/120（100.0%），重投影 0.804 px，1 個模型，3D 點 32582",
+      "stats": {
+        "input_run": "run_20261203_042856",
+        "images_dir": "output/07_preprocess/box_001/run_20261203_042856/images",
+        "cameras": [
+          0,
+          1
+        ],
+        "n_groups": 60,
+        "n_input_images": 120,
+        "n_registered": 120,
+        "registered_ratio": 1.0,
+        "registered_per_cam": {
+          "cam0": 60,
+          "cam1": 60
+        },
+        "unregistered": [],
+        "n_models": 1,
+        "model_sizes": {
+          "0": 120
+        },
+        "model_used": "0",
+        "n_points3D": 32582,
+        "mean_track_length": 10.075962187711006,
+        "mean_reproj_px": 0.8044411998771854,
+        "points_per_image_median": 2915.0,
+        "calibrated": true,
+        "profile": "object",
+        "camera_model": "FULL_OPENCV",
+        "use_rig": false,
+        "rig_config": null,
+        "matcher": "exhaustive",
+        "mapper": "incremental",
+        "gpu_used": {
+          "feature_extractor": true,
+          "matcher": true,
+          "mapper": false
+        },
+        "mapper_gpu_log": [
+          "\u001b[0;33mW20261203 08:42:51.012673 132291224227840 bundle_adjustment_ceres.cc:181] Requested to use GPU for bundle adjustment, but Ceres was compiled without cuDSS support. Falling back to CPU-based sparse solvers."
+        ],
+        "features": {
+          "n_images_db": 120,
+          "keypoints_mean": 10567.108333333334,
+          "keypoints_min": 8249,
+          "n_verified_pairs": 6628
+        },
+        "rig_check": {
+          "two_view": {
+            "cam1": {
+              "n_groups": 60,
+              "n_groups_total": 60,
+              "rot_deg_median": 1.3449258852824242,
+              "rig_yaml_rot_deg": 11.529459508018414,
+              "rot_diff_deg_median": 10.467224728824155,
+              "dir_diff_deg_median": 1.1486350195604764,
+              "inliers_median": 236.0
+            }
+          },
+          "model": {
+            "cam1": {
+              "n_groups": 60,
+              "rot_deg_median": 1.168980973554373,
+              "rig_yaml_rot_deg": 11.529459508018414,
+              "rot_diff_deg_median": 10.58615987247899,
+              "rot_diff_deg_max": 10.832531203412625,
+              "dir_diff_deg_median": 0.9809550077042679,
+              "baseline_spread_pct": 0.3001950531249565
+            }
+          }
+        },
+        "undistorted_dir": "undistorted",
+        "undistorted_cameras": {
+          "1": {
+            "model": "PINHOLE",
+            "width": 2005,
+            "height": 1501,
+            "params": [
+              2091.7593,
+              2093.1902,
+              996.6555,
+              727.1898
+            ]
+          },
+          "2": {
+            "model": "PINHOLE",
+            "width": 1997,
+            "height": 1495,
+            "params": [
+              2067.3736,
+              2071.7931,
+              995.6708,
+              749.9498
+            ]
+          }
+        },
+        "sparse_txt": "sparse_txt",
+        "colmap": "/home/dluser/miniconda3/envs/colmap/bin/colmap"
+      }
+    },
+    {
+      "tag": "S7",
+      "step": "preprocess",
+      "run": "run_20261203_042856",
+      "passed": true,
+      "status": "通過",
+      "is_latest": true,
+      "total_s": 0.14,
+      "metrics_line": "保留 60/60 組（100.0%）",
+      "stats": {
+        "input_run": "run_20261203_042337",
+        "raw_dir": "data/raw/box_001/20261202_175718",
+        "cameras": [
+          0,
+          1
+        ],
+        "image_size": [
+          2048,
+          1536
+        ],
+        "profile": "object",
+        "n_groups": 60,
+        "n_kept": 60,
+        "keep_ratio": 1.0,
+        "rejected": {
+          "S6": 0,
+          "待重拍": 0,
+          "模糊": 0,
+          "幾乎相同": 0
+        },
+        "kept_groups": [
+          "group_00001",
+          "group_00002",
+          "group_00003",
+          "group_00004",
+          "group_00005",
+          "group_00006",
+          "group_00007",
+          "group_00008",
+          "group_00009",
+          "group_00010",
+          "group_00011",
+          "group_00012",
+          "group_00013",
+          "group_00014",
+          "group_00015",
+          "group_00016",
+          "group_00017",
+          "group_00018",
+          "group_00019",
+          "group_00020",
+          "group_00021",
+          "group_00022",
+          "group_00023",
+          "group_00024",
+          "group_00025",
+          "group_00026",
+          "group_00027",
+          "group_00028",
+          "group_00029",
+          "group_00030",
+          "group_00031",
+          "group_00032",
+          "group_00033",
+          "group_00034",
+          "group_00035",
+          "group_00036",
+          "group_00037",
+          "group_00038",
+          "group_00039",
+          "group_00040",
+          "group_00041",
+          "group_00042",
+          "group_00043",
+          "group_00044",
+          "group_00045",
+          "group_00046",
+          "group_00047",
+          "group_00048",
+          "group_00049",
+          "group_00050",
+          "group_00051",
+          "group_00052",
+          "group_00053",
+          "group_00054",
+          "group_00055",
+          "group_00056",
+          "group_00057",
+          "group_00058",
+          "group_00059",
+          "group_00060"
+        ],
+        "n_images_kept": 120,
+        "sharpness": {
+          "cam0": {
+            "median": 2771.1046978140726,
+            "min": 1264.5110849200782,
+            "min_rel": 0.4563202126276792
+          },
+          "cam1": {
+            "median": 3111.541124038564,
+            "min": 1490.8952641359012,
+            "min_rel": 0.47915010751997483
+          }
+        },
+        "diff_prev_kept_min": 31.77,
+        "n_saturated": 1,
+        "n_dark": 0,
+        "sat_ratio_max": 0.08934402465820312,
+        "images_dir": "images",
+        "sheets": [
+          "rejected_p01.jpg"
+        ]
+      }
+    },
+    {
+      "tag": "S6",
+      "step": "ingest",
+      "run": "run_20261203_042337",
+      "passed": true,
+      "status": "通過",
+      "is_latest": true,
+      "total_s": 0.24,
+      "metrics_line": "60 組 / 120 張，損壞 0、缺漏 0，時間差最大 2.05 ms",
+      "stats": {
+        "scene": "box_001",
+        "session": "20261202_175718",
+        "profile": "object",
+        "source": "/home/dluser/115-PracticalComputerVision/1159999_期末專題/data/box_001/20261202_175718",
+        "raw_dir": "data/raw/box_001/20261202_175718",
+        "same_place": false,
+        "cameras": [
+          0,
+          1
+        ],
+        "image_size": [
+          2048,
+          1536
+        ],
+        "n_groups": 60,
+        "n_images": 120,
+        "n_groups_ok": 60,
+        "n_groups_retake": 0,
+        "n_groups_bad": 0,
+        "n_images_bad": 0,
+        "n_images_missing": 0,
+        "skew_ms": {
+          "mean": 1.9475,
+          "max": 2.05,
+          "ok_ratio": 1.0
+        },
+        "throttled_groups": [],
+        "duplicates": [],
+        "focus_mismatch": [],
+        "calibrated": true,
+        "total_mb": 32.48,
+        "mean_kb_per_image": 264.3,
+        "pad_bytes_max": 4062,
+        "capture_first": "2026-12-02T18:52:14.949",
+        "capture_last": "2026-12-02T19:04:43.373",
+        "session_summary": {
+          "ended": "2026-12-02T19:05:46.855",
+          "groups_total": 60,
+          "groups_ok_this_run": 60,
+          "groups_retake_this_run": 0,
+          "stopped_reason": "",
+          "runtime_min": 68.5,
+          "camera_disconnects": {
+            "cam0": [],
+            "cam1": []
+          }
+        },
+        "import": {
+          "linked": 182,
+          "copied": 0,
+          "exists": 0,
+          "updated": 0
+        },
+        "extra_files_in_raw": [],
+        "sha256sums": null,
+        "contact_sheets": [
+          "contact_sheet_p01.jpg"
+        ]
+      }
+    }
+  ],
+  "targets": [
+    {
+      "item": "SfM 註冊率",
+      "value": "100.0%",
+      "goal": "≥ 95%",
+      "result": "達成",
+      "note": ""
+    },
+    {
+      "item": "平均重投影誤差",
+      "value": "0.804 px",
+      "goal": "< 1.0 px",
+      "result": "達成",
+      "note": ""
+    },
+    {
+      "item": "ChArUco 方格邊長誤差",
+      "value": "0.001%",
+      "goal": "< 1.0%",
+      "result": "達成",
+      "note": "形狀檢查"
+    },
+    {
+      "item": "尺度誤差（相機間距，獨立檢查）",
+      "value": "0.88%",
+      "goal": "≤ 2.0%",
+      "result": "達成",
+      "note": "模型中同組 cam0–cam1 距離 vs 捲尺實測"
+    },
+    {
+      "item": "測試視角 PSNR",
+      "value": "22.63 dB",
+      "goal": "≥ 28.0 dB",
+      "result": "未達",
+      "note": "使用者接受（小規模測試）"
+    },
+    {
+      "item": "測試視角 SSIM",
+      "value": "0.890",
+      "goal": "≥ 0.85",
+      "result": "達成",
+      "note": ""
+    },
+    {
+      "item": "測試視角 LPIPS",
+      "value": "0.194",
+      "goal": "≤ 0.25",
+      "result": "達成",
+      "note": ""
+    },
+    {
+      "item": "盒子尺寸誤差",
+      "value": "—",
+      "goal": "< 3.0%",
+      "result": "未量測",
+      "note": "沒有實測值"
+    },
+    {
+      "item": "網頁模型大小",
+      "value": "40.7 MB",
+      "goal": "< 100 MB",
+      "result": "達成",
+      "note": "S12 預估，S14 確認"
+    }
+  ],
+  "object": {
+    "length_mm": 212.47143618762493,
+    "width_mm": 140.8819878846407,
+    "height_mm": 103.16285412758589,
+    "n_gaussians": 70332,
+    "center_xz_m": [
+      0.3066012842580676,
+      0.010370331369340416
+    ],
+    "yaw_deg": 90.0,
+    "top_y_m": 0.10316285412758588,
+    "table_y_m": 0.0,
+    "percentile": [
+      0.5,
+      99.5
+    ],
+    "measured_mm": null,
+    "err_pct": null,
+    "table_ring": null
+  },
+  "components": [
+    {
+      "rank": 1,
+      "n": 70332,
+      "center_x_m": 0.3066012842580676,
+      "center_z_m": 0.010370331369340416,
+      "length_mm": 212.47143618762493,
+      "width_mm": 140.8819878846407,
+      "height_mm": 103.16285412758589,
+      "yaw_deg": 90.0,
+      "measured": true
+    },
+    {
+      "rank": 2,
+      "n": 39038,
+      "center_x_m": 0.2874430795013905,
+      "center_z_m": -0.32491529136896136,
+      "length_mm": 224.1165155172348,
+      "width_mm": 148.8065996766091,
+      "height_mm": 21.318527553230535,
+      "yaw_deg": 0.0,
+      "measured": false
+    },
+    {
+      "rank": 3,
+      "n": 609,
+      "center_x_m": -0.20819463475125521,
+      "center_z_m": -0.3714627129021443,
+      "length_mm": 117.0210875734276,
+      "width_mm": 57.66145846471904,
+      "height_mm": 92.64712005853653,
+      "yaw_deg": -16.389550402119433,
+      "measured": false
+    },
+    {
+      "rank": 4,
+      "n": 399,
+      "center_x_m": -0.3763176323206413,
+      "center_z_m": -0.05318432130697738,
+      "length_mm": 38.03108579650974,
+      "width_mm": 23.194135936649985,
+      "height_mm": 340.5710834264755,
+      "yaw_deg": -78.69009395230118,
+      "measured": false
+    },
+    {
+      "rank": 5,
+      "n": 247,
+      "center_x_m": -0.11998192936182023,
+      "center_z_m": -0.3842473204433918,
+      "length_mm": 28.85340064764025,
+      "width_mm": 26.533126235008254,
+      "height_mm": 33.94283555448056,
+      "yaw_deg": -90.0,
+      "measured": false
+    }
+  ],
+  "pipeline_total_s": 1139.99
+}
