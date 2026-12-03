@@ -5,12 +5,12 @@ ssd_mount: /mnt/ssd                    # SSD 掛載點（ext4，/etc/fstab 以 U
 capture_root: /mnt/ssd/3dgs_capture    # 影像存放根目錄：<capture_root>/<scene>/<session>/group_xxxxx/
 min_free_gb: 5                         # SSD 剩餘空間低於此值時拒絕開始拍攝
 
-cameras:                               # 2 台相機（上下排列）；測試 4 台時在此加入其他相機
+cameras:                               # 2 台相機（左右並排，間距約 341 mm，cam1 向內轉約 11°；以 config/rig.yaml 外參為準）；測試 4 台時在此加入其他相機
   - id: 0
-    name: bottom                       # 下方相機（平視）
+    name: left                         # 左側相機（rig 參考相機；2026-12-02 以前的 session 記為 bottom）
     device: /dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0
   - id: 1
-    name: top                          # 上方相機（仰角）
+    name: right                        # 右側相機（2026-12-02 以前的 session 記為 top）
     device: /dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0
 
 stream:                                # 相機輸出格式（v4l2-ctl --list-formats-ext 實測支援）

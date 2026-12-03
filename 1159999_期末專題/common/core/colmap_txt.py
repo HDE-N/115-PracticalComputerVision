@@ -126,6 +126,53 @@ def write_model(model: Model, folder: Path) -> None:
                     + " ".join(f"{a} {b}" for a, b in p.track) + "\n")
 
 
+CAMERA_MODEL_IDS = {   # [引用] COLMAP src/colmap/sensor/models.h 的相機模型編號
+    "SIMPLE_PINHOLE": 0, "PINHOLE": 1, "SIMPLE_RADIAL": 2, "RADIAL": 3, "OPENCV": 4,
+    "OPENCV_FISHEYE": 5, "FULL_OPENCV": 6, "FOV": 7, "SIMPLE_RADIAL_FISHEYE": 8, "RADIAL_FISHEYE": 9,
+    "THIN_PRISM_FISHEYE": 10,
+}
+
+
+def write_model_bin(model: Model, folder: Path) -> None:
+    """寫 COLMAP 二進位模型（cameras.bin / images.bin / points3D.bin）。
+
+    gsplat 依賴的 pycolmap（SceneManager）讀 TXT 的程式在 Python 3 下無法使用，因此給 gsplat 的模型一律寫二進位。
+    # [引用] 格式依 COLMAP 文件「Output Format / Binary File Format」與 pycolmap SceneManager._load_*_bin 的讀法：
+    #   cameras.bin ：uint64 數量；每台 int32 camera_id、int32 model_id、uint64 width、uint64 height、double params[]
+    #   images.bin  ：uint64 數量；每張 uint32 image_id、double qvec[4]、double tvec[3]、uint32 camera_id、
+    #                 名稱 + '\\0'、uint64 2D 點數、每點 double x、double y、int64 point3D_id（-1 = 無）
+    #   points3D.bin：uint64 數量；每點 uint64 id、double xyz[3]、uint8 rgb[3]、double error、uint64 軌跡長度、
+    #                 每個觀測 uint32 image_id、uint32 point2D_idx
+    """
+    import struct
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "cameras.bin", "wb") as f:
+        f.write(struct.pack("<Q", len(model.cameras)))
+        for c in model.cameras.values():
+            f.write(struct.pack("<iiQQ", c.id, CAMERA_MODEL_IDS[c.model], c.width, c.height))
+            f.write(struct.pack(f"<{len(c.params)}d", *[float(v) for v in c.params]))
+    with open(folder / "images.bin", "wb") as f:
+        f.write(struct.pack("<Q", len(model.images)))
+        for im in model.images.values():
+            f.write(struct.pack("<I4d3dI", im.id, *[float(v) for v in im.qvec], *[float(v) for v in im.tvec],
+                                im.camera_id))
+            f.write(im.name.encode("utf-8") + b"\x00")
+            n = len(im.point3D_ids)
+            f.write(struct.pack("<Q", n))
+            if n:
+                rec = np.zeros(n, dtype=[("x", "<f8"), ("y", "<f8"), ("id", "<i8")])
+                rec["x"], rec["y"], rec["id"] = im.xys[:, 0], im.xys[:, 1], im.point3D_ids
+                f.write(rec.tobytes())
+    with open(folder / "points3D.bin", "wb") as f:
+        f.write(struct.pack("<Q", len(model.points)))
+        for p in model.points.values():
+            f.write(struct.pack("<Q3d3Bd", p.id, *[float(v) for v in p.xyz], *[int(v) for v in p.rgb], float(p.error)))
+            f.write(struct.pack("<Q", len(p.track)))
+            if p.track:
+                f.write(np.asarray(p.track, dtype="<u4").reshape(-1, 2).tobytes())
+
+
 def model_stats(model: Model) -> dict:
     errs = np.array([p.error for p in model.points.values()]) if model.points else np.zeros(0)
     tracks = np.array([len(p.track) for p in model.points.values()]) if model.points else np.zeros(0)

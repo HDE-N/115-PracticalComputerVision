@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import shlex
 import subprocess
 import sys
@@ -74,8 +75,13 @@ class Step:
             self.stages[name] = round(self.stages.get(name, 0.0) + time.time() - t, 2)
 
     # ---------------------------------------------------------------- 外部指令
-    def run_cmd(self, cmd: list, log_name: str, check: bool = True, cwd: Path | None = None) -> int:
-        """執行外部指令，輸出同時寫到 run_dir/logs/<log_name>.log 與主控台。"""
+    def run_cmd(self, cmd: list, log_name: str, check: bool = True, cwd: Path | None = None,
+                on_line=None, env: dict | None = None) -> int:
+        """執行外部指令，輸出同時寫到 run_dir/logs/<log_name>.log 與主控台。
+
+        on_line(line)：每一行輸出（含 tqdm 以 \\r 更新的進度行）都會呼叫，例：S10 顯示訓練進度。
+        env：額外的環境變數（併入目前的環境）。
+        """
         cmd = [str(c) for c in cmd]
         logs = self.run_dir / "logs"
         logs.mkdir(exist_ok=True)
@@ -85,8 +91,9 @@ class Step:
         with open(log_path, "a", encoding="utf-8", errors="replace") as lf:
             lf.write("$ " + " ".join(cmd) + "\n")
             try:
+                full_env = {**os.environ, **{k: str(v) for k, v in env.items()}} if env else None
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=cwd,
-                                        text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                        text=True, encoding="utf-8", errors="replace", bufsize=1, env=full_env)
             except FileNotFoundError:
                 msg = f"找不到指令 {cmd[0]}（檢查 config/pipeline.yaml 與 PATH）"
                 lf.write(msg + "\n")
@@ -99,6 +106,8 @@ class Step:
                 tail = (tail + [line.rstrip()])[-30:]
                 if any(k in line for k in ("Error", "ERROR", "error:", "Traceback", "Elapsed time", "PSNR")):
                     print("   " + line.rstrip())
+                if on_line is not None:
+                    on_line(line)
             code = proc.wait()
         if code != 0:
             self.log.error(f"指令失敗（{code}），最後輸出：\n   " + "\n   ".join(tail[-12:]))

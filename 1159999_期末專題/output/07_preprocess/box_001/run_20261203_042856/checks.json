@@ -1,0 +1,23 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "name": "保留比例",
+      "ok": true,
+      "detail": "60/60 組 = 100.0%（剔除：S6 有問題 0、待重拍 0、模糊 0、重複 0）",
+      "warn_only": false
+    },
+    {
+      "name": "過曝（≥250 的像素 > 5%）的影像",
+      "ok": false,
+      "detail": "1 張（只標記）",
+      "warn_only": true
+    },
+    {
+      "name": "過暗（平均亮度 < 25）的影像",
+      "ok": true,
+      "detail": "0 張（只標記）",
+      "warn_only": true
+    }
+  ]
+}
