@@ -5,7 +5,8 @@
 
   程式來源：
     ① 外部（從 jsDelivr CDN 載入，未複製原始碼）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）
-       的 Viewer、addSplatScene、SceneFormat；three.js 0.160.0（MIT，GaussianSplats3D 的 peerDependency ≥ 0.160.0）
+       的 Viewer（含 antialiased 選項，2026-12-12 HQ_PLAN.md C 階段）、addSplatScene、SceneFormat；
+       three.js 0.160.0（MIT，GaussianSplats3D 的 peerDependency ≥ 0.160.0）
     ② 本專題既有：S14/export.py 產生的 assets/<scene>.json、<scene>.splat
     ③ 自行撰寫：參數讀取、載入流程、資訊框、錯誤顯示
 -->
@@ -94,24 +95,29 @@
     t.append(row("檔案", `${cfg.splat}（${cfg.size_mb} MB）`));
     if (cfg.object_dims_mm) {
       const [l, w, h] = cfg.object_dims_mm;
-      t.append(row("盒子（量測）", `${l} × ${w} × ${h} mm`));
-      t.append(row("盒子（實測）", cfg.object_measured_mm ? cfg.object_measured_mm.join(" × ") + " mm" : "未提供"));
+      t.append(row("物體（量測）", `${l} × ${w} × ${h} mm`));
+      t.append(row("物體（實測）", cfg.object_measured_mm ? cfg.object_measured_mm.join(" × ") + " mm" : "未提供"));
     }
     body.append(t);
     const hint = document.createElement("div");
     hint.className = "muted";
-    hint.textContent = `左鍵旋轉、右鍵平移、滾輪縮放｜單位公尺、Y 朝上｜匯出 ${cfg.export_run}`;
+    hint.textContent = `左鍵旋轉、右鍵平移、滾輪縮放｜單位公尺、Y 朝上｜匯出 ${cfg.export_run}`
+      + (cfg.antialiased ? "｜抗鋸齒" : "");
     body.append(hint);
 
     // [引用] GaussianSplats3D Viewer：cameraUp / initialCameraPosition / initialCameraLookAt；
     //        python -m http.server 不送 COOP/COEP 標頭，不能用 SharedArrayBuffer → sharedMemoryForWorkers: false，
     //        README 建議同時 gpuAcceleratedSort: false
+    // [引用] GaussianSplats3D README：antialiased（Mip-Splatting 的 2D 濾波 + 不透明度補償），
+    //        「only work correctly for models that were trained using a process that utilizes this compensation calculation」
+    //        → 只在 S14 json 的 antialiased 為 true（S10 以 --antialiased 訓練）時開啟（HQ_PLAN.md C 階段）
     const viewer = new GaussianSplats3D.Viewer({
       cameraUp: cfg.camera_up,
       initialCameraPosition: cfg.position,
       initialCameraLookAt: cfg.look_at,
       sharedMemoryForWorkers: false,
       gpuAcceleratedSort: false,
+      antialiased: !!cfg.antialiased,
     });
     // [引用] GaussianSplats3D addSplatScene：format（SceneFormat.Splat）、splatAlphaRemovalThreshold、showLoadingUI、progressiveLoad
     await viewer.addSplatScene(`assets/${cfg.splat}`, {

@@ -21,6 +21,13 @@
   python S10/train.py --scene box_001 --input-run run_20261203_085708
   python S10/train.py --scene box_001 --set pipeline.trainer.data_factor=2     # 影像縮小一半（較快）
   python S10/train.py --scene box_001 --set pipeline.trainer.strategy=mcmc
+  python S10/train.py --scene box_001 --set pipeline.trainer.preset=bilagrid        # 第 2 版：使用設定組（pipeline.yaml trainer.presets）
+  python S10/train.py --scene box_001 --set pipeline.trainer.preset=mcmc --no-latest   # 實驗：不更新 latest.txt（tools/train_sweep.py 用）
+
+設定組（第 2 版，2026-12-11，HQ_PLAN.md A 階段）：trainer.preset 選 trainer.presets 中的一組，該組可指定 strategy、額外的 gsplat 參數（args）、
+  steps_scaler（gsplat --steps-scaler：步數與增密排程一起乘上倍率，本檔依實際步數讀取 val / ply 結果）。預設 baseline = 第 1 版的設定。
+第 3 版（2026-12-12，HQ_PLAN.md C 階段）：stats.json 記錄 rasterize_mode（gsplat cfg.yml 的 antialiased → "antialiased"，否則 "classic"），
+  S12 / S14 / 網頁依此選擇渲染模式（common/core/gs_render.py render_mode_of）。
 
 結束碼：0 = 通過（PSNR、SSIM、LPIPS、訓練時間、座標未正規化，更新 latest.txt）；2 = 未通過；1 = 執行錯誤（含沒有 GPU）。
 GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版），沒有 GPU 時直接報錯。
@@ -37,10 +44,13 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
      - common/core/step.py：Step（run_cmd 的 on_line / env 為本階段新增）、main_guard
      - common/core/io_utils.py：imread、imwrite、link_or_copy、load_json、rel、resolve_path
      - common/core/colmap_txt.py：read_model（S9 對齊後的稀疏點，座標檢查用）
-     - common/core/charuco.py、common/core/geometry.py：板子外框、BOARD_TO_YUP（檢查圖）
+     - common/core/plots.py（REFACTOR_PLAN P1 新增）：board_outline_of_run（檢查圖的板子外框，原本在本檔以 CharucoBoard + BOARD_TO_YUP 計算）
      - common/core/gs_ply.py（本階段新增）：read_ply、write_ply、from_splats
+     - 設定組的 gsplat 參數名稱（--strategy.cap-max、--use-bilateral-grid、--random-bkgd、--strategy.absgrad、--strategy.grow-grad2d、
+       --depth-loss、--pose-opt、--steps-scaler）依 simple_trainer.py 的 Config 與 examples/benchmarks/mcmc.sh；
+       cc_psnr / cc_ssim / cc_lpips（雙邊網格時的顏色校正指標）依 Runner.eval 的 stats 欄位
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
-     - GPU 檢查、縮小影像資料夾、指令樣板替換、訓練進度顯示、結果 / 指標整理、checkpoint 備案、座標檢查、檢查圖
+     - GPU 檢查、縮小影像資料夾、指令樣板替換、設定組選用與實際步數換算、訓練進度顯示、結果 / 指標整理、checkpoint 備案、座標檢查、檢查圖
 """
 from __future__ import annotations
 
@@ -56,11 +66,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from common.core.charuco import CharucoBoard  # noqa: E402
 from common.core.colmap_txt import read_model  # noqa: E402
-from common.core.geometry import BOARD_TO_YUP  # noqa: E402
 from common.core.gs_ply import from_splats, read_ply, write_ply  # noqa: E402
 from common.core.io_utils import imread, imwrite, link_or_copy, load_json, rel, resolve_path  # noqa: E402
+from common.core.plots import board_outline_of_run  # noqa: E402
 from common.core.step import Step, main_guard  # noqa: E402
 
 PROGRESS_RE = re.compile(r"(\d+)/(\d+) \[([\d:]+)<([\d:?]+)")      # tqdm：「 13500/30000 [05:00<06:00, 45.0it/s]」
@@ -227,10 +236,20 @@ def main() -> int:
             data_dir = prepare_downscaled(ds, run / "data", factor)
         log.info(f"data_factor {factor}：縮小的影像在 {rel(data_dir, root)}/images_{factor}/")
     max_steps = int(tcfg.get("max_steps", 30000))
+    # 設定組（第 2 版）：沒有 presets 時沿用第 1 版的行為
+    presets = tcfg.get("presets") or {}
+    pname = str(tcfg.get("preset") or "baseline")
+    if presets and pname not in presets:
+        return step.fail(f"找不到設定組 {pname!r}（config/pipeline.yaml 的 trainer.presets：{', '.join(presets)}）")
+    pset = presets.get(pname) or {}
+    strategy = str(pset.get("strategy") or tcfg.get("strategy", "default"))
+    p_args = [str(a) for a in (pset.get("args") or [])]
+    scaler = float(pset.get("steps_scaler") or 1.0)
+    eff_steps = int(max_steps * scaler)                 # [引用] gsplat Config.adjust_steps：int(步數 × 倍率)
     result_dir = run / "gsplat"
     py = str(pcfg.get("python") or "python")
     python = sys.executable if py == "python" else str(resolve_path(py))
-    subs = {"python": python, "gsplat_dir": gsplat_dir, "strategy": tcfg.get("strategy", "default"),
+    subs = {"python": python, "gsplat_dir": gsplat_dir, "strategy": strategy,
             "data_dir": data_dir, "data_factor": factor, "result_dir": result_dir, "max_steps": max_steps,
             "test_every": test_every}
 
@@ -244,6 +263,9 @@ def main() -> int:
     if tcfg.get("disable_video", True):
         cmd.append("--disable-video")
     cmd += [str(a) for a in (tcfg.get("extra_args") or [])]
+    cmd += p_args
+    if scaler != 1.0:
+        cmd += ["--steps-scaler", f"{scaler:g}"]
     if "--no-normalize-world-space" not in cmd:
         log.warning("指令中沒有 --no-normalize-world-space：gsplat 會正規化座標，PLY 不會在 S9 的公尺座標（下方檢查會失敗）")
 
@@ -271,15 +293,17 @@ def main() -> int:
         elif "is not PINHOLE" in s:
             info["not_pinhole"] = True
 
-    log.info(f"開始訓練：{tcfg.get('strategy', 'default')} 策略、{max_steps} 步、data_factor {factor}；"
+    log.info(f"開始訓練：設定組 {pname}（{strategy} 策略、{eff_steps} 步"
+             + (f" = {max_steps} × {scaler:g}" if scaler != 1.0 else "")
+             + (f"、額外參數 {' '.join(p_args)}" if p_args else "") + f"）、data_factor {factor}；"
              f"每 {every:.0f} 秒顯示進度，完整輸出在 logs/gsplat_train.log")
     with step.stage("gsplat 訓練"):
         t0 = time.time()
         code = step.run_cmd(cmd, "gsplat_train", check=False, on_line=on_line, env={"PYTHONUNBUFFERED": "1"})
         wall_s = time.time() - t0
 
-    # ---- 5. 結果
-    last = max_steps - 1
+    # ---- 5. 結果（gsplat 的檔名用「實際步數 − 1」）
+    last = eff_steps - 1
     ply_out = run / "point_cloud.ply"
     plys = sorted(result_dir.glob("ply/point_cloud_*.ply"), key=step_of)
     ckpts = sorted(result_dir.glob("ckpts/ckpt_*_rank0.pt"), key=step_of)
@@ -307,6 +331,9 @@ def main() -> int:
     not_norm = bool(re.search(r"^normalize_world_space:\s*false\s*$", cfg_txt, re.M))
     step.check("座標未正規化", not_norm, "gsplat cfg.yml：normalize_world_space = false（高斯在 S9 的公尺座標）"
                if not_norm else "cfg.yml 不是 normalize_world_space: false（或沒有 cfg.yml），PLY 不在公尺座標")
+    # 第 3 版（HQ_PLAN.md C 階段）：光柵化模式；antialiased 訓練的模型，S12 / S14 / 網頁都要用同樣的模式渲染
+    rmode = "antialiased" if re.search(r"^antialiased:\s*true\s*$", cfg_txt, re.M) else "classic"
+    log.info(f"光柵化模式：{rmode}（gsplat cfg.yml 的 antialiased；S12 / S14 / 網頁依此渲染）")
     if info["not_pinhole"]:
         step.check("相機模型", False, "gsplat 回報相機不是 PINHOLE（S8 去畸變應輸出 PINHOLE）", warn_only=True)
 
@@ -330,6 +357,9 @@ def main() -> int:
                f"{lpips:.4f}（≤ {lpips_max}，AlexNet）" if lpips is not None else "沒有評估結果")
     step.check("訓練時間", train_s / 60 <= max_min,
                f"{train_s / 60:.1f} 分鐘（≤ {max_min} 分鐘；含載入與評估的總時間 {wall_s / 60:.1f} 分鐘）")
+    if val.get("cc_psnr") is not None:
+        log.info(f"顏色校正後（雙邊網格，只列出）：PSNR {val['cc_psnr']:.2f} dB、SSIM {val.get('cc_ssim', float('nan')):.4f}、"
+                 f"LPIPS {val.get('cc_lpips', float('nan')):.4f}")
 
     # ---- 6. PLY 統計與座標檢查
     with step.stage("PLY 統計與檢查圖"):
@@ -354,13 +384,8 @@ def main() -> int:
                  + (f"；在 S12 裁切範圍內 {in_crop:.1%}" if in_crop is not None else ""))
 
         n_cmp = draw_val_compare(sorted(result_dir.glob(f"renders/val_step{last}_*.png")), run / "val_compare.jpg")
-        outline_w = None
-        align = load_json(up / "alignment.json") if (up / "alignment.json").exists() else {}
-        if align.get("mode") == "charuco":
-            board = CharucoBoard(step.cfg["board"])
-            origin = board.center_mm if align.get("origin", "board_center") == "board_center" else board.obj_all[0]
-            outline_w = (BOARD_TO_YUP @ ((board.outline_mm() - origin) / 1000.0).T).T
-        sel = np.flatnonzero(alpha > 0.5)
+        outline_w = board_outline_of_run(step.cfg["board"], up)          # ChArUco 對齊時的板子外框（否則 None）
+        sel =np.flatnonzero(alpha > 0.5)
         if len(sel) > 400000:
             sel = np.random.default_rng(0).choice(sel, 400000, replace=False)
         if len(sel):
@@ -368,8 +393,10 @@ def main() -> int:
 
     stats = {"input_run": up.name, "dataset_dir": rel(data_dir, root), "n_images": len(images),
              "n_train": len(images) - n_val, "n_val": n_val, "test_every": test_every,
-             "strategy": tcfg.get("strategy", "default"), "max_steps": max_steps, "data_factor": factor,
-             "psnr": psnr, "ssim": ssim, "lpips": lpips, "num_gaussians": len(g), "num_gaussians_gsplat": val.get("num_GS"),
+             "preset": pname, "preset_args": p_args, "steps_scaler": scaler, "max_steps_effective": eff_steps,
+             "strategy": strategy, "max_steps": max_steps, "data_factor": factor, "rasterize_mode": rmode,
+             "psnr": psnr, "ssim": ssim, "lpips": lpips, "cc_psnr": val.get("cc_psnr"), "cc_ssim": val.get("cc_ssim"),
+             "cc_lpips": val.get("cc_lpips"), "num_gaussians": len(g), "num_gaussians_gsplat": val.get("num_GS"),
              "n_init_gaussians": info.get("n_init"), "scene_scale": info.get("scene_scale"),
              "train_minutes": train_s / 60, "wall_minutes": wall_s / 60, "peak_gpu_mem_gb": trn.get("mem"),
              "render_s_per_image": val.get("ellipse_time"), "ply": "point_cloud.ply", "ply_from": ply_from,

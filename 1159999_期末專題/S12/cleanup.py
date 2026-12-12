@@ -22,6 +22,8 @@
 GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失敗時才改用 CPU（KD-tree），渲染沒有 CPU 版（沒有 GPU 時跳過比較並警告）。
   kNN（第 2 版）：Morton 排序 + 每批只和外框外擴 knn_radius_m 內的點比，第 k 鄰居超出的再放大範圍；結果與暴力法相同，並抽樣驗證。
   （第 1 版每批和全部點比，125 萬點花了 38 分鐘。）
+第 3 版（2026-12-12，HQ_PLAN.md C 階段）：渲染模式依 S10 run（common/core/gs_render.render_mode_of）——以 --antialiased 訓練的模型用
+  antialiased 模式渲染（否則不透明度補償不一致，「渲染一致性」檢查會差很多）；模式記在 stats.json 的 rasterize_mode，S14 沿用。
 
 程式來源：
   ① 外部套件 / GitHub 倉庫（呼叫函式，未複製外部原始碼）
@@ -32,11 +34,13 @@ GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失�
      - 方法：統計式離群點濾除 Rusu et al., RAS 2008（PCL StatisticalOutlierRemoval 的定義）
      - Morton 碼位元交錯的 magic number 寫法（F. Giesen, "Decoding Morton Codes", 2009，常見公開寫法）
   ② 本專題既有模組（先前階段撰寫）
-     - common/core/gs_ply.py：read_ply、write_ply、Gaussians；common/core/gs_render.py（本階段新增）：GaussianRenderer、psnr
-     - common/core/colmap_txt.py：read_model；common/core/charuco.py、common/core/geometry.py：板子外框、BOARD_TO_YUP
+     - common/core/gs_ply.py：read_ply、write_ply、Gaussians；common/core/gs_render.py（本階段新增）：GaussianRenderer、psnr、render_mode_of（第 3 版）
+     - common/core/knn.py（P1 由本檔搬出）：knn_mean_dist（GPU kNN：Morton 排序 + 外擴候選 + 逐級放大 + 抽樣驗證）
+     - common/core/views.py（P1 新增）：test_views、pick_evenly（測試視角與 GT，取代本檔原本的 read_model + imread）
+     - common/core/plots.py（P1 新增）：board_outline_of_run（板子外框，取代本檔原本的 CharucoBoard + BOARD_TO_YUP）
      - common/core/step.py、common/core/io_utils.py
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
-     - 過濾流程、SOR 尺寸保護（自身 sor_protect_sigma × 最大軸長碰得到鄰居的不刪）、GPU kNN（Morton 排序 + 外擴候選 + 逐級放大 + 抽樣驗證）、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
+     - 過濾流程、SOR 尺寸保護（自身 sor_protect_sigma × 最大軸長碰得到鄰居的不刪）、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
        裁切邊界檢查、裁切框下方診斷、檢查圖
 """
 from __future__ import annotations
@@ -50,125 +54,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from common.core.charuco import CharucoBoard  # noqa: E402
-from common.core.colmap_txt import read_model  # noqa: E402
-from common.core.geometry import BOARD_TO_YUP  # noqa: E402
 from common.core.gs_ply import Gaussians, read_ply, write_ply  # noqa: E402
-from common.core.io_utils import imread, imwrite, load_json, rel, resolve_run, save_csv, step_dir  # noqa: E402
+from common.core.gs_render import render_mode_of  # noqa: E402
+from common.core.io_utils import imwrite, load_json, rel, resolve_run, save_csv, step_dir  # noqa: E402
+from common.core.knn import knn_mean_dist  # noqa: E402
+from common.core.plots import board_outline_of_run  # noqa: E402
 from common.core.step import Step, main_guard  # noqa: E402
+from common.core.views import pick_evenly, test_views  # noqa: E402
 
 FACES = ("x_min", "x_max", "z_min", "z_max", "y_max")
-
-
-# ---------------------------------------------------------------- kNN
-CAND_BLOCK = 1 << 17          # 候選點每塊數量（cdist 輸出 = 批數 × 131072 × 4 bytes）
-
-
-def _morton30(q):
-    """q：(N, 3) int64、各軸 0–1023 → 30 bit Morton 碼（3 軸位元交錯：空間上相近的點，碼值也相近）。"""
-    def spread(x):
-        # [引用] 10 bit 位元交錯的常見 magic number 寫法（F. Giesen, "Decoding Morton Codes", 2009）
-        x = (x | (x << 16)) & 0xFF0000FF
-        x = (x | (x << 8)) & 0x0300F00F
-        x = (x | (x << 4)) & 0x030C30C3
-        x = (x | (x << 2)) & 0x09249249
-        return x
-    return spread(q[:, 0]) | (spread(q[:, 1]) << 1) | (spread(q[:, 2]) << 2)
-
-
-def _knn_gpu(pts: np.ndarray, k: int, chunk: int, radius: float, n_verify: int, log) -> tuple[np.ndarray, dict]:
-    """GPU 精確 kNN：Morton 排序 → 每批只和外框外擴 r 內的點比 → 第 k 鄰居 > r 的放大 r 重算（最後和全部點比）。
-
-    正確性：查詢點在本批外框內，所以與它距離 ≤ r 的點必在「外框外擴 r」的候選中；
-    若候選中的第 k 鄰居距離 ≤ r，最近的 k+1 個點（含自己）都在候選中，結果與暴力法相同。
-    """
-    import torch
-    dev = "cuda"
-    P = torch.from_numpy(np.ascontiguousarray(pts, np.float32)).to(dev)
-    n = len(P)
-    lo = P.min(0).values
-    span = float((P.max(0).values - lo).max().clamp_min(1e-9))
-    order = torch.argsort(_morton30(((P - lo) / span * 1023).long().clamp_(0, 1023)))
-    S = P[order].contiguous()                         # Morton 順序
-    del P
-
-    def nearest(Q, C):
-        """Q 到 C 的最近 k+1 個距離（含自己，由小到大）；C 分塊計算後合併。"""
-        best = None
-        for j in range(0, len(C), CAND_BLOCK):
-            # [引用] torch.cdist 精確模式（不用矩陣乘法展開，避免 float32 在 mm 尺度的相消誤差）+ torch.topk
-            d = torch.cdist(Q, C[j:j + CAND_BLOCK], compute_mode="donot_use_mm_for_euclid_dist")
-            if best is not None:
-                d = torch.cat([best, d], 1)
-            best = torch.topk(d, min(k + 1, d.shape[1]), dim=1, largest=False).values
-        return best
-
-    md = torch.full((n,), float("nan"), device=dev)
-    pending = torch.arange(n, device=dev)
-    levels = []
-    for r in (radius, 4 * radius, 16 * radius, None):  # None = 和全部點比
-        if len(pending) == 0:
-            break
-        left = []
-        for i in range(0, len(pending), chunk):
-            ids = pending[i:i + chunk]
-            Q = S[ids]
-            if r is None:
-                C = S
-            else:
-                bmin, bmax = Q.min(0).values - r, Q.max(0).values + r
-                C = S[((S >= bmin) & (S <= bmax)).all(1)]
-            best = nearest(Q, C)
-            if best.shape[1] < k + 1:                 # 候選不足 k+1 個（含自己）
-                left.append(ids)
-                continue
-            ok = torch.ones(len(ids), dtype=torch.bool, device=dev) if r is None else best[:, k] <= r
-            md[ids[ok]] = best[ok, 1:].mean(1)
-            if not bool(ok.all()):
-                left.append(ids[~ok])
-        n_left = sum(len(x) for x in left)
-        levels.append({"radius_m": r, "queries": int(len(pending)), "resolved": int(len(pending) - n_left)})
-        pending = torch.cat(left) if left else pending[:0]
-    if len(pending):
-        raise RuntimeError(f"{len(pending)} 點找不到 {k} 個鄰居")
-    for lv in levels:
-        rr = "全部點" if lv["radius_m"] is None else f"外擴 {lv['radius_m'] * 1000:.0f} mm"
-        log.info(f"   GPU kNN {rr}：{lv['queries']} 點中 {lv['resolved']} 點確定")
-
-    max_diff = None
-    nv = min(int(n_verify), n)
-    if nv > 0:                                        # 抽樣與全體暴力法比對
-        sel = torch.randperm(n, generator=torch.Generator().manual_seed(0))[:nv].to(dev)
-        ref = torch.cat([nearest(S[sel[i:i + chunk]], S)[:, 1:].mean(1) for i in range(0, nv, chunk)])
-        max_diff = float((ref - md[sel]).abs().max())
-    res = torch.empty(n, device=dev)
-    res[order] = md
-    out = res.cpu().numpy()
-    del S, md, res
-    torch.cuda.empty_cache()
-    return out, {"levels": levels, "verify_samples": nv, "verify_max_diff_m": max_diff}
-
-
-def knn_mean_dist(pts: np.ndarray, k: int, chunk: int, radius: float, n_verify: int, log) -> tuple[np.ndarray, str, dict]:
-    """每點到最近 k 個鄰居（不含自己）的平均距離。先用 GPU（_knn_gpu），失敗才改 CPU KD-tree。"""
-    try:
-        import torch
-        if not torch.cuda.is_available():
-            raise RuntimeError("torch.cuda.is_available() = False")
-        md, info = _knn_gpu(pts, k, chunk, radius, n_verify, log)
-        return md, "GPU", info
-    except Exception as e:  # noqa: BLE001  GPU 不可用或記憶體不足（torch.OutOfMemoryError）→ CPU
-        log.warning(f"GPU kNN 失敗（{type(e).__name__}: {e}），改用 CPU KD-tree")
-    try:
-        from scipy.spatial import cKDTree
-        # [引用] SciPy cKDTree.query：KD-tree 最近鄰（workers=-1 用全部 CPU 核心）
-        d, _ = cKDTree(pts).query(pts, k=k + 1, workers=-1)
-        return d[:, 1:].mean(1), "CPU (scipy)", {}
-    except ImportError:
-        from sklearn.neighbors import NearestNeighbors
-        # [引用] scikit-learn NearestNeighbors：KD-tree 最近鄰
-        d, _ = NearestNeighbors(n_neighbors=k + 1, n_jobs=-1).fit(pts).kneighbors(pts)
-        return d[:, 1:].mean(1), "CPU (scikit-learn)", {}
 
 
 # ---------------------------------------------------------------- 檢查圖
@@ -240,7 +134,8 @@ def main() -> int:
     s10 = load_json(up / "stats.json")
     ply_in = up / s10.get("ply", "point_cloud.ply")
     s9 = resolve_run(step_dir(root, "align", step.key), s10.get("input_run"))
-    log.info(f"S10 使用的 S9：{rel(s9, root)}")
+    rmode = render_mode_of(up)                           # 第 3 版：與 S10 訓練相同的光柵化模式（classic / antialiased）
+    log.info(f"S10 使用的 S9：{rel(s9, root)}；渲染模式 {rmode}（同 S10 訓練）")
     with step.stage("讀取 PLY"):
         g = read_ply(ply_in)
     log.info(f"輸入：{rel(ply_in, root)}，{len(g)} 顆高斯，{ply_in.stat().st_size / 1e6:.1f} MB")
@@ -368,20 +263,15 @@ def main() -> int:
         step.check("清理前後渲染比較", False, "沒有 CUDA GPU，gsplat 無法渲染，跳過比較", warn_only=True)
     else:
         from common.core.gs_render import GaussianRenderer, psnr
-        model = read_model(s9 / "sparse_aligned")
-        img_dir = s9 / load_json(s9 / "stats.json").get("dataset_dir", "dataset") / "images"
-        ims = sorted(model.images.values(), key=lambda im: im.name.replace("/", "__"))
-        te = int(s10.get("test_every", 8))
-        tests = ims[::te]                                    # 同 gsplat：依檔名排序，索引 % test_every == 0
-        n_show = int(P_.get("render_views", 4))
-        show = set(np.linspace(0, len(tests) - 1, min(n_show, len(tests))).round().astype(int).tolist())
+        tests = test_views(s9, int(s10.get("test_every", 8)))   # 同 gsplat：依檔名排序，索引 % test_every == 0
+        show = set(pick_evenly(len(tests), int(P_.get("render_views", 4))))
         op_a = float(P_.get("opaque_alpha", 0.99))
-        cams = [(model.cameras[im.camera_id].K(), im.R(), im.tvec) for im in tests]
-        gts = [imread(img_dir / im.name.replace("/", "__"))[..., ::-1].copy() for im in tests]   # RGB uint8
+        cams = [(v.K, v.R, v.t) for v in tests]
+        gts = [v.gt() for v in tests]                        # RGB uint8（各階段重複渲染，先讀進記憶體）
 
         def score(gm: Gaussians, keep_show: bool):
             """渲染 gm 的所有測試視角 → 平均（整張、物體區域、不透明區域）PSNR 與要顯示的影像。"""
-            r = GaussianRenderer(gm)
+            r = GaussianRenderer(gm, mode=rmode)
             vals, shown = [], {}
             for i, (K, R, t) in enumerate(cams):
                 gt = gts[i].astype(np.float32) / 255.0
@@ -397,7 +287,7 @@ def main() -> int:
 
         with step.stage("GPU 渲染比較"):
             # 物體區域 / 不透明區域遮罩 = 清理後模型的 alpha
-            r = GaussianRenderer(gc)
+            r = GaussianRenderer(gc, mode=rmode)
             masks, opaque = [], []
             for i, (K, R, t) in enumerate(cams):
                 _, alpha = r.render(K, R, t, gts[i].shape[1], gts[i].shape[0])
@@ -427,8 +317,8 @@ def main() -> int:
         n_test = len(tests)
         log.info(f"   （物體區域 = 清理後 alpha > 0.5，平均佔畫面 {np.mean([x.mean() for x in masks]):.1%}；"
                  f"不透明區域 = alpha > {op_a}，平均佔畫面 {np.mean([x.mean() for x in opaque]):.1%}）")
-        fig_rows = [(tests[i].name.split("/")[-1].replace(".jpg", "") + f" {tests[i].name.split('/')[0]}",
-                     gts[i].astype(np.float32) / 255.0, shown_before[i], shown_after[i]) for i in sorted(show)]
+        fig_rows = [(tests[i].label(), gts[i].astype(np.float32) / 255.0, shown_before[i], shown_after[i])
+                    for i in sorted(show)]
         for row in rows:                                 # filter_steps.csv 加上各步之後的 PSNR
             row.update({kk: vv for kk, vv in next(b for b in by_step if b["step"] == row["step"]).items()
                         if kk.startswith("psnr")})
@@ -455,12 +345,7 @@ def main() -> int:
         draw_compare(fig_rows, run / "render_compare.jpg")
 
     # ---- 7. 檢查圖與統計
-    outline_w = None
-    align = load_json(s9 / "alignment.json") if (s9 / "alignment.json").exists() else {}
-    if align.get("mode") == "charuco":
-        board = CharucoBoard(step.cfg["board"])
-        origin = board.center_mm if align.get("origin", "board_center") == "board_center" else board.obj_all[0]
-        outline_w = (BOARD_TO_YUP @ ((board.outline_mm() - origin) / 1000.0).T).T
+    outline_w = board_outline_of_run(step.cfg["board"], s9)
     vis = alpha_c > 0.5
     if vis.any():
         draw_views(gc.means[vis], gc.rgb()[vis], cut[vis], outline_w, crop, run / "cleanup_check.jpg")
@@ -474,7 +359,7 @@ def main() -> int:
              "bounds_p1_m": p1, "bounds_p99_m": p99, "psnr_full_before": psnr_full,
              "psnr_object_before": psnr_obj_before, "psnr_object_after": psnr_obj_after,
              "psnr_opaque_before": psnr_opq_before, "psnr_opaque_after": psnr_opq_after, "n_test_views": n_test,
-             "psnr_by_step": by_step, "below_crop": below_diag, "knn": knn_info,
+             "psnr_by_step": by_step, "below_crop": below_diag, "knn": knn_info, "rasterize_mode": rmode,
              "gpu_used": {"knn": knn_device, "render": bool(has_gpu)}}
     log.info(f"輸出：{rel(run / 'cleaned.ply', root)}（S11 / S14）、cleanup_check.jpg、render_compare.jpg")
     return step.finish(stats)

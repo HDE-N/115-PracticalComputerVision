@@ -33,6 +33,8 @@ class Step:
         ap.add_argument("--root", type=Path, default=PROJECT_DIR, help="專題資料夾（內含 config/、data/、output/）")
         ap.add_argument("--input-run", help="指定上一步驟使用的 run 資料夾名稱（預設讀 latest.txt）")
         ap.add_argument("--force-latest", action="store_true", help="未通過門檻也更新 latest.txt")
+        ap.add_argument("--no-latest", action="store_true",
+                        help="實驗用：通過門檻也不更新 latest.txt（結束碼照常 0 / 2），例：tools/train_sweep.py")
         ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="只在本次執行覆寫設定，例：--set params.sfm.min_registered_ratio=0.9")
         if extra_args:
@@ -76,11 +78,12 @@ class Step:
 
     # ---------------------------------------------------------------- 外部指令
     def run_cmd(self, cmd: list, log_name: str, check: bool = True, cwd: Path | None = None,
-                on_line=None, env: dict | None = None) -> int:
+                on_line=None, env: dict | None = None, ok_codes: tuple = (0,)) -> int:
         """執行外部指令，輸出同時寫到 run_dir/logs/<log_name>.log 與主控台。
 
         on_line(line)：每一行輸出（含 tqdm 以 \\r 更新的進度行）都會呼叫，例：S10 顯示訓練進度。
         env：額外的環境變數（併入目前的環境）。
+        ok_codes：視為正常的結束碼（不印錯誤、check 時不丟例外），例：tools/train_sweep.py 執行 train.py 時 (0, 2)（2 = 未過門檻，屬預期）。
         """
         cmd = [str(c) for c in cmd]
         logs = self.run_dir / "logs"
@@ -109,7 +112,7 @@ class Step:
                 if on_line is not None:
                     on_line(line)
             code = proc.wait()
-        if code != 0:
+        if code not in ok_codes:
             self.log.error(f"指令失敗（{code}），最後輸出：\n   " + "\n   ".join(tail[-12:]))
             if check:
                 raise RuntimeError(f"{log_name} 失敗，詳見 {rel(log_path, self.root)}")
@@ -128,6 +131,13 @@ class Step:
         save_json(self.run_dir / "timing.json", {"total_s": total, "stages_s": self.stages})
         passed = all(c["ok"] for c in self.checks if not c["warn_only"])
         save_json(self.run_dir / "checks.json", {"passed": passed, "checks": self.checks})
+        if self.args.no_latest:
+            if self.args.force_latest:
+                self.log.warning("同時指定 --no-latest 與 --force-latest：以 --no-latest 為準")
+            failed = [c["name"] for c in self.checks if not c["ok"] and not c["warn_only"]]
+            self.log.info(f"===== 完成（{total:.0f} s），" + ("通過門檻" if passed else f"未通過門檻：{failed}")
+                          + "；--no-latest：latest.txt 不更新 =====")
+            return 0 if passed else 2
         if passed or self.args.force_latest:
             set_latest(self.sdir, self.run_dir)
             self.log.info(f"===== 完成（{total:.0f} s），latest.txt -> {self.run_dir.name}"

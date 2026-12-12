@@ -22,6 +22,11 @@
   python S8/sfm.py --scene box_001
   python S8/sfm.py --scene box_001 --input-run run_20261203_042856
   python S8/sfm.py --scene box_001 --set pipeline.colmap.mapper=global      # 改用全域式 SfM（GLOMAP）比較
+  python S8/sfm.py --scene box_001 --no-latest --set pipeline.colmap.preset=guided   # 設定組（HQ_PLAN.md B 階段；tools/sfm_sweep.py 依序比較）
+
+設定組（第 2 版，2026-12-12）：config/pipeline.yaml 的 colmap.preset 選用 colmap.presets 中的一組
+  （feature_extractor / matcher / mapper_args：額外參數；feature_gpu: false：特徵擷取必須用 CPU；mapper_kind：incremental | global）。
+  預設 default（空的設定組）= 第 1 版行為。執行前對本次會用到的每個 COLMAP 指令跑 `colmap <指令> -h` 確認參數名稱，不符就停止（結束碼 1）。
 
 GPU：特徵擷取（SIFT）、配對、重建的 bundle adjustment（incremental：--Mapper.ba_use_gpu；
      global：--GlobalMapper.gp_use_gpu / ba_ceres_use_gpu）預設都用 GPU（config/pipeline.yaml 的 colmap.use_gpu: auto）。
@@ -46,7 +51,11 @@ GPU：特徵擷取（SIFT）、配對、重建的 bundle adjustment（incrementa
      - common/core/io_utils.py：load_json、save_csv、save_json、imwrite、resolve_path、rel
      - common/core/colmap_txt.py：read_model、model_stats（讀 COLMAP 文字模型、平均重投影誤差 / 軌跡長度）
      - common/core/geometry.py：R_to_qvec（旋轉矩陣 → 四元數 w,x,y,z）
+     - common/core/colmap_cli.py：check_plan（第 2 版：`colmap <指令> -h` 參數名稱比對，與 S11/dense.py 共用）
+     - common/core/plots.py：CAM_COLORS（REFACTOR_PLAN P1：與 S9 共用相機顏色）
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
+     - P1 修正：extra_for（extra_args.matcher 套用到所有配對指令；原本以指令名稱查表而查不到）
+     - 第 2 版：設定組合併（特徵 / 配對 / 重建參數、強制 CPU 特徵擷取、重建方式）、執行前參數名稱檢查的指令清單
      - 每台相機分開擷取特徵的流程、各步驟 GPU 失敗時各自退回 CPU、從 mapper 記錄判斷 BA 是否真的用到 GPU、
        incremental / global 兩種重建的參數切換、rig.yaml → rig_config.json 轉換、
        sequential 配對清單（前後 N 組 × 所有相機）、外參一致性檢查（兩視幾何與重建模型兩種）、
@@ -67,9 +76,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
+from common.core.colmap_cli import check_plan  # noqa: E402
 from common.core.colmap_txt import read_model, model_stats  # noqa: E402
 from common.core.geometry import R_to_qvec  # noqa: E402
 from common.core.io_utils import imwrite, load_json, rel, resolve_path, save_csv, save_json  # noqa: E402
+from common.core.plots import CAM_COLORS  # noqa: E402
 from common.core.step import Step, main_guard  # noqa: E402
 
 PAIR_ID_FACTOR = 2147483647      # [引用] COLMAP database.h：pair_id = image_id1 * 2147483647 + image_id2（image_id1 < image_id2）
@@ -77,7 +88,16 @@ MAPPER_COMMANDS = {"incremental": "mapper", "global": "global_mapper"}
 GPU_LOG_RE = re.compile(r"gpu|cuda", re.IGNORECASE)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 GPU_FALLBACK_RE = re.compile(r"fall(ing)?\s*back|without\s+cuda|not\s+compiled|no\s+cuda|cpu", re.IGNORECASE)
-CAM_COLORS = [(200, 110, 30), (30, 140, 255), (60, 170, 60), (170, 60, 170)]   # BGR：cam0 藍、cam1 橘、cam2 綠、cam3 紫
+# pipeline.yaml colmap.extra_args.matcher 套用到哪些 COLMAP 配對指令（REFACTOR_PLAN P1 修正：原本以指令名稱查表，
+# extra_args.matcher 永遠查不到）
+MATCHER_COMMANDS = ("exhaustive_matcher", "sequential_matcher", "matches_importer", "vocab_tree_matcher",
+                    "spatial_matcher", "transitive_matcher")
+
+
+def extra_for(extra: dict, name: str) -> list[str]:
+    """colmap.extra_args 中要加在指令 name 後面的參數：配對指令先加共用的 extra_args.matcher，再加以指令名稱指定的。"""
+    common = (extra.get("matcher") or []) if name in MATCHER_COMMANDS else []
+    return [str(x) for x in [*common, *(extra.get(name) or [])]]
 
 
 # ---------------------------------------------------------------- 設定整理
@@ -320,7 +340,7 @@ def main() -> int:
     extra = pipe.get("extra_args") or {}
 
     def cmd(name: str, *args) -> list:
-        return [colmap, name, *args, *(extra.get(name) or []), "--log_target", "stderr"]
+        return [colmap, name, *args, *extra_for(extra, name), "--log_target", "stderr"]
 
     prof, calibrated = rig_profile(step.cfg, scene.get("profile"), cams, pre.get("image_size"), log)
     has_extr = calibrated and len(cams) >= 2
@@ -337,6 +357,76 @@ def main() -> int:
     gpu_mode = pipe.get("use_gpu", "auto")
     use_gpu = gpu_mode is True or str(gpu_mode).lower() in ("auto", "true", "1")
 
+    # ---- 0. 設定組（第 2 版，HQ_PLAN.md B 階段）、配對與重建方式
+    presets = pipe.get("presets") or {}
+    preset = str(pipe.get("preset", "default"))
+    if preset != "default" and preset not in presets:
+        return step.fail(f"colmap.preset {preset!r} 不在 config/pipeline.yaml 的 colmap.presets（可用：{', '.join(presets) or '無'}）")
+    pset = presets.get(preset) or {}
+    p_fe = [str(x) for x in pset.get("feature_extractor") or []]
+    p_match = [str(x) for x in pset.get("matcher") or []]
+    p_map = [str(x) for x in pset.get("mapper_args") or []]
+    fe_gpu = use_gpu and pset.get("feature_gpu", True) is not False
+    kind = str(pset.get("mapper_kind") or pipe.get("mapper", "incremental"))
+    if kind not in MAPPER_COMMANDS:
+        return step.fail(f"重建方式只支援 {sorted(MAPPER_COMMANDS)}：{kind}（colmap.mapper 或設定組的 mapper_kind）")
+    mapper_cmd = MAPPER_COMMANDS[kind]
+    matcher = pipe.get("matcher", "auto")
+    if matcher == "auto":
+        matcher = "exhaustive" if scene.get("type", "object") == "object" else "sequential"
+    if matcher not in ("exhaustive", "sequential"):
+        return step.fail(f"colmap.matcher 只支援 auto / exhaustive / sequential：{matcher}")
+    vt = pipe.get("vocab_tree_path") if matcher == "sequential" else None
+    sparse = run / "sparse"
+    log.info(f"設定組：{preset}（{json.dumps(pset, ensure_ascii=False) if pset else '第 1 版設定'}）；"
+             f"配對 {matcher}、重建 {kind}")
+    if use_gpu and not fe_gpu:
+        log.info(f"設定組 {preset} 的特徵選項 COLMAP 的 GPU SIFT 不支援（feature_gpu: false）→ 特徵擷取用 CPU，配對與重建照常先用 GPU")
+
+    def fe_args(c: int, gpu: bool, lst: Path) -> list:
+        args = ["--database_path", db, "--image_path", img_dir, "--image_list_path", lst,
+                "--ImageReader.single_camera", "1", "--ImageReader.camera_model", model_name,
+                "--FeatureExtraction.use_gpu", int(gpu)]
+        if calibrated:
+            params = [float(v) for v in prof["cameras"][c]["params"]]
+            args += ["--ImageReader.camera_params", ",".join(f"{v:.17g}" for v in params)]
+        return args + p_fe
+
+    def by_kind(key: str) -> list[str]:
+        v = pipe.get(key) or {}
+        return [str(a) for a in (v.get(kind) or [])] if isinstance(v, dict) else []
+
+    def mapper_args(gpu: bool) -> list:
+        margs = ["--database_path", db, "--image_path", img_dir, "--output_path", sparse]
+        margs += by_kind("mapper_gpu_args" if gpu else "mapper_cpu_args")
+        if calibrated:
+            margs += by_kind("mapper_args_calibrated")
+        if use_rig:
+            margs += by_kind("mapper_args_rig")
+        return margs + p_map
+
+    # 參數名稱檢查：本次會用到的每個指令都跑 `colmap <指令> -h`（路徑值只是佔位，只比對 --參數名稱）
+    match_g = ["--FeatureMatching.use_gpu", 1, *p_match]
+    plan = {"feature_extractor": fe_args(cams[0], fe_gpu, run / "image_list.txt")}
+    if matcher == "exhaustive":
+        plan["exhaustive_matcher"] = ["--database_path", db, *match_g]
+    else:
+        plan["matches_importer"] = ["--database_path", db, "--match_list_path", "x", "--match_type", "pairs", *match_g]
+        if vt:
+            plan["vocab_tree_matcher"] = ["--database_path", db, "--VocabTreeMatching.vocab_tree_path", "x", *match_g]
+    if use_rig:
+        plan["rig_configurator"] = ["--database_path", db, "--rig_config_path", "x"]
+    plan[mapper_cmd] = mapper_args(True) + by_kind("mapper_cpu_args")
+    plan["model_converter"] = ["--input_path", "x", "--output_path", "x", "--output_type", "TXT"]
+    plan["image_undistorter"] = ["--image_path", img_dir, "--input_path", "x", "--output_path", "x", "--output_type", "COLMAP"]
+    for sub in plan:
+        plan[sub] = list(plan[sub]) + extra_for(extra, sub)
+    with step.stage("COLMAP 參數檢查（-h）"):
+        bad = check_plan(colmap, plan, run / "logs")
+        if not step.check("COLMAP 參數名稱", not bad, "全部存在（" + "、".join(plan) + "）" if not bad
+                          else "不存在：" + "｜".join(f"{s}：{h}" for s, h in bad.items())):
+            return step.fail("COLMAP 參數名稱不符（見上方；-h 輸出在 logs/help_<指令>.log），請修改 config/pipeline.yaml 的 colmap")
+
     # ---- 1. 特徵擷取：每台相機各跑一次，同一台相機的影像共用一組內參
     def extract(gpu: bool) -> bool:
         for f in run.glob("database.db*"):
@@ -344,22 +434,16 @@ def main() -> int:
         for c in cams:
             lst = run / f"image_list_cam{c}.txt"
             lst.write_text("".join(f"cam{c}/{n}\n" for n in lists[c]), encoding="utf-8")
-            args = ["--database_path", db, "--image_path", img_dir, "--image_list_path", lst,
-                    "--ImageReader.single_camera", "1", "--ImageReader.camera_model", model_name,
-                    "--FeatureExtraction.use_gpu", int(gpu)]
-            if calibrated:
-                params = [float(v) for v in prof["cameras"][c]["params"]]
-                args += ["--ImageReader.camera_params", ",".join(f"{v:.17g}" for v in params)]
             # [引用] COLMAP feature_extractor：SIFT 特徵（GPU / CPU）
-            if step.run_cmd(cmd("feature_extractor", *args), f"feature_extractor_cam{c}", check=False) != 0:
+            if step.run_cmd(cmd("feature_extractor", *fe_args(c, gpu, lst)), f"feature_extractor_cam{c}", check=False) != 0:
                 return False
         return True
 
     # 盡量使用 GPU：每個步驟各自先試 GPU，只有該步驟失敗時才改用 CPU（不影響其他步驟）
-    gpu_used = {"feature_extractor": use_gpu, "matcher": use_gpu}
+    gpu_used = {"feature_extractor": fe_gpu, "matcher": use_gpu}
     with step.stage("特徵擷取"):
-        ok = extract(use_gpu)
-        if not ok and use_gpu and str(gpu_mode).lower() == "auto":
+        ok = extract(fe_gpu)
+        if not ok and fe_gpu and str(gpu_mode).lower() == "auto":
             log.warning("GPU 特徵擷取失敗 → 只有特徵擷取改用 CPU 重跑（配對仍先用 GPU）")
             gpu_used["feature_extractor"] = False
             ok = extract(False)
@@ -388,17 +472,11 @@ def main() -> int:
                            warn_only=True)
 
     # ---- 3. 配對
-    matcher = pipe.get("matcher", "auto")
-    if matcher == "auto":
-        matcher = "exhaustive" if scene.get("type", "object") == "object" else "sequential"
-
     def match(gpu: bool) -> bool:
-        g = ["--FeatureMatching.use_gpu", int(gpu)]
+        g = ["--FeatureMatching.use_gpu", int(gpu), *p_match]
         if matcher == "exhaustive":
             # [引用] COLMAP exhaustive_matcher：所有影像兩兩配對 + 幾何驗證
             return step.run_cmd(cmd("exhaustive_matcher", "--database_path", db, *g), "matcher", check=False) == 0
-        if matcher != "sequential":
-            raise ValueError(f"colmap.matcher 只支援 auto / exhaustive / sequential：{matcher}")
         pairs = sequential_pairs(groups, cams, int(pipe.get("sequential_overlap", 10)))
         pl = run / "match_pairs.txt"
         pl.write_text("".join(f"{a} {b}\n" for a, b in pairs), encoding="utf-8")
@@ -407,7 +485,6 @@ def main() -> int:
         if step.run_cmd(cmd("matches_importer", "--database_path", db, "--match_list_path", pl,
                             "--match_type", "pairs", *g), "matcher", check=False) != 0:
             return False
-        vt = pipe.get("vocab_tree_path")
         if vt:
             # [引用] COLMAP vocab_tree_matcher：以詞彙樹找外觀相似的影像（迴路偵測）
             return step.run_cmd(cmd("vocab_tree_matcher", "--database_path", db,
@@ -457,29 +534,13 @@ def main() -> int:
                            warn_only=not use_rig)
 
     # ---- 5. 重建
-    kind = pipe.get("mapper", "incremental")
-    if kind not in MAPPER_COMMANDS:
-        return step.fail(f"colmap.mapper 只支援 {sorted(MAPPER_COMMANDS)}：{kind}")
-    mapper_cmd = MAPPER_COMMANDS[kind]
-    sparse = run / "sparse"
-
-    def by_kind(key: str) -> list[str]:
-        v = pipe.get(key) or {}
-        return [str(a) for a in (v.get(kind) or [])] if isinstance(v, dict) else []
-
     def run_mapper(gpu: bool) -> tuple[int, str]:
         if sparse.exists():
             shutil.rmtree(sparse)
         sparse.mkdir()
-        margs = ["--database_path", db, "--image_path", img_dir, "--output_path", sparse]
-        margs += by_kind("mapper_gpu_args" if gpu else "mapper_cpu_args")
-        if calibrated:
-            margs += by_kind("mapper_args_calibrated")
-        if use_rig:
-            margs += by_kind("mapper_args_rig")
         name = mapper_cmd if gpu else f"{mapper_cmd}_cpu"
         # [引用] COLMAP mapper：增量式 SfM（Schönberger & Frahm 2016）；global_mapper：全域式 SfM（GLOMAP，Pan et al. 2024）
-        return step.run_cmd(cmd(mapper_cmd, *margs), name, check=False), name
+        return step.run_cmd(cmd(mapper_cmd, *mapper_args(gpu)), name, check=False), name
 
     with step.stage(f"重建（{mapper_cmd}）"):
         log.info(f"重建方式：{kind}（colmap {mapper_cmd}），BA {'先用 GPU' if use_gpu else '用 CPU'}")
@@ -575,6 +636,7 @@ def main() -> int:
              "points_per_image_median": float(np.median(obs)) if obs else 0.0,
              "calibrated": calibrated, "profile": scene.get("profile"), "camera_model": model_name,
              "use_rig": use_rig, "rig_config": rig_cfg_path.name if rig_cfg_path else None,
+             "preset": preset, "preset_settings": pset, "feature_cpu_by_preset": bool(use_gpu and not fe_gpu),
              "matcher": matcher, "mapper": kind, "gpu_used": gpu_used, "mapper_gpu_log": gpu_lines[:20], "features": feat,
              "rig_check": {"two_view": rig_check, "model": model_check},
              "undistorted_dir": "undistorted", "undistorted_cameras": und_cams, "sparse_txt": "sparse_txt",

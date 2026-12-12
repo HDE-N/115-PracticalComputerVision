@@ -126,6 +126,76 @@ COLMAP 的 BA 若遇到 Ceres 沒有編入 CUDA，不會失敗而是印出警告
 5. （選用）全域式重建比較：`python S8/sfm.py --scene box_001 --set pipeline.colmap.mapper=global`，回報同樣的資訊與耗時。
    這次執行若通過門檻也會更新 latest.txt；之後要用哪一個 run 給 S9，再以 `--input-run` 指定。
 
+## 第 2 版：SfM 精度實驗（HQ_PLAN.md B 階段，2026-12-12 使用者同意）
+> 狀態：**已執行（2026-12-12，sweep run_20261212_075957，22.5 分鐘，使用者執行）**，結果見本節「執行紀錄」：**位姿精度已飽和，沒有設定明顯改善**。預設 `colmap.preset: default` 時 `sfm.py` 的行為與第 1 版相同（多了執行前的參數名稱檢查，6 組全部通過）。
+
+### 新增
+| 項目 | 說明 |
+|------|------|
+| 設定組 `colmap.preset` / `colmap.presets`（`config/pipeline.yaml`） | 每組可設 `feature_extractor`（特徵擷取的額外參數）、`feature_gpu: false`（該組的特徵擷取必須用 CPU）、`matcher`（配對的額外參數，exhaustive / matches_importer / vocab_tree 都會加）、`mapper_kind`（incremental / global，覆寫 `colmap.mapper`）、`mapper_args`（重建的額外參數） |
+| 參數名稱檢查 | 執行前對本次會用到的每個 COLMAP 指令跑 `colmap <指令> -h`，確認所有 `--參數` 都存在（`-h` 輸出存在 `logs/help_<指令>.log`）；不存在就結束碼 1，並列出相近的名稱（`common/core/colmap_cli.py`，與 `S11/dense.py` 共用） |
+| `../tools/sfm_sweep.py`（原 `S8/sweep.py`，2026-12-12 REFACTOR_PLAN P1 移到 `tools/`，輸出資料夾 `output/08_sweep/` 不變） | 依序對每個設定組執行 `sfm.py --no-latest --set pipeline.colmap.preset=<名稱>`，通過後再執行 `S9/align.py --no-latest --input-run <該組的 S8 run>`；比較 S8 與 S9 的指標。S8 / S9 的 `latest.txt` 都不變 |
+
+設定組（單一因素，詳見 HQ_PLAN.md B1）：`default`、`feat16k`（特徵上限 16384）、`affine_dsp`（affine 形狀 + DSP，CPU 擷取）、`guided`（guided matching）、`global`（GLOMAP）、`hq`（前三者組合）。
+
+### 執行
+```bash
+tmux new -s sfmsweep
+conda activate gs3d && cd ~/115-PracticalComputerVision/1159999_期末專題
+python tools/sfm_sweep.py --scene box_001                          # params.yaml 的 sfm_sweep.presets（6 組，約 20–30 分鐘）
+python tools/sfm_sweep.py --scene box_001 --presets default,guided  # 只跑指定的組
+```
+（2026-12-12 以前的紀錄寫的是 `S8/sweep.py`，是同一支程式。）
+
+### P1 維護（2026-12-12，REFACTOR_PLAN.md）
+- **修正**：`colmap.extra_args.matcher` 原本沒有被套用（程式以 COLMAP 指令名稱查表，`exhaustive_matcher` 等找不到 `matcher` 這個鍵）。
+  現在 `extra_args.matcher` 會加到所有配對指令（exhaustive / sequential / matches_importer / vocab_tree 等），也可用指令名稱個別指定。
+  box_001 的 `extra_args.matcher` 是空的，結果不受影響。
+- 相機顏色改用 `common/core/plots.py` 的 `CAM_COLORS`（與 S9 共用，顏色不變）。
+
+### 比較指標
+**主要看 S9 的 ChArUco 角點重投影誤差**（`corner_reproj_mean_px`，第 1 版 0.520 px）：ChArUco 角點是 S9 另外偵測的，和 SIFT 無關，用 SfM 位姿三角化再投影，位姿越準越小。
+另列角點對齊殘差 RMS、板面起伏、相機間距尺度誤差（S9），以及註冊數、SfM 重投影誤差、3D 點數、軌跡長度、特徵點數、耗時（S8）。
+不同特徵設定的 SfM 重投影誤差不能直接比較（affine 特徵的定位方式不同），只當參考。
+`default` 重跑一次並和既有 latest（S8 run_20261203_084228 → S9 run_20261203_085708）比，就是同設定重跑的差異（雜訊底線）。
+
+### 輸出（`output/08_sweep/<scene>/run_*/`）
+| 路徑 | 內容 |
+|------|------|
+| `sfm_sweep_summary.md`、`sfm_sweep_summary.csv` | 各組 S8 / S9 指標、與基準組的差 |
+| `sweep_state.json` | 各組狀態、對應的 S8 / S9 run、結束碼 |
+| `logs/sfm_<名稱>.log`、`logs/align_<名稱>.log` | 各組 `sfm.py` / `align.py` 的完整輸出 |
+| 各組的 S8 / S9 run | `output/08_sfm/<scene>/run_*/`、`output/09_align/<scene>/run_*/`（latest 不變） |
+
+### 執行紀錄：sweep run_20261212_075957（box_001，S7 run_20261203_042856）
+參數名稱檢查：6 組用到的 COLMAP 參數全部存在（含推測的 `--FeatureMatching.guided_matching`）。
+| 設定組 | 結束碼 S8 / S9 | SfM 重投影 px | 3D 點 | 軌跡長 | 特徵 / 張 | **角點重投影 px** | Δ | 角點殘差 mm | 間距尺度誤差 % | 特徵擷取 | S8 秒 |
+|------|------|------|------|------|------|------|------|------|------|------|------|
+| default | 0 / 0 | 0.803 | 32,599 | 10.07 | 10,567 | **0.515** | — | 0.057 | 0.89 | GPU | 88 |
+| feat16k | 0 / 0 | 0.784 | 40,671 | 9.62 | 15,756 | **0.523** | +0.008 | 0.060 | 0.86 | GPU | 120 |
+| affine_dsp | 0 / 0 | 0.949 | 45,908 | 11.17 | 10,792 | **0.510** | −0.005 | 0.051 | 0.85 | CPU | 139 |
+| guided | **2** / 0 | **1.191** | 105,911 | 7.00 | 10,567 | **0.541** | +0.026 | 0.063 | 0.90 | GPU | 291 |
+| global | **1** / — | — | — | — | — | — | — | — | — | GPU | — |
+| hq | **2** / 0 | **1.270** | 161,735 | 8.61 | 17,272 | **0.597** | +0.082 | 0.064 | 0.90 | CPU | 638 |
+| latest（既有，第 1 版） | 0 / 0 | 0.804 | 32,582 | 10.08 | 10,567 | **0.520** | +0.005 | 0.058 | 0.88 | GPU | 88 |
+
+分析：
+1. **雜訊底線**：default 重跑和既有 latest 差 0.005 px（角點重投影）、0.001 mm（角點殘差）。只有一對，估計不精確。
+2. **affine_dsp**：角點重投影 −0.005 px（等於雜訊）、角點殘差 −0.006 mm、3D 點 +41%、軌跡長 +11%；SfM 重投影 0.949 px 是 affine 特徵的定位方式不同（不能和其他組比），但離 S8 的 1 px 門檻很近。改善很小，特徵擷取多 50 秒（CPU）。
+3. **feat16k**：點數多 25%，角點重投影沒有改善（+0.008）。
+4. **guided**：3D 點多 3 倍但軌跡變短（7.0），SfM 重投影 1.19 px **未過 S8 門檻**，角點重投影變差（+0.026）：guided matching 沿極線找回的匹配有不少是錯的。**hq**（含 guided）最差（+0.082、1.27 px、10.7 分鐘）。
+5. **global**：重建在最後的「重新三角化」得到 0 個點而失敗（`Cannot run bundle adjustment: no 3D points to optimize`）。旋轉平均階段有 1,791 / 6,610 對（27%）被判為相對旋轉誤差 > 10°。推測和第 1 版 incremental 遇到的 `max_extra_param` 類似（S3 的畸變參數 |k| > 1 被當成壞相機），但 `global_mapper -h` 沒有對應參數，無法從命令列關掉；可以試 `--GlobalMapper.skip_retriangulation 1`（未驗證）。
+6. **結論**：ChArUco 角點重投影在 0.51–0.52 px 之間，各組的差都在雜訊附近，**box_001 的位姿精度已飽和**（剩下的 0.5 px 多半是 ChArUco 角點偵測本身的誤差，而不是位姿）。不建議為此重訓 S10（S10 整張 PSNR 的重跑雜訊 1 dB，量不到這麼小的差異）。
+   對之後的場景：affine_dsp 的點數與軌跡長度改善可能在視角變化大的錄影 / 教室較有用，屆時再比較；guided matching 在這批資料上有害。
+
+### 程式來源（第 2 版新增部分）
+| 類別 | 內容 |
+|------|------|
+| 外部程式 | COLMAP 4.2.1：各指令的 `-h`（參數名稱比對）、`global_mapper`；選項依 COLMAP 文件 FAQ「Increase number of matches / sparse 3D points」的建議（affine shape、DSP、guided matching、max_num_features） |
+| 參考方法 | DSP-SIFT：Dong & Soatto, "Domain-Size Pooling in Local Descriptors: DSP-SIFT," CVPR 2015；GLOMAP：Pan et al., ECCV 2024 |
+| 本專題既有模組 | `S8/sfm.py`、`S9/align.py`（以子行程執行）、`common/core/step.py`、`common/core/io_utils.py`、`common/core/colmap_cli.py` |
+| 本檔自行撰寫 | 設定組合併、參數名稱檢查流程、`sweep.py` 的排程與比較表 |
+
 ## 備註
 - **`--Mapper.max_extra_param`**：COLMAP 預設把 |畸變參數| > 1 的相機視為估計失敗，該相機的影像完全不三角化（記錄只顯示「Discarding reconstruction due to bad initial pair」）。
   S3 的 k2 ≈ −1.0、k3 ≈ 1.5 是合理的標定值（5 參數模型中高階項互相抵銷），固定內參時這個檢查沒有意義，已在 `pipeline.yaml` 的 `mapper_args_calibrated` 設為 `1e9`。

@@ -53,6 +53,12 @@ sfm:                          # S8
   rig_check_max_dir_deg: 3.0  # 各組平移方向與 rig.yaml 的差異中位數上限
                               # use_rig: true 時外參不一致 = 門檻失敗；false 時只警告
 
+sfm_sweep:                    # S8 SfM 設定實驗（tools/sfm_sweep.py，HQ_PLAN.md B 階段；不是門檻，S8 / S9 的 latest.txt 不變）
+  presets: [default, feat16k, affine_dsp, guided, global, hq]   # 依序執行的設定組（config/pipeline.yaml colmap.presets）
+  ref_preset: default         # 比較基準：各組指標的差（Δ）都和它比
+  compare_latest: true        # 比較表另列既有的 S8 / S9 latest（和本次 default 比 = 同設定重跑的差異）
+  min_free_gb: 10             # 每組開始前確認硬碟剩餘空間（每組 S8 約 0.3–0.5 GB）
+
 align:                        # S9（mode: charuco）
   min_views: 3                # 角點至少被幾張影像看到才三角化
   max_corner_reproj_px: 2.0   # 三角化角點的重投影誤差上限
@@ -71,6 +77,17 @@ train:                        # S10（測試視角 = 每 test_every 張取 1 張
   lpips_max: 0.25             # 測試視角 LPIPS（AlexNet）上限
   coord_check_min_ratio: 0.8  # （只警告）高斯中心落在 S9 稀疏點範圍（1–99 百分位、各軸外擴 25%）內的比例；太低代表座標被改動
   progress_every_s: 60        # 訓練中每幾秒在終端機印一次進度
+
+sweep:                        # S10 訓練設定實驗（tools/train_sweep.py，HQ_PLAN.md A 階段；不是門檻，實驗不更新 S10 的 latest.txt）
+  presets: [baseline, mcmc, bilagrid, rbkgd, absgrad, depth, poseopt, long]   # 依序執行的設定組（config/pipeline.yaml trainer.presets）
+  ref_preset: baseline        # 比較基準：各組指標的差（Δ）都和它比
+  opaque_alpha: 0.99          # 不透明區域 = PLY 以場景 crop 裁切後、渲染 alpha > 此值的像素（同 S12 的不透明區域）
+  mask_mode: intersect        # 盒子區域遮罩：intersect = 所有參與比較的組都不透明的像素（交集，公平）
+                              # ref = 只用基準組的不透明區域（第 1 版；基準組自己的破洞被排除、其他組的破洞被算進去，基準組必勝，只供對照）
+  compare_views: 3            # 每組對照圖 compare_<名稱>.jpg 的測試視角數
+  eval_scales: [1.0, 0.5, 0.25]   # 盒子區域比較的尺度（HQ_PLAN.md C 階段）：測試視角縮小為此倍率（K 等比例縮放、實拍以面積平均縮小）再比較；
+                              # 抗鋸齒的差別主要在縮小 / 拉遠時出現（Mip-Splatting 的多尺度測試）；1.0 一定會算（原本的指標）
+  min_free_gb: 20             # 每組訓練前確認硬碟剩餘空間（每組約 1.5 GB），不足就停止，避免寫到一半失敗
 
 cleanup:                      # S12（順序：裁切 → 不透明度 → 尺度 → 統計式離群點；裁切範圍在場景檔的 crop）
   min_opacity: 0.005          # 不透明度下限（sigmoid 後）
@@ -99,11 +116,23 @@ evaluate:                     # S11（輸入：S12 的 cleaned.ply；各步指�
                               # object_dims_mm 為 null 時跳過此門檻並警告（之後填入實測值再重跑 S11）
   object_min_alpha: 0.5       # 量測只用不透明度 ≥ 此值的高斯
   object_min_height_m: 0.01   # 只用桌面以上此高度的高斯（排除桌面與平放的板子、紙張）
-  table_y_m: 0.0              # 桌面高度（S9 對齊後板子平面 = y 0；板子是紙，厚度可忽略），物品高度 = 頂面 − 此值
+  table_y_m: 0.0              # 桌面高度（S9 對齊後板子平面 = y 0），物品高度 = 頂面 − 此值。板子有厚度時，物品放在桌面上，
+                              # 要在場景檔覆寫成實際桌面高度（box_001：−0.0024，S11/dense.py 量到板子比桌面高約 2.4 mm）
   grid_cell_m: 0.005          # 俯視格點大小：把高斯投到 x–z 平面的格子上找「一團一團」的物體
   grid_min_count: 3           # 每格至少幾顆高斯才算有東西（排除零星雜點）
   dim_percentile: [0.5, 99.5] # 長、寬、高取此百分位範圍（不用最大最小值，避免少數雜點撐大尺寸）
   list_components: 5          # log 與 components.csv 列出前幾大的物體（確認選到的是盒子）
+
+dense:                        # S11/dense.py 稠密重建（HQ_PLAN.md E 階段；幾何參考，不是 S11 的門檻）；量測參數沿用上面的 evaluate
+  min_points_in_crop: 100000  # （門檻）場景 crop 內的稠密點數
+  max_dim_diff_pct: 3.0       # （只警告）稠密點量到的盒子長寬高 vs S11（3DGS）量測的最大差；兩者都不是真值
+  board_plane_max_offset_mm: 2.0   # （只警告）板子範圍內稠密點的 y 中位數（S9 對齊後板子平面 = 0）
+  board_margin_m: 0.01        # 板子平面統計：板子外框向內縮此距離（避開邊緣）
+  board_band_m: 0.02          # 板子平面統計：只用 |y| < 此值的點（排除板子上方的東西）
+  nn_radius_m: 0.01           # GPU 最近鄰第一輪的候選外擴距離（只影響速度，結果精確）
+  compare_views: 3            # dense_compare.jpg 的測試視角數（同 S10 的測試切分：每 test_every 張取 1 張）
+  mesh_sample_mm: 0.7         # dense_compare.jpg 的網格明暗圖：三角形上取樣點的間距（只影響圖）
+  keep_depth_maps: true       # 保留 dense/stereo/ 的深度圖、法向量圖（約 6 GB，之後可重新融合）；false 時網格完成後刪除
 
 export:                       # S14（輸入：S12 的 cleaned.ply）
   max_size_mb: 100            # 網頁模型檔大小上限（門檻）

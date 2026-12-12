@@ -80,8 +80,8 @@ python S12/cleanup.py --scene box_001
 | GitHub 倉庫（呼叫函式，未複製原始碼） | gsplat v1.5.3 `gsplat.rasterization`（github.com/nerfstudio-project/gsplat，Apache-2.0）：渲染；SH 排列與評估設定（黑背景、sh_degree 3、clamp 0–1）依 `examples/simple_trainer.py` |
 | 外部套件 | PyTorch（`torch.cdist`、`torch.topk`：GPU kNN）；SciPy `cKDTree` / scikit-learn `NearestNeighbors`（GPU 失敗時的 CPU 備案）；OpenCV（檢查圖）；NumPy |
 | 參考方法 | 統計式離群點濾除：Rusu et al., "Towards 3D Point cloud based object maps for household environments," RAS 2008（PCL `StatisticalOutlierRemoval` 的做法）；沿用 1151125 的濾除概念，本檔重寫 |
-| 本專題既有模組 | `common/core/gs_ply.py`、`common/core/colmap_txt.py`、`common/core/charuco.py`、`common/core/geometry.py`、`common/core/step.py`、`common/core/io_utils.py` |
-| 本檔自行撰寫 | 過濾流程、SOR 尺寸保護、GPU kNN（Morton 排序 + 外擴候選 + 逐級放大，Morton 位元交錯用常見的 magic number 寫法）、物體區域 PSNR、逐步診斷、裁切邊界與下方診斷、檢查圖；`gs_render.py` 的相機轉換 |
+| 本專題既有模組 | `common/core/gs_ply.py`、`common/core/gs_render.py`、`common/core/knn.py`（GPU kNN，P1 自本檔移出）、`common/core/views.py`（測試視角，P1）、`common/core/plots.py`（板子外框，P1）、`common/core/step.py`、`common/core/io_utils.py` |
+| 本檔自行撰寫 | 過濾流程、SOR 尺寸保護、物體區域 PSNR、逐步診斷、裁切邊界與下方診斷、檢查圖；`gs_render.py` 的相機轉換；`knn.py` 的 GPU kNN（Morton 排序 + 外擴候選 + 逐級放大，Morton 位元交錯用常見的 magic number 寫法，原本寫在本檔） |
 
 ## GPU
 | 部分 | 裝置 |
@@ -94,6 +94,12 @@ python S12/cleanup.py --scene box_001
 1. 終端機的檢查結果與結束碼。
 2. 各步驟剩下的高斯數、`cleaned.ply` 大小、不透明區域與物體區域 PSNR（清理前 / 後）。
 3. `cleanup_check.jpg`：盒子是否完整在藍框內、有沒有紅色（被切到）的盒子部分。
+
+## P1 維護（2026-12-12，REFACTOR_PLAN.md，結果不變）
+- GPU kNN（`knn_mean_dist`）原封不動移到 `common/core/knn.py`（S11 dense 的 `nn_dist_gpu` 也在那裡）。
+- 測試視角與實拍改用 `common/core/views.py`（`test_views`、`pick_evenly`，取法相同：依攤平檔名排序、每 test_every 張取 1 張）。
+- 檢查圖的板子外框改用 `common/core/plots.py` 的 `board_outline_of_run`（算法相同）。
+- 驗證：重跑後應與 run_20261212_102102 相同（渲染一致性 22.55 dB、不透明區域 24.95 → 24.85 dB、1,429,768 顆）。
 
 ## 測試紀錄
 ### 第 1 次：run_20261203_094137（box_001，輸入 S10 run_20261203_090816）
