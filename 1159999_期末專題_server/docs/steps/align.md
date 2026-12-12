@@ -1,0 +1,66 @@
+# align：尺度與座標對齊（原 S9）
+
+```bash
+gs3d run align --scene box_001 [--input-run <sfm 的 run>]
+```
+
+## 目的
+
+以桌上的 ChArUco 板把 SfM 模型轉成公尺、Y 軸朝上、原點在板子中心：
+1. 在 sfm 的去畸變影像上偵測角點。
+2. 用 sfm 的位姿三角化：多視角 DLT，每次剔除重投影誤差最大的觀測。
+3. 以 Umeyama 求相似轉換（s、R、t），套用到相機位姿與稀疏點。
+4. 產生 gsplat 直接使用的 `dataset/`。
+
+座標定義：
+- 世界 = `BOARD_TO_YUP ·（板子座標 − 原點）/ 1000`，即世界 x = 板子 x、世界 y = −板子 z（朝上）、世界 z = 板子 y。
+- 原點由場景的 `align.origin` 決定：`board_center` 或 `board_corner`。
+- `align.mode: none` 時不對齊，模型原樣輸出（只警告）。
+
+## 輸入
+
+- sfm 的 run：`stats.json` 的 `undistorted_dir`、`sparse_txt`。只接受 PINHOLE / SIMPLE_PINHOLE 模型。
+- 設定：`board`、`params.align`、場景的 `align`、`crop`（檢查圖）、`rig.profiles.<profile>.baseline_measured_mm`。
+
+## 輸出
+
+| 檔案 | 內容 |
+|------|------|
+| `dataset/images/cam0__group_00001.jpg`、`dataset/sparse/0/*.bin` | gsplat 的 `--data-dir`。影像硬連結；上游是匯入的 run 時複製 |
+| `sparse_aligned/` | 對齊後的模型（COLMAP TXT，公尺、Y 朝上） |
+| `alignment.json` | `mode, origin, units, axes, s, R, t, matrix_world_from_sfm, board_to_yup, input_run, square_err_pct, resid_rms_mm, baseline_err_pct, n_corners_triangulated` |
+| `detections.csv` | 欄位：`image, n_corners` |
+| `corners.csv` | 欄位：`id, n_views, reproj_mean_px, reproj_max_px, x_sfm, y_sfm, z_sfm, x_m, y_m, z_m, x_board_mm, y_board_mm, resid_mm` |
+| `detect_sample.jpg`、`align_check.jpg` | 角點最多的影像；俯視 / 側視檢查圖 |
+
+stats.json 的鍵：
+- `input_run, mode, n_images, board`
+- （charuco）`n_images_with_board, n_corner_ids_detected, n_corners_triangulated`
+- （charuco）`scale, square_median_mm, square_err_pct, n_square_pairs, resid_rms_mm, resid_max_mm, board_flatness_mm`
+- （charuco）`corner_views_median, corner_reproj_mean_px, baseline_from_model_mm, baseline_measured_mm, baseline_err_pct`
+- `camera_height_median_m, camera_height_range_m, n_points3D, mean_reproj_px, dataset_dir, sparse_aligned`
+
+## 檢查
+
+| 檢查 | 門檻 | 只警告 |
+|------|------|--------|
+| 三角化角點數 | ≥ `min_corners`（被 ≥ `min_views` 張看到且重投影 ≤ `max_corner_reproj_px`） | |
+| 方格邊長 | 相鄰角點距離中位數與實際值的誤差 < `max_square_err_pct` | |
+| 角點對齊殘差 | RMS < `max_rms_mm` | |
+| 相機在桌面上方 | 相機高度中位數 > `min_camera_height_m` | |
+| 相機間距尺度（獨立檢查） | 同組 cam0–cam1 距離 vs 實測誤差 ≤ `baseline_check_max_err_pct` | 是 |
+| 對齊（mode: none） | — | 是 |
+
+## 程式來源
+
+- 移植自原資料夾 `S9/align.py`。
+- 分工：
+  - 三角化與模型轉換：`core/alignment.py`；
+  - 相似轉換、DLT：`core/geometry.py`；
+  - ChArUco 偵測：`core/charuco.py`；
+  - 檢查圖：`core/plots.py`；
+  - 流程：`steps/align.py`。
+- 方法：
+  - Umeyama, TPAMI 1991；
+  - 多視角 DLT（Hartley & Zisserman）；
+  - OpenCV `cv2.aruco`。

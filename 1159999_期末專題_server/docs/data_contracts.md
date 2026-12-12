@@ -66,7 +66,9 @@ workspace/runs/<NN_步驟>/<scene>/
  "exit_code": null, "updated": "2026-12-12T11:20:05"}
 ```
 
-- `state`：`running | passed | failed | error`；`stage` 在結束後為 null。
+- `state`：`running | passed | failed | error | dry_run`；`stage` 在結束後為 null。
+  - `dry_run`（M2 起）：`gs3d run <步驟> --dry-run` 只組指令、檢查參數名稱，沒有執行處理；結束碼 0，永遠不更新 latest.txt。
+    manifest.json 的 `status` 也是 `dry_run`。
 - `progress`：0–1，不知道時為 null。
 - 寫入方式是原子寫入，所以讀取時一定是完整的 JSON。
 
@@ -125,3 +127,19 @@ config: {pipeline: {...}, params: {...}, scene: {...}, board: {...}, rig: {...}}
 ```
 
 匯入的 run 是指向原資料夾的符號連結，程式不會寫入。
+
+## 8. stats.json 中的路徑（M2 起）
+
+- 步驟在 stats.json 記錄的相對路徑（例：ingest 的 `raw_dir: data/raw/box_001/20261202_175718`、sfm 的 `images_dir`）：
+  - 本專案的 run：相對於**工作區**。
+  - 匯入的 run（原資料夾）：相對於**原資料夾根目錄**（原版的慣例）。
+- 讀取時一律經由 `runtime.run.recorded_path(paths, run_dir, rel)`，它依 run 是否為匯入的決定基準。
+  原資料夾根目錄 = 匯入 run 的實際位置 `<根目錄>/output/<NN_步驟>/<scene>/<run>` 往上三層。
+- 上游是匯入的 run 時，步驟**不建立指向原資料夾檔案的硬連結**，一律複製，例：align 的 `dataset/images/`。
+  這樣原資料夾的檔案連結數不會被改動。
+
+## 9. CSV
+
+- 編碼 UTF-8 含 BOM（Excel 直接開啟不會亂碼），換行 `\r\n`（Python csv 預設），同原資料夾的 `save_csv`。
+- 值的寫法：`None` 與 NaN 為空字串，布林為 `True` / `False`，浮點數為 Python 的 `repr`（例：`0.9166534770539368`）。
+- 欄位與順序在各步驟的 `docs/steps/<步驟>.md`。

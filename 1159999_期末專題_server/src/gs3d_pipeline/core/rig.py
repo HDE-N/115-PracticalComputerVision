@@ -1,0 +1,171 @@
+"""多相機 rig：標定設定檔的選用、外參一致性檢查、COLMAP rig 設定、sequential 配對清單（sfm 使用）。
+
+rig.yaml（Pi 端標定寫入）的設定檔：cameras.<id>.params（FULL_OPENCV：fx fy cx cy k1 k2 p1 p2 k3 k4 k5 k6）、
+cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、image_size、passed。
+設定以 dict 傳入（步驟傳 config 的 rig 區段），core 不 import config。
+
+程式來源：
+  ① OpenCV（opencv-python 4.11）：cv2.undistortPoints、cv2.findEssentialMat、cv2.recoverPose（兩視幾何）；NumPy
+     [引用] COLMAP rig 設定檔格式（COLMAP 文件 rigs）：image_prefix、ref_sensor、
+       cam_from_rig_rotation [w, x, y, z]、cam_from_rig_translation [x, y, z]
+  ② 移植自原資料夾 S8/sfm.py（2026-12-12，判斷與數值不變，只補型別）：
+     cam_from_ref、rot_angle_deg、dir_angle_deg、two_view_rig_check、model_rig_check、sequential_pairs；
+     rig_profile 改成 select_rig_profile（回傳不可用的原因，由步驟寫 log）；rig 設定的組成移出成 rig_config_entries
+     core/colmap_db.py（讀資料庫）、core/geometry.py（R_to_qvec）、core/colmap_model.py（Model）
+  ③ 自行撰寫（原資料夾撰寫）：外參一致性檢查（兩視幾何與重建模型兩種）、sequential 配對清單規則
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from gs3d_pipeline.core.colmap_db import db_inlier_matches, db_keypoints, db_names
+from gs3d_pipeline.core.colmap_model import Image, Model
+from gs3d_pipeline.core.geometry import R_to_qvec
+
+
+# ---------------------------------------------------------------- 設定檔
+def select_rig_profile(rig_cfg: Mapping[str, Any] | None, profile: str | None, cams: Sequence[int],
+                       image_size: Sequence[int] | None) -> tuple[dict[str, Any] | None, str]:
+    """回傳（可用來固定內參的設定檔, 不可用時的原因）。可用時 cameras 的鍵轉成 int。"""
+    prof = (rig_cfg or {}).get("profiles", {}).get(profile) if profile else None
+    if not prof:
+        return None, f"configs/rig.yaml 沒有設定檔 {profile!r} 的標定結果 → COLMAP 自行估計內參"
+    pcams = {int(k): v for k, v in (prof.get("cameras") or {}).items()}
+    missing = [c for c in cams if c not in pcams]
+    if missing:
+        return None, f"rig.yaml 設定檔 {profile} 缺少相機 {missing} 的標定 → COLMAP 自行估計內參"
+    if image_size and list(prof.get("image_size") or []) != list(image_size):
+        return None, (f"影像解析度 {list(image_size)} ≠ 標定解析度 {prof.get('image_size')} → "
+                      "標定無效，COLMAP 自行估計內參")
+    if not prof.get("passed", True):
+        return None, f"rig.yaml 設定檔 {profile} 標記為未通過 → COLMAP 自行估計內參"
+    return dict(prof, cameras=pcams), ""
+
+
+def cam_from_ref(prof: Mapping[str, Any], ref: int, cam: int) -> tuple[np.ndarray, np.ndarray]:
+    """rig.yaml 的 cam_from_rig → cam_from_ref（ref = 參考相機；本專題 rig 座標 = cam0，結果即 cam_from_cam0）。"""
+    def T(c: int) -> tuple[np.ndarray, np.ndarray]:
+        e = prof["cameras"][c]["cam_from_rig"]
+        return np.asarray(e["R"], np.float64), np.asarray(e["t"], np.float64).reshape(3)
+
+    Rr, tr = T(ref)
+    Rc, tc = T(cam)
+    R = Rc @ Rr.T
+    return R, tc - R @ tr
+
+
+def rot_angle_deg(R: np.ndarray) -> float:
+    return float(np.degrees(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0))))
+
+
+def dir_angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    a, b = np.asarray(a, np.float64).ravel(), np.asarray(b, np.float64).ravel()
+    return float(np.degrees(np.arccos(np.clip(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-15), -1.0, 1.0))))
+
+
+def rig_config_entries(prof: Mapping[str, Any], cams: Sequence[int]) -> list[dict[str, Any]]:
+    """COLMAP rig_configurator 的設定（JSON 內容）：cams[0] 為參考相機，其他相機寫入相對外參。"""
+    ref = cams[0]
+    entries: list[dict[str, Any]] = [{"image_prefix": f"cam{ref}/", "ref_sensor": True}]
+    for c in cams[1:]:
+        R, t = cam_from_ref(prof, ref, c)
+        # [引用] COLMAP rig 設定檔格式：cam_from_rig_rotation 為四元數 [w, x, y, z]、
+        #        cam_from_rig_translation 為 [x, y, z]
+        entries.append({"image_prefix": f"cam{c}/", "cam_from_rig_rotation": [float(v) for v in R_to_qvec(R)],
+                        "cam_from_rig_translation": [float(v) for v in t]})
+    return [{"cameras": entries}]
+
+
+# ---------------------------------------------------------------- 外參一致性檢查
+def two_view_rig_check(db: Path, prof: Mapping[str, Any], cams: Sequence[int], groups: Sequence[str],
+                       min_inliers: int = 30) -> list[dict[str, Any]]:
+    """每一組：以 cam0 與 cam{i} 的幾何驗證匹配估計相對位姿，和 rig.yaml 比較。"""
+    import cv2
+
+    ref = cams[0]
+    names = db_names(db)
+    out: list[dict[str, Any]] = []
+
+    def K_D(cam: int) -> tuple[np.ndarray, np.ndarray]:
+        # FULL_OPENCV：fx fy cx cy k1 k2 p1 p2 k3 k4 k5 k6
+        p = np.asarray(prof["cameras"][cam]["params"], np.float64)
+        return np.array([[p[0], 0, p[2]], [0, p[1], p[3]], [0, 0, 1.0]]), p[4:12]
+
+    with sqlite3.connect(db) as c:
+        for cam in cams[1:]:
+            R_exp, t_exp = cam_from_ref(prof, ref, cam)
+            K0, D0 = K_D(ref)
+            K1, D1 = K_D(cam)
+            for g in groups:
+                row: dict[str, Any] = {"group": g, "cam": cam, "n_inliers": 0, "rot_deg": None, "rot_diff_deg": None,
+                                       "dir_diff_deg": None}
+                out.append(row)
+                i0, i1 = names.get(f"cam{ref}/{g}.jpg"), names.get(f"cam{cam}/{g}.jpg")
+                m = db_inlier_matches(c, i0, i1) if i0 and i1 else None
+                if m is None or len(m) < min_inliers:
+                    row["n_inliers"] = 0 if m is None else len(m)
+                    continue
+                assert i0 is not None and i1 is not None
+                x0, x1 = db_keypoints(c, i0)[m[:, 0]], db_keypoints(c, i1)[m[:, 1]]
+                # [引用] OpenCV：cv2.undistortPoints 以標定內參把像素座標轉成去畸變的正規化座標
+                n0 = cv2.undistortPoints(x0.reshape(-1, 1, 2), K0, D0).reshape(-1, 2)
+                n1 = cv2.undistortPoints(x1.reshape(-1, 1, 2), K1, D1).reshape(-1, 2)
+                # [引用] OpenCV：cv2.findEssentialMat（RANSAC，門檻約 1 px）+ cv2.recoverPose（cheirality 選出 R、t）
+                E, mask = cv2.findEssentialMat(n0, n1, np.eye(3), cv2.RANSAC, 0.9999, 1.0 / K0[0, 0])
+                if E is None or E.shape != (3, 3):
+                    continue
+                n_ok, R, t, _ = cv2.recoverPose(E, n0, n1, np.eye(3), mask=mask)
+                row.update({"n_inliers": int(n_ok), "rot_deg": rot_angle_deg(R),
+                            "rot_diff_deg": rot_angle_deg(R @ R_exp.T), "dir_diff_deg": dir_angle_deg(t, t_exp)})
+    return out
+
+
+def model_rig_check(model: Model, prof: Mapping[str, Any], cams: Sequence[int]) -> dict[str, dict[str, Any]]:
+    """不加 rig 的重建中，每組 cam_i 相對 cam0 的位姿（BA 後，比兩視估計精確），和 rig.yaml 比較。"""
+    ref = cams[0]
+    by: dict[str, dict[int, Image]] = {}
+    for im in model.images.values():
+        cam_dir, fname = im.name.split("/", 1)
+        by.setdefault(Path(fname).stem, {})[int(cam_dir[3:])] = im
+    res: dict[str, dict[str, Any]] = {}
+    for cam in cams[1:]:
+        R_exp, t_exp = cam_from_ref(prof, ref, cam)
+        rot, rdiff, ddiff, base = [], [], [], []
+        for d in by.values():
+            if ref not in d or cam not in d:
+                continue
+            R0, R1 = d[ref].R(), d[cam].R()
+            R = R1 @ R0.T
+            t = d[cam].tvec - R @ d[ref].tvec
+            rot.append(rot_angle_deg(R))
+            rdiff.append(rot_angle_deg(R @ R_exp.T))
+            ddiff.append(dir_angle_deg(t, t_exp))
+            base.append(float(np.linalg.norm(t)))
+        if rot:
+            res[f"cam{cam}"] = {"n_groups": len(rot), "rot_deg_median": float(np.median(rot)),
+                                "rig_yaml_rot_deg": rot_angle_deg(R_exp),
+                                "rot_diff_deg_median": float(np.median(rdiff)),
+                                "rot_diff_deg_max": float(np.max(rdiff)),
+                                "dir_diff_deg_median": float(np.median(ddiff)),
+                                "baseline_spread_pct": float(np.std(base) / np.median(base) * 100)}
+    return res
+
+
+# ---------------------------------------------------------------- 配對清單
+def sequential_pairs(groups: Sequence[str], cams: Sequence[int], overlap: int) -> list[tuple[str, str]]:
+    """前後 overlap 組內、所有相機兩兩配對（含同一組的不同相機）。"""
+    pairs: list[tuple[str, str]] = []
+    for i, g in enumerate(groups):
+        for j in range(i, min(len(groups), i + overlap + 1)):
+            for ca in cams:
+                for cb in cams:
+                    if j == i and cb <= ca:
+                        continue
+                    pairs.append((f"cam{ca}/{g}.jpg", f"cam{cb}/{groups[j]}.jpg"))
+    return pairs

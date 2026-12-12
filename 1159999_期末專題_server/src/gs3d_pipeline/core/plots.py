@@ -1,0 +1,233 @@
+"""檢查圖（ingest、preprocess、sfm、align、train、cleanup 共用）。
+
+相機顏色與「板子外框的世界座標」原本各步驟各寫一次，原資料夾 P1 時統一。
+俯視 / 側視圖本身各步驟的畫法不同（背景色、點的畫法、標示），合併會改變檢查圖，所以各自一個函式。
+畫圖函式只回傳影像（BGR uint8），由步驟寫檔（core 不知道 run 資料夾的檔名）。
+
+程式來源：
+  ① NumPy；OpenCV（opencv-python 4.11）cv2.resize、cv2.cvtColor、cv2.rectangle、cv2.putText、cv2.circle、cv2.line、
+     cv2.polylines、cv2.drawMarker；Python 標準函式庫 itertools.pairwise（相機軌跡的相鄰兩點）
+  ② 移植自原資料夾（2026-12-12，畫法不變，改成回傳影像）：
+     common/core/plots.py 的 CAM_COLORS、board_outline_world；
+     S6/ingest.py 的 draw_contact_sheets、S7/preprocess.py 的 draw_sheet（改名 draw_rejected_sheets）、
+     S8/sfm.py 的 draw_camera_path、S9/align.py 的 draw_check（改名 draw_align_check）；
+     board_outline_of_run（讀 align run 的 alignment.json）屬於 run 資料夾結構，M3 移到步驟；
+     core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、core/colmap_model.py（Model）
+  ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from gs3d_pipeline.core.charuco import CharucoBoard
+from gs3d_pipeline.core.colmap_model import Model
+from gs3d_pipeline.core.geometry import BOARD_TO_YUP
+
+CAM_COLORS = [(200, 110, 30), (30, 140, 255), (60, 170, 60), (170, 60, 170)]   # BGR：cam0 藍、cam1 橘、cam2 綠、cam3 紫
+
+
+def board_outline_world(board_cfg: Mapping[str, Any], origin: str = "board_center") -> np.ndarray:
+    """板子外框四角在世界座標（align 後：公尺、Y 朝上），(4, 3)。
+
+    origin：board_center | board_corner（同場景檔 align.origin）。
+    """
+    board = CharucoBoard(board_cfg)
+    o = board.center_mm if origin == "board_center" else board.obj_all[0]
+    out: np.ndarray = (BOARD_TO_YUP @ ((board.outline_mm() - o) / 1000.0).T).T
+    return out
+
+
+# ---------------------------------------------------------------- ingest：縮圖總覽
+def draw_contact_sheets(groups: Sequence[Mapping[str, Any]], thumbs: Mapping[tuple[str, int], np.ndarray],
+                        cam_ids: Sequence[int], thumb_w: int, per_page: int, per_row: int = 4) -> list[np.ndarray]:
+    """每組一格（cam0 | cam1 橫排），每列 per_row 組；邊框：綠 = 正常、橘 = 待重拍、紅 = 檔案有問題。
+
+    groups 的每一項需要 group、status、skew_ms；回傳每頁一張影像（第 1 頁在前）。
+    """
+    import cv2
+
+    if not groups or not thumbs:
+        return []
+    th = next(iter(thumbs.values())).shape[0]
+    cell_w, cell_h = thumb_w * len(cam_ids), th
+    colors = {"ok": (60, 170, 60), "retake": (0, 140, 255), "bad": (0, 0, 230)}
+    pages: list[np.ndarray] = []
+    for start in range(0, len(groups), per_page):
+        chunk = groups[start:start + per_page]
+        rows = (len(chunk) + per_row - 1) // per_row
+        sheet = np.full((rows * cell_h, per_row * cell_w, 3), 40, np.uint8)
+        for k, g in enumerate(chunk):
+            y0, x0 = (k // per_row) * cell_h, (k % per_row) * cell_w
+            for j, cid in enumerate(cam_ids):
+                t = thumbs.get((g["group"], cid))
+                if t is not None:
+                    hh = min(t.shape[0], cell_h)
+                    sheet[y0:y0 + hh, x0 + j * thumb_w:x0 + (j + 1) * thumb_w] = t[:hh]
+            kind = "bad" if g["status"] == "bad" else ("retake" if g["status"] == "retake" else "ok")
+            cv2.rectangle(sheet, (x0 + 1, y0 + 1), (x0 + cell_w - 2, y0 + cell_h - 2), colors[kind], 3)  # [引用] OpenCV
+            label = (f"{g['group'].replace('group_', 'g')}  {g['skew_ms']} ms" if g["skew_ms"] is not None
+                     else g["group"])
+            for color, width in (((0, 0, 0), 4), ((255, 255, 255), 1)):          # 黑底白字，任何背景都看得到
+                cv2.putText(sheet, label, (x0 + 8, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, width,
+                            cv2.LINE_AA)  # [引用] OpenCV
+        pages.append(sheet)
+    return pages
+
+
+# ---------------------------------------------------------------- preprocess：剔除 / 標記的影像
+def draw_rejected_sheets(items: Sequence[Mapping[str, Any]], per_row: int = 6, per_page: int = 48) -> list[np.ndarray]:
+    """被剔除 / 被標記的影像縮圖（灰階 thumb）：紅框 = 剔除、橘框 = 只標記；左上角寫組名、相機與原因代碼。
+
+    items 的每一項需要 group、cam、keep、thumb、codes；回傳每頁一張影像。
+    """
+    import cv2
+
+    if not items:
+        return []
+    tw = 320
+    pages: list[np.ndarray] = []
+    for start in range(0, len(items), per_page):
+        chunk = items[start:start + per_page]
+        per_row = min(per_row, len(chunk))             # 同原版：改寫 per_row（只有最後一頁可能較少，之後沒有下一頁）
+        th = round(chunk[0]["thumb"].shape[0] * tw / chunk[0]["thumb"].shape[1])
+        rows = (len(chunk) + per_row - 1) // per_row
+        sheet = np.full((rows * th, per_row * tw, 3), 40, np.uint8)
+        for k, it in enumerate(chunk):
+            y0, x0 = (k // per_row) * th, (k % per_row) * tw
+            t = cv2.cvtColor(cv2.resize(it["thumb"], (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_GRAY2BGR)
+            sheet[y0:y0 + th, x0:x0 + tw] = t
+            color = (0, 0, 230) if not it["keep"] else (0, 140, 255)
+            cv2.rectangle(sheet, (x0 + 1, y0 + 1), (x0 + tw - 2, y0 + th - 2), color, 3)  # [引用] OpenCV
+            label = f"{it['group'].replace('group_', 'g')} cam{it['cam']} {it['codes']}"
+            for c, wd in (((0, 0, 0), 4), ((255, 255, 255), 1)):
+                cv2.putText(sheet, label, (x0 + 6, y0 + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, wd,
+                            cv2.LINE_AA)  # [引用] OpenCV
+        pages.append(sheet)
+    return pages
+
+
+# ---------------------------------------------------------------- sfm：相機軌跡
+def draw_camera_path(model: Model, size: int = 1000) -> np.ndarray | None:
+    """俯視圖：垂直方向取所有相機「影像向上」方向（相機座標 −y）在世界座標的平均（手持 rig 時相機大致保持水平），
+    水平面上再以相機中心的 PCA 決定 x 軸。align 之前沒有真正的重力方向，這只是方便人工檢查的近似。
+
+    影像名稱為 cam<i>/<group>.jpg；少於 3 張影像時回傳 None。
+    """
+    import cv2
+
+    ims = sorted(model.images.values(), key=lambda im: im.name)
+    if len(ims) < 3:
+        return None
+    C = np.array([im.center() for im in ims])
+    mu = C.mean(0)
+    up = np.mean([im.R().T @ np.array([0.0, -1.0, 0.0]) for im in ims], axis=0)
+    up /= np.linalg.norm(up) + 1e-15
+    H = (C - mu) - np.outer((C - mu) @ up, up)              # 相機中心投影到水平面
+    _, _, Vt = np.linalg.svd(H)
+    ax = Vt[0] - (Vt[0] @ up) * up
+    ax /= np.linalg.norm(ax) + 1e-15
+    A = np.vstack([ax, np.cross(up, ax)])                   # 水平面上的兩個軸
+    pc = (C - mu) @ A.T
+    pts = np.array([p.xyz for p in model.points.values()]) if model.points else np.zeros((0, 3))
+    if len(pts) > 30000:
+        pts = pts[np.random.default_rng(0).choice(len(pts), 30000, replace=False)]
+    pp = (pts - mu) @ A.T if len(pts) else np.zeros((0, 2))
+    # 顯示範圍 = 相機分布外擴 30%（遠處背景的稀疏點不撐大畫面）
+    lo, hi = pc.min(0), pc.max(0)
+    pad = 0.3 * (hi - lo).max()
+    lo, hi = lo - pad, hi + pad
+    if len(pp):
+        pp = pp[np.all((pp >= lo) & (pp <= hi), 1)]
+    scale = (size - 80) / max(float((hi - lo).max()), 1e-9)
+
+    def px(q: np.ndarray) -> tuple[int, int]:
+        return int(40 + (q[0] - lo[0]) * scale), int(size - 40 - (q[1] - lo[1]) * scale)
+
+    img = np.full((size, size, 3), 255, np.uint8)
+    for q in pp:
+        cv2.circle(img, px(q), 1, (185, 185, 185), -1)
+    by_cam: dict[int, list[tuple[str, np.ndarray]]] = {}
+    for im, q in zip(ims, pc, strict=True):
+        cam_dir, fname = im.name.split("/", 1)
+        by_cam.setdefault(int(cam_dir[3:]), []).append((Path(fname).stem, q))
+    for cam in sorted(by_cam):
+        col = CAM_COLORS[cam % len(CAM_COLORS)]
+        seq = by_cam[cam]
+        for (_, a), (_, b) in itertools.pairwise(seq):
+            cv2.line(img, px(a), px(b), col, 1, cv2.LINE_AA)
+        for k, (g, q) in enumerate(seq):
+            cv2.circle(img, px(q), 4, col, -1, cv2.LINE_AA)
+            if cam == min(by_cam) and k % 10 == 0:
+                cv2.putText(img, g.replace("group_", ""), (px(q)[0] + 6, px(q)[1] - 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+    for k, cam in enumerate(sorted(by_cam)):
+        cv2.circle(img, (20, 20 + 22 * k), 6, CAM_COLORS[cam % len(CAM_COLORS)], -1)
+        cv2.putText(img, f"cam{cam}", (32, 25 + 22 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(img, f"{len(ims)} images, {len(model.points)} points (top view, up = mean camera up)",
+                (20, size - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (80, 80, 80), 1, cv2.LINE_AA)
+    return img
+
+
+# ---------------------------------------------------------------- align：對齊檢查圖
+def draw_align_check(model: Model, corners_w: np.ndarray, outline_w: np.ndarray,
+                     crop: Mapping[str, Any] | None, panel: int = 700) -> np.ndarray:
+    """左：俯視圖（x 向右、z 向下）；右：側視圖（x 向右、y 向上）。單位公尺。
+
+    影像名稱為 cam<i>/... 或 cam<i>__...（決定相機顏色）；crop 為 {"min": [x, y, z], "max": [...]} 或 None。
+    """
+    import cv2
+
+    ims = sorted(model.images.values(), key=lambda im: im.name)
+    C = np.array([im.center() for im in ims]) if ims else np.zeros((0, 3))
+    pts = np.array([p.xyz for p in model.points.values()]) if model.points else np.zeros((0, 3))
+    ref = np.vstack([C, outline_w]) if len(C) else outline_w
+    lo, hi = ref.min(0), ref.max(0)
+    pad = 0.15 * float((hi - lo).max())
+    lo, hi = lo - pad, hi + pad
+    if len(pts):
+        pts = pts[np.all((pts >= lo) & (pts <= hi), 1)]
+        if len(pts) > 40000:
+            pts = pts[np.random.default_rng(0).choice(len(pts), 40000, replace=False)]
+
+    def make(axes: tuple[int, int], flip_v: bool, title: str) -> np.ndarray:
+        a, b = axes
+        span = max(hi[a] - lo[a], hi[b] - lo[b])
+        sc = (panel - 60) / max(span, 1e-9)
+
+        def px(q: np.ndarray) -> tuple[int, int]:
+            u = 30 + (q[a] - lo[a]) * sc
+            v = (q[b] - lo[b]) * sc
+            v = panel - 30 - v if flip_v else 30 + v
+            return int(np.rint(u)), int(np.rint(v))         # 原版 int(round(·))；np.rint 同樣四捨六入五成雙
+
+        img = np.full((panel, panel, 3), 255, np.uint8)
+        for q in pts:
+            cv2.circle(img, px(q), 1, (180, 180, 180), -1)
+        if crop:
+            q0, q1 = np.asarray(crop["min"], float), np.asarray(crop["max"], float)
+            cv2.rectangle(img, px(q0), px(q1), (220, 120, 0), 1)
+        poly = np.array([px(q) for q in np.vstack([outline_w, outline_w[:1]])], np.int32)
+        cv2.polylines(img, [poly], False, (0, 170, 0), 2)
+        for q in corners_w:
+            cv2.circle(img, px(q), 2, (0, 0, 230), -1)
+        for im, c in zip(ims, C, strict=True):
+            cam = int(im.name.split("/")[0].split("__")[0].replace("cam", "") or 0)
+            cv2.circle(img, px(c), 4, CAM_COLORS[cam % len(CAM_COLORS)], -1, cv2.LINE_AA)
+        origin = px(np.zeros(3))
+        cv2.drawMarker(img, origin, (0, 0, 0), cv2.MARKER_CROSS, 14, 1)
+        bar = int(np.rint(0.1 * sc))                                # 10 cm 比例尺
+        cv2.line(img, (30, panel - 12), (30 + bar, panel - 12), (0, 0, 0), 2)
+        cv2.putText(img, "10 cm", (36 + bar, panel - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(img, title, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+        return img
+
+    top = make((0, 2), False, "top view: x right, z down (green = board, blue box = crop, red = corners)")
+    side = make((0, 1), True, "side view: x right, y up (table = y 0)")
+    out: np.ndarray = np.hstack([top, np.full((panel, 6, 3), 90, np.uint8), side])
+    return out

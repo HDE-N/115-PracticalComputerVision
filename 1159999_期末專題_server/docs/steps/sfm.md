@@ -1,0 +1,84 @@
+# sfm：COLMAP 位姿估計（原 S8）
+
+```bash
+gs3d run sfm --scene box_001 [--input-run <preprocess 的 run>]
+gs3d run sfm --scene box_001 --dry-run                       # 只組指令並用 -h 檢查參數名稱，不執行
+gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
+```
+
+## 目的
+
+以 COLMAP 估計每張影像的相機位姿與稀疏點雲，再輸出去畸變的 PINHOLE 影像與模型（3DGS 需要無畸變的針孔模型）。
+
+- 有標定（`rig.profiles.<場景的 profile>`，且相機、解析度相符）時：
+  - 固定內參（`colmap.camera_model_calibrated`）；
+  - 否則讓 COLMAP 自行估計（`camera_model_uncalibrated`）。
+- `params.sfm.use_rig: true` 時以 rig 外參固定同組影像的相對位姿。box_001 為 false。
+- rig.yaml 有外參時，另以同組 cam0 / cam{i} 的兩視幾何檢查外參是否仍符合。
+
+## 流程與 GPU
+
+1. 參數名稱檢查：本次用到的每個指令都執行 `colmap <指令> -h`，參數名稱不符就停止，結束碼 1。
+2. 特徵擷取：每台相機各一次（`--image_list_path` + `--ImageReader.single_camera 1` + 該相機的內參）。
+3. （use_rig）`rig_configurator`。
+4. 配對：object 場景用 exhaustive；其他場景用 sequential（「前後 N 組 × 所有相機」清單 + `matches_importer`，可加 `vocab_tree_matcher`）。
+5. 外參一致性檢查（兩視幾何）。
+6. 重建：`mapper`（incremental）或 `global_mapper`（global）。
+7. 轉檔與去畸變：`model_converter`（TXT）、`image_undistorter`、`model_converter`。
+
+GPU 的處理：
+- 特徵擷取、配對、重建都先用 GPU（`colmap.use_gpu: auto`）。各自只在該步失敗時改用 CPU。
+- COLMAP 的 Ceres 沒有編入 cuDSS 時不會報錯，而是自行改用 CPU。這種情況從 mapper 記錄判斷，結果寫在 `gpu_used`、`mapper_gpu_log`。
+
+## `--dry-run`
+
+- 照常建立 run 資料夾並讀上游。
+- 組出所有指令寫到 `commands.txt`，並執行 `-h` 參數檢查（輸出在 `logs/help_<指令>.log`）。
+- 不執行特徵擷取等任何處理，不更新 latest.txt，結束碼 0，狀態 `dry_run`。
+- 指令以 GPU 版列出。重建後的路徑以 `sparse/0`（第一個模型）列出。
+
+## 輸出
+
+| 檔案 | 內容 |
+|------|------|
+| `undistorted/images/`、`undistorted/sparse/` | 去畸變影像與模型（train 的 `--data-dir` 來源） |
+| `sparse_txt/` | 去畸變模型的文字格式（align 讀取） |
+| `sparse/<k>/`、`sparse_raw_txt/` | 原始（含畸變）模型 |
+| `database.db`、`image_list_cam{i}.txt`、`rig_config.json`（use_rig）、`match_pairs.txt`（sequential） | COLMAP 的輸入與資料庫 |
+| `images.csv` | 欄位：`image, cam, group, registered, n_points3D` |
+| `rig_check.csv` | 欄位：`group, cam, n_inliers, rot_deg, rot_diff_deg, dir_diff_deg` |
+| `camera_path.jpg` | 相機軌跡俯視圖 |
+| `commands.txt` | 只有 `--dry-run` |
+
+stats.json 的鍵：
+- `input_run, images_dir, cameras, n_groups, n_input_images, n_registered, registered_ratio, registered_per_cam, unregistered`
+- `n_models, model_sizes, model_used, n_points3D, mean_track_length, mean_reproj_px, points_per_image_median`
+- `calibrated, profile, camera_model, use_rig, rig_config, preset, preset_settings, feature_cpu_by_preset`
+- `matcher, mapper, gpu_used{feature_extractor,matcher,mapper}, mapper_gpu_log, features`
+- `rig_check{two_view,model}, undistorted_dir, undistorted_cameras, sparse_txt, colmap`
+- `--dry-run` 時為 `input_run, dry_run: true, commands, preset, matcher, mapper, calibrated, use_rig, camera_model`。
+
+## 檢查
+
+| 檢查 | 門檻 | 只警告 |
+|------|------|--------|
+| COLMAP 參數名稱 | 全部存在（不符時直接停止） | |
+| rig 設定 | rig_configurator 成功 | 是（失敗時改為不使用 rig） |
+| 外參一致性 cam0→cam{i} | 旋轉差中位數 ≤ `rig_check_max_rot_deg`、平移方向差中位數 ≤ `rig_check_max_dir_deg` | `use_rig: false` 時 |
+| 註冊比例 | ≥ `min_registered_ratio` | |
+| 平均重投影誤差 | < `max_mean_reproj_px` | |
+| 模型數 | 1（`require_single_model: true` 時） | |
+
+## 程式來源
+
+- 移植自原資料夾 `S8/sfm.py` 與 `common/core/colmap_cli.py`。
+- 分工：
+  - COLMAP 指令的組成、`-h` 檢查、記錄解析：`adapters/colmap.py`；
+  - 資料庫讀取：`core/colmap_db.py`；
+  - 外參檢查與配對清單：`core/rig.py`；
+  - 軌跡圖：`core/plots.py`；
+  - 流程：`steps/sfm.py`。
+- 方法：
+  - 增量式 SfM（Schönberger & Frahm, CVPR 2016）；
+  - 全域式 SfM（Pan et al., ECCV 2024，GLOMAP）；
+  - 由 COLMAP 4.2.1 執行。

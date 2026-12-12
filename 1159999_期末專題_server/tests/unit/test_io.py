@@ -1,4 +1,4 @@
-"""runtime/io.py：原子寫入、型別轉換、JSON Lines、SHA-256。
+"""runtime/io.py：原子寫入、型別轉換、JSON Lines、SHA-256、CSV、硬連結或複製。
 
 程式來源：
   ① pytest；NumPy
@@ -76,6 +76,35 @@ def test_append_jsonl(tmp_path: Path) -> None:
     io.append_jsonl(p, {"b": "中"})
     lines = p.read_text(encoding="utf-8").splitlines()
     assert [json.loads(x) for x in lines] == [{"a": 1}, {"b": "中"}]
+
+
+def test_save_csv_bytes_like_original(tmp_path: Path) -> None:
+    """CSV 格式（M2，docs/data_contracts.md 第 9 節）：UTF-8 BOM、\\r\\n、欄位依出現順序、缺的欄位與 NaN 為空字串。"""
+    p = tmp_path / "sub" / "a.csv"
+    io.save_csv(p, [{"a": np.int64(1), "b": np.float64(0.5)}, {"a": 2, "c": "中", "b": float("nan")}])
+    assert p.read_bytes() == b"\xef\xbb\xbf" + "a,b,c\r\n1,0.5,\r\n2,,中\r\n".encode()
+    assert io.load_csv(p) == [{"a": "1", "b": "0.5", "c": ""}, {"a": "2", "b": "", "c": "中"}]
+    assert [x.name for x in p.parent.iterdir()] == ["a.csv"]      # 沒有留下暫存檔
+
+    q = tmp_path / "b.csv"
+    io.save_csv(q, [{"y": 1}], fieldnames=["x", "y"])            # 指定欄位順序
+    assert q.read_bytes() == b"\xef\xbb\xbf" + b"x,y\r\n,1\r\n"
+    io.save_csv(q, [], fieldnames=["x"])                          # 沒有資料列：只有表頭
+    assert io.load_csv(q) == [] and q.read_bytes() == b"\xef\xbb\xbfx\r\n"
+
+
+def test_link_or_copy(tmp_path: Path) -> None:
+    src = tmp_path / "src.jpg"
+    src.write_bytes(b"jpeg")
+    dst = tmp_path / "out" / "a" / "dst.jpg"
+    assert io.link_or_copy(src, dst) is True                     # 同一檔案系統：硬連結
+    assert dst.samefile(src)
+    assert io.link_or_copy(src, dst) is True                     # 已存在：先刪除再建立
+
+    cp = tmp_path / "out" / "copy.jpg"
+    cp.write_bytes(b"old")
+    assert io.link_or_copy(src, cp, allow_link=False) is False   # 不允許硬連結（例：來源在原資料夾）
+    assert cp.read_bytes() == b"jpeg" and not cp.samefile(src)
 
 
 def test_sha256(tmp_path: Path) -> None:

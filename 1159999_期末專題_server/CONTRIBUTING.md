@@ -20,7 +20,8 @@ numpy、PyTorch、gsplat、OpenCV 已在 gs3d 環境中，版本與 CUDA 相關�
 ```
 src/gs3d_pipeline/
   core/        純計算：幾何、COLMAP 模型讀寫、PLY / .splat、kNN、量測……
-               不讀寫 run 資料夾、不呼叫子行程、不讀設定檔（參數由呼叫端傳入）
+               可以讀寫呼叫端給定路徑的檔案格式（PLY、.splat、COLMAP 模型、影像）；
+               不知道 run 資料夾的結構（stats.json、latest…）、不呼叫子行程、不讀設定檔（參數由呼叫端傳入）
   runtime/     run 資料夾、latest、manifest、事件 / 狀態、檢查、日誌、子行程、例外、StepContext
                （不 import config/：StepContext 收到的設定是 dict）
   config/      設定檔的 schema 與載入（用 runtime 的例外與檔案讀寫）

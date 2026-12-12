@@ -72,3 +72,10 @@ def test_real_project_root_found() -> None:
     """editable 安裝時，套件位置往上 3 層就是本專案根目錄。"""
     root = find_project_root()
     assert (root / "configs" / "params.yaml").is_file() and (root / "pyproject.toml").is_file()
+
+
+def test_ws_rel_relative_inside_workspace(project: ProjectPaths, tmp_path: Path) -> None:
+    """stats.json 記錄的路徑（M2）：工作區內為相對路徑，工作區外為絕對路徑。"""
+    assert project.ws_rel(project.workspace / "data" / "raw" / "box_001" / "s1") == "data/raw/box_001/s1"
+    outside = tmp_path / "elsewhere" / "images"
+    assert project.ws_rel(outside) == outside.as_posix()

@@ -54,6 +54,26 @@ def is_imported(run_dir: Path) -> bool:
     return Path(run_dir).is_symlink()
 
 
+def imported_source_root(run_dir: Path) -> Path:
+    """匯入的 run 所屬的原資料夾根目錄：實際位置 <根目錄>/output/<NN_步驟>/<scene>/<run> 往上三層。"""
+    real = Path(run_dir).resolve()
+    if len(real.parents) < 4:
+        raise RunStateError(f"匯入的 run 位置不是 <根目錄>/output/<步驟>/<scene>/<run>：{real}")
+    return real.parents[3]
+
+
+def recorded_path(paths: ProjectPaths, run_dir: Path, rel_path: str | Path) -> Path:
+    """上游 stats.json 記錄的路徑 → 實際路徑（docs/data_contracts.md 第 8 節）。
+
+    絕對路徑照原樣；相對路徑：匯入的 run 以原資料夾根目錄為基準（原版慣例），本專案的 run 以工作區為基準。
+    """
+    p = Path(str(rel_path)).expanduser()
+    if p.is_absolute():
+        return p
+    base = imported_source_root(run_dir) if is_imported(run_dir) else paths.workspace
+    return base / p
+
+
 def ensure_writable(run_dir: Path) -> None:
     if is_imported(run_dir):
         raise RunStateError(f"{run_dir} 是匯入的 run（唯讀），不可寫入")
@@ -101,7 +121,7 @@ class RunRecord:
     path: str
     imported: bool
     is_latest: bool
-    status: str              # passed | failed | error | running | unknown
+    status: str              # passed | failed | error | running | dry_run | unknown
     exit_code: int | None
     created: str | None
 

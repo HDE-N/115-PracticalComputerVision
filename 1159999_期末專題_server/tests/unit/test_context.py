@@ -164,3 +164,19 @@ def test_run_command_events_and_log(project: ProjectPaths) -> None:
 def test_unknown_step_rejected(project: ProjectPaths) -> None:
     with pytest.raises(KeyError):
         _ctx(project, step="nope")
+
+
+def test_dry_run_closes_without_latest(project: ProjectPaths) -> None:
+    """--dry-run（M2）：結束碼 0、狀態 dry_run，即使檢查未通過也不更新 latest.txt。"""
+    with _ctx(project, step="sfm", dry_run=True) as ctx:
+        ctx.check("參數名稱", True, "全部存在")
+        code = ctx.finish({"dry_run": True})
+    run = ctx.run_dir
+    assert code == ExitCode.OK
+    assert read_latest(ctx.sdir) is None
+    man = read_json(run / "manifest.json")
+    assert man["status"] == "dry_run" and man["exit_code"] == 0 and man["latest_updated"] is False
+    assert read_json(run / "status.json")["state"] == "dry_run"
+    ev = _events(run)
+    assert ev[-1]["type"] == "run_end" and ev[-1]["status"] == "dry_run"
+    assert read_json(run / "stats.json") == {"dry_run": True}

@@ -1,4 +1,4 @@
-"""runtime/run.py：run 資料夾、latest.txt、--input-run 解析、列出、匯入。
+"""runtime/run.py：run 資料夾、latest.txt、--input-run 解析、列出、匯入、上游記錄的路徑。
 
 程式來源：
   ① pytest
@@ -121,6 +121,25 @@ def test_import_filters(project: ProjectPaths, fake_output: Path) -> None:
     assert [(r.run, r.action) for r in res] == [("run_20261212_080000", "imported"),
                                                 ("run_20261212_092212", "latest_skipped")]
     assert R.read_latest(step_dir(project.runs_dir, "train", "box_001")) is None
+
+
+def test_recorded_path_workspace_and_imported(project: ProjectPaths, fake_output: Path, tmp_path: Path) -> None:
+    """上游 stats.json 的路徑（M2，docs/data_contracts.md 第 8 節）。"""
+    own = make_old_run(step_dir(project.runs_dir, "ingest", "box_001"), "run_20261212_100000")
+    assert R.recorded_path(project, own, "data/raw/box_001/s1") == project.workspace / "data/raw/box_001/s1"
+    assert R.recorded_path(project, own, tmp_path / "abs") == tmp_path / "abs"      # 絕對路徑照原樣
+
+    R.import_runs(project, fake_output, "box_001", steps=["train"])
+    link = step_dir(project.runs_dir, "train", "box_001") / "run_20261212_092212"
+    root = fake_output.parent.resolve()                     # <根目錄>/output/10_train/box_001/run → <根目錄>
+    assert R.imported_source_root(link) == root
+    assert R.recorded_path(project, link, "data/raw/box_001/s1") == root / "data/raw/box_001/s1"
+    assert R.recorded_path(project, link, "/x/y") == Path("/x/y")
+
+
+def test_imported_source_root_too_short() -> None:
+    with pytest.raises(RunStateError):
+        R.imported_source_root(Path("/a/b"))
 
 
 def test_import_missing_source(project: ProjectPaths, tmp_path: Path) -> None:

@@ -3,6 +3,11 @@
 - project：在 tmp_path 建一個測試用專案（configs/ 複製自本專案；board.yaml、rig.yaml 用合成的值），工作區也在 tmp_path。
   測試只寫入 tmp_path，不碰本專案的 workspace/。
 - fake_output：模擬原資料夾 output/ 的結構（給 runs import 測試）。
+- fake_colmap：假的 COLMAP 執行檔（只回應 `-h`，列出 COLMAP_OPTIONS），給 adapters/colmap.py 與 sfm --dry-run
+  的測試（M2）。
+- cuda：需要 CUDA GPU 的測試（tests/gpu/），沒有 GPU 時跳過。
+- parity_output、PARITY_RUNS：與原資料夾 box_001 結果對照的測試（tests/parity/），只讀原資料夾的 output/。
+  子資料夾不另放 conftest.py：測試以 `from conftest import …` 取用共用常數，同名模組會互相覆蓋。
 
 程式來源：
   ① pytest（fixture、monkeypatch）；Python 標準函式庫 shutil
@@ -12,7 +17,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -98,4 +105,82 @@ def fake_output(tmp_path: Path) -> Path:
     (cl / "latest.txt").write_text("run_20261212_110637\n", encoding="utf-8")
     make_old_run(out / "14_export" / "box_001", "run_20261212_111303", passed=None)
     make_old_run(out / "10_train" / "other_scene", "run_20261212_000000")
+    return out
+
+
+# ---------------------------------------------------------------- 假的 COLMAP（M2）
+# 本專題 sfm 用到的全部 COLMAP 參數名稱（configs/pipeline.yaml 的預設與各設定組）
+COLMAP_OPTIONS = [
+    "database_path", "image_path", "image_list_path", "output_path", "input_path", "output_type",
+    "ImageReader.single_camera", "ImageReader.camera_model", "ImageReader.camera_params",
+    "FeatureExtraction.use_gpu", "SiftExtraction.max_num_features", "SiftExtraction.estimate_affine_shape",
+    "SiftExtraction.domain_size_pooling", "FeatureMatching.use_gpu", "FeatureMatching.guided_matching",
+    "match_list_path", "match_type", "VocabTreeMatching.vocab_tree_path", "rig_config_path",
+    "Mapper.ba_use_gpu", "Mapper.ba_refine_focal_length", "Mapper.ba_refine_principal_point",
+    "Mapper.ba_refine_extra_params", "Mapper.max_extra_param", "Mapper.ba_refine_sensor_from_rig",
+    "GlobalMapper.gp_use_gpu", "GlobalMapper.ba_ceres_use_gpu", "GlobalMapper.ba_refine_focal_length",
+    "GlobalMapper.ba_refine_principal_point", "GlobalMapper.ba_refine_extra_params",
+    "GlobalMapper.refine_sensor_from_rig",
+]
+FAKE_COLMAP_SCRIPT = """#!{python}
+# 測試用的假 COLMAP：`colmap <指令> -h` 印出版本與 options.txt 中的參數名稱；其他呼叫一律失敗（結束碼 1）
+import sys
+from pathlib import Path
+if len(sys.argv) >= 3 and sys.argv[2] == "-h":
+    print("I20261212 00:00:00.000000 1 option_manager.cc:1319] COLMAP 4.2.1 (fake for tests)")
+    for name in (Path(__file__).parent / "options.txt").read_text().split():
+        print(f"  --{{name}} arg")
+    sys.exit(0)
+print("fake colmap: 測試中不執行處理", file=sys.stderr)
+sys.exit(1)
+"""
+
+
+@pytest.fixture
+def fake_colmap(tmp_path: Path) -> Path:
+    """假的 COLMAP 執行檔（Python 腳本）；同資料夾的 options.txt 是 -h 會列出的參數名稱，測試可以改寫。"""
+    d = tmp_path / "fake_colmap"
+    d.mkdir()
+    exe = d / "colmap"
+    exe.write_text(FAKE_COLMAP_SCRIPT.format(python=sys.executable), encoding="utf-8")
+    exe.chmod(0o755)
+    (d / "options.txt").write_text("\n".join(COLMAP_OPTIONS) + "\n", encoding="utf-8")
+    return exe
+
+
+# ---------------------------------------------------------------- GPU / parity（M1 起）
+@pytest.fixture(scope="session")
+def cuda() -> None:
+    """需要 CUDA GPU 的測試：沒有 torch 或沒有 GPU 時跳過（跳過原因會列在 pytest -ra 的摘要）。"""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("torch.cuda.is_available() = False：沒有可用的 CUDA GPU")
+
+
+ENV_PARITY_OUTPUT = "GS3D_PARITY_OUTPUT"
+DEFAULT_PARITY_OUTPUT = REPO_ROOT.parent / "1159999_期末專題" / "output"
+
+# 對照用的原資料夾 box_001 run（PLAN.md 第 6 節的驗收基準；只讀）
+PARITY_RUNS = {
+    "ingest": "06_ingest/box_001/run_20261203_042337",          # M2
+    "preprocess": "07_preprocess/box_001/run_20261203_042856",  # M2
+    "sfm": "08_sfm/box_001/run_20261203_084228",                # M2（align 的上游）
+    "align": "09_align/box_001/run_20261203_085708",
+    "train": "10_train/box_001/run_20261212_092212",
+    "cleanup": "12_cleanup/box_001/run_20261212_110637",
+    "evaluate": "11_eval/box_001/run_20261212_111256",
+    "export": "14_export/box_001/run_20261212_111303",
+}
+
+
+@pytest.fixture(scope="session")
+def parity_output() -> Path:
+    """原資料夾的 output/（可用環境變數 GS3D_PARITY_OUTPUT 指定）。不存在或缺少對照 run 時跳過。
+
+    測試只讀取這裡的檔案，輸出一律寫到 tmp_path。
+    """
+    out = Path(os.environ.get(ENV_PARITY_OUTPUT) or DEFAULT_PARITY_OUTPUT)
+    missing = [r for r in PARITY_RUNS.values() if not (out / r).is_dir()]
+    if missing:
+        pytest.skip(f"找不到原資料夾的對照 run（{out}）：{missing}")
     return out

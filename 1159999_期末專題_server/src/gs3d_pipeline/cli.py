@@ -6,7 +6,8 @@
     gs3d config show --scene S [--section params.cleanup] [--set ...]
     gs3d runs list [--scene S] [--step STEP] [--json]
     gs3d runs import --from ../1159999_期末專題/output --scene S [--step STEP ...] [--run RUN ...] [--latest]
-    gs3d run STEP --scene S [--input-run RUN] [--force-latest] [--no-latest] [--set KEY=VALUE ...]
+    gs3d run STEP --scene S [--input-run RUN] [--force-latest] [--no-latest] [--dry-run] [--set KEY=VALUE ...]
+    gs3d run ingest --scene S --source <Pi 下載的 session 資料夾>
 
 結束碼：0 通過、2 未達門檻（只有 gs3d run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
@@ -32,12 +33,12 @@ from gs3d_pipeline import __version__
 from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
 from gs3d_pipeline.diagnostics import run_diagnostics
 from gs3d_pipeline.runtime.context import RunOptions
-from gs3d_pipeline.runtime.errors import ConfigError, ExitCode, Gs3dError
+from gs3d_pipeline.runtime.errors import ConfigError, ExitCode, Gs3dError, InputError
 from gs3d_pipeline.runtime.io import to_builtin
 from gs3d_pipeline.runtime.layout import STEPS, STEPS_BY_NAME
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import import_runs, list_runs
-from gs3d_pipeline.steps import get_step
+from gs3d_pipeline.steps import REGISTRY, get_step
 from gs3d_pipeline.steps.base import execute_step
 
 STEP_NAMES = [s.name for s in STEPS]
@@ -151,10 +152,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     step = get_step(args.step)
     if step is None:
         raise Gs3dError(f"步驟 {args.step} 尚未移植到本專案（見 PLAN.md 第 5 節的階段）")
+    if args.dry_run and not step.supports_dry_run:
+        raise InputError(f"步驟 {args.step} 不支援 --dry-run（支援的步驟："
+                         + "、".join(n for n, s in REGISTRY.items() if s.supports_dry_run) + "）")
     paths = _paths(args)
     cfg = load_config(paths, args.scene, args.set)
     options = RunOptions(input_run=args.input_run, force_latest=args.force_latest, no_latest=args.no_latest,
-                         overrides=tuple(args.set))
+                         overrides=tuple(args.set), dry_run=args.dry_run)
     return int(execute_step(step, paths, args.scene, options, cfg, args, args.verbose))
 
 
@@ -210,6 +214,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input-run", help="主要上游的 run（名稱或路徑；預設讀 latest.txt）")
     p.add_argument("--force-latest", action="store_true", help="未通過門檻也更新 latest.txt（結束碼 0）")
     p.add_argument("--no-latest", action="store_true", help="通過門檻也不更新 latest.txt（結束碼照常 0 / 2）")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只組外部工具的指令並檢查參數名稱，不執行、不更新 latest.txt（目前支援：sfm）")
     _add_set(p)
     for s in STEPS_BY_NAME:
         st = get_step(s)

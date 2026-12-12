@@ -9,9 +9,17 @@
 | `common/core/step.py` | `runtime/context.py`（StepContext）、`runtime/commands.py`（外部指令）、`runtime/checks.py`、`steps/base.py`、`cli.py` | M0 |
 | `common/core/io_utils.py` | `runtime/io.py`、`runtime/run.py`、`runtime/layout.py`、`runtime/paths.py`、`runtime/logs.py`、`config/loader.py` | M0（影像讀寫在 M1 移到 `core/images.py`） |
 | （沒有） | `runtime/manifest.py`、`runtime/events.py`（manifest / status / events）、`config/schema.py`、`diagnostics.py`（gs3d doctor） | M0 |
-| `common/core/geometry.py`、`colmap_txt.py`、`charuco.py`、`gs_ply.py`、`gs_render.py`、`knn.py`、`views.py`、`measure.py`、`pointcloud.py`、`plots.py` | `core/` | M1 |
-| `common/core/colmap_cli.py` | `adapters/colmap.py` | M2 |
-| `S6/ingest.py`、`S7/preprocess.py`、`S8/sfm.py`、`S9/align.py` | `steps/ingest.py`、`preprocess.py`、`sfm.py`、`align.py` | M2 |
+| `common/core/geometry.py`、`charuco.py`、`gs_ply.py`、`knn.py`、`measure.py`、`pointcloud.py`、`plots.py`、`views.py` | `core/` 同名模組 | M1（變更見 PLAN.md 第 5.1 節） |
+| `common/core/colmap_txt.py` | `core/colmap_model.py`（另加 BIN 讀取） | M1 |
+| `common/core/gs_render.py` | `core/render.py` | M1 |
+| `S14/export.py` 的 .splat 編碼 / 解碼 | `core/splat.py` | M1 |
+| `common/core/io_utils.py` 的 `imread` / `imwrite` | `core/images.py` | M1 |
+| `common/core/colmap_cli.py`、`S8/sfm.py` 的指令組合 | `adapters/colmap.py`（`SfmCommands`：不執行就能列出全部指令） | M2（指令與原版 run.log 逐字相同） |
+| `S6/ingest.py`、`S7/preprocess.py`、`S8/sfm.py`、`S9/align.py` | `steps/ingest.py`、`preprocess.py`、`sfm.py`、`align.py` | M2（parity 相同；工作區 sfm 0.803 px、align 通過門檻） |
+| `S6`、`S7` 的檔案檢查與清晰度量測 | `core/capture.py` | M2 |
+| `S8` 的資料庫讀取、外參檢查、sequential 配對清單 | `core/colmap_db.py`、`core/rig.py` | M2 |
+| `S9` 的角點三角化、模型轉換 | `core/alignment.py` | M2 |
+| `S6`–`S9` 的圖（縮圖總覽、剔除影像、相機軌跡、對齊檢查） | `core/plots.py` | M2 |
 | `S10/train.py` | `steps/train.py` + `adapters/gsplat.py` | M3 |
 | `S12/cleanup.py`、`S11/evaluate.py`、`S14/export.py`、`S11/dense.py` | `steps/cleanup.py`、`evaluate.py`、`export.py`、`dense.py` | M3 |
 | `tools/sfm_sweep.py`、`tools/train_sweep.py` | `tools/` | M5 |
