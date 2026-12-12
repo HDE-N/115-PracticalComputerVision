@@ -1,0 +1,49 @@
+# 相機內參與 rig 外參（S3 自動寫入，請勿手動修改數值）
+# 寫入者：S5/capture_rig.py --mode calib（Pi 端標定，common/pi_calib.py）
+# 每個對焦設定檔（object / room / outdoor）各一組；內參與「解析度 + 每台相機的對焦值」綁定，兩者改變就要重新標定。
+# 尚未標定的設定檔，S8 會讓 COLMAP 自行估計內參。
+# 外參定義：P_cam_i = R_i · P_rig + t_i（rig 座標 = cam0 相機座標），t 單位：公尺。
+# COLMAP FULL_OPENCV 參數順序：fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6
+
+profiles:
+  object:
+    calibrated: '2026-12-02T17:42:27.537'
+    source: {session: /mnt/ssd/3dgs_capture/calib_object/20261202_172847, run: run_20261202_174227, tool: S5/capture_rig.py
+        --mode calib（Pi，OpenCV calibrateCamera + stereoCalibrate）}
+    image_size: [2048, 1536]
+    cameras:
+      0:
+        model: FULL_OPENCV
+        params: [2091.7593416055424, 2093.190170707689, 1018.0302020515729, 744.146274122788, 0.21993748941819632, -1.0086195953359247,
+          -0.0020128080867880304, 0.0015720366769258415, 1.4791393711981466, 0.0, 0.0, 0.0]
+        image_size: [2048, 1536]
+        rms_px: 0.1952
+        n_images: 18
+        coverage: 0.979
+        focus_absolute: 150
+        cam_from_rig:
+          R:
+          - [1.0, 0.0, 0.0]
+          - [0.0, 1.0, 0.0]
+          - [0.0, 0.0, 1.0]
+          t: [0.0, 0.0, 0.0]
+      1:
+        model: FULL_OPENCV
+        params: [2067.3736113605123, 2071.7931331180266, 1021.0985717506958, 770.5169604801177, 0.22355365346011097, -1.0541638841954595,
+          -0.0021167657676134832, -0.00045871105843469517, 1.6769228757924999, 0.0, 0.0, 0.0]
+        image_size: [2048, 1536]
+        rms_px: 0.2018
+        n_images: 18
+        coverage: 0.917
+        focus_absolute: 150
+        cam_from_rig:
+          R:
+          - [0.979822475, 0.061411604, 0.190201295]
+          - [-0.061238874, 0.998100035, -0.006791221]
+          - [-0.190256979, -0.004993522, 0.981721624]
+          t: [-0.340130121, -0.008598989, -0.000662516]
+    stereo_rms_px: 0.933
+    baseline_m: 0.340239
+    baseline_measured_mm: 341.0
+    baseline_err_pct: 0.22
+    passed: true

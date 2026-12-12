@@ -44,11 +44,22 @@ def to_builtin(obj: Any) -> Any:
     return obj
 
 
+def _read_umask() -> int:
+    # os.umask 只能「設定並回傳舊值」：在 import 時（單執行緒）讀一次，之後不再改動行程的 umask
+    old = os.umask(0)
+    os.umask(old)
+    return old
+
+
+_FILE_MODE = 0o666 & ~_read_umask()                    # 與 open() 建立的新檔相同的權限（通常 0644）
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
+        os.fchmod(fd, _FILE_MODE)                      # mkstemp 固定建立 0600，改名後其他帳號（例：網頁伺服器）會讀不到
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()

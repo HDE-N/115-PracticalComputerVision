@@ -24,7 +24,13 @@
 - 測試（`tests/unit/`）：檔案讀寫、run 管理與匯入、設定驗證（含錯誤訊息）、StepContext、子行程、CLI、步驟清單與路徑、分層檢查。
 - `scripts/check.sh`：ruff lint、mypy、pytest（不含 gpu / parity）。
 
-### 與計劃書不同之處（M0 實作時決定，見 PLAN.md 開頭）
+- `configs/rig.yaml`、`configs/board.yaml`：自原資料夾複製（2026-12-12）。
+
+### 修正（M0 驗收時發現）
+- 原子寫入的檔案權限：`tempfile.mkstemp` 固定建立 0600，改名後其他帳號讀不到；改為與 `open()` 相同（0666 去掉 umask）。
+- 測試中 `pytest.raises(match=…)` 的字串改為跳脫寫法（ruff RUF043）。
+
+### 與計劃書不同之處（M0 實作時決定，2026-12-12 使用者同意；見 PLAN.md 開頭）
 - 分層順序 `core → runtime → config → adapters → steps → pipeline → diagnostics → cli`。
 - 不使用 `ruff format`（保留對齊的行內註解）。
 - 沒有 `CheckFailed` 例外（未達門檻由 `ctx.check()` 記錄）。

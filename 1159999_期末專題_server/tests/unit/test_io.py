@@ -35,6 +35,15 @@ def test_write_json_atomic_roundtrip_and_no_tmp_left(tmp_path: Path) -> None:
     assert [q.name for q in p.parent.iterdir()] == ["a.json"]
 
 
+def test_atomic_write_file_mode_follows_umask(tmp_path: Path) -> None:
+    """mkstemp 建立的暫存檔是 0600；寫完要和一般 open() 建立的檔案權限相同。"""
+    ref = tmp_path / "ref.txt"
+    ref.write_text("x", encoding="utf-8")
+    p = tmp_path / "a.txt"
+    io.write_text_atomic(p, "x")
+    assert p.stat().st_mode & 0o777 == ref.stat().st_mode & 0o777
+
+
 def test_write_json_rejects_unserializable_and_keeps_old(tmp_path: Path) -> None:
     p = tmp_path / "a.json"
     io.write_json_atomic(p, {"ok": True})
