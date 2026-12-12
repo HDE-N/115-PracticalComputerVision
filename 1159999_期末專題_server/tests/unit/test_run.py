@@ -47,7 +47,7 @@ def test_set_latest_refuses_other_dir(tmp_path: Path) -> None:
 
 def test_resolve_run(tmp_path: Path) -> None:
     sdir = tmp_path / "s"
-    with pytest.raises(InputError, match="latest.txt"):
+    with pytest.raises(InputError, match=r"latest\.txt"):
         R.resolve_run(sdir)
     r1 = R.create_run_dir(sdir, NOW)
     r2 = R.create_run_dir(sdir, NOW)

@@ -1,7 +1,13 @@
 # 計劃書：伺服器端程式獨立為 `1159999_期末專題_server`
 
-> 狀態：**使用者同意（2026-12-12）。M0 程式與測試已寫好，等待使用者安裝、執行驗收**（第 5 節 M0 的驗收欄）。
-> M0 實作時與本計劃的差異（2026-12-12）：
+> 狀態：**使用者同意（2026-12-12）。M0 驗收項目全部通過（2026-12-12），等待使用者確認後開始 M1**。
+> - 驗收指令由 Claude 執行（使用者 2026-12-12 授權執行 M0 的驗收指令；一般情況仍由使用者執行），輸出在 `workspace/m0_*.log`：
+>   - 安裝成功（numpy 維持 1.26.4）；`gs3d doctor` 全部 OK（RTX PRO 5000、CUDA 12.8、gsplat 1.5.3、COLMAP、ffmpeg）。
+>   - `bash scripts/check.sh`：ruff、mypy 通過，107 個單元測試通過。
+>   - `gs3d config check --all` 通過；`--set params.cleanup.max_scale_m=-1` 報出鍵路徑與來源檔案，結束碼 1。
+>   - `gs3d runs import`：原資料夾 box_001 的 71 個 run 以符號連結匯入，各步驟 latest 與原資料夾相同；原資料夾沒有被寫入。
+>
+> M0 實作時與本計劃的差異（2026-12-12，**使用者同意**）：
 > - 分層順序定為 `core → runtime → config → adapters → steps → pipeline → diagnostics → cli`：config 需要 runtime 的例外與檔案讀寫，
 >   所以 runtime 在 config 之下；StepContext 收到的設定是 dict，不 import config。
 > - 不使用 `ruff format`（只用 ruff lint）：自動格式化會把對齊的行內中文註解改成單一空格，影響可讀性。

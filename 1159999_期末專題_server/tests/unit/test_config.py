@@ -170,7 +170,7 @@ def test_missing_files(project: ProjectPaths) -> None:
     with pytest.raises(ConfigError, match="找不到場景設定"):
         load_config(project, "nope")
     (project.config_dir / "board.yaml").unlink()
-    with pytest.raises(ConfigError, match="board.yaml"):
+    with pytest.raises(ConfigError, match=r"board\.yaml"):
         load_config(project)
 
 
