@@ -35,6 +35,9 @@
 | 方法 | 出處 | 使用處 |
 |------|------|--------|
 | 增量式 SfM | Schönberger & Frahm, CVPR 2016 | sfm（COLMAP） |
+| 全域式 SfM（GLOMAP） | Pan et al., ECCV 2024 | sfm（COLMAP `global_mapper`，設定組 global） |
+| Laplacian 變異數清晰度 | Pech-Pacheco et al., ICPR 2000 | preprocess（`core/capture.py`，經 OpenCV） |
+| 多視角 DLT 三角化 | Hartley & Zisserman, *Multiple View Geometry*, 2nd ed., 2004 | align（`core/alignment.py`、`core/geometry.py`） |
 | 3D Gaussian Splatting | Kerbl et al., ACM TOG 2023 | train |
 | gsplat | Ye et al., JMLR 2025 | train、渲染 |
 | 相似轉換 | Umeyama, TPAMI 1991 | align |
@@ -42,3 +45,14 @@
 | 抗鋸齒（Mip 濾波） | Yu et al., Mip-Splatting, CVPR 2024 | train、渲染 |
 | 雙邊網格顏色校正 | Wang et al., SIGGRAPH 2024 | train |
 | PatchMatch MVS | Schönberger et al., ECCV 2016 | dense |
+| ChArUco 板 | Garrido-Jurado et al., Pattern Recognition 2014 | align（`core/charuco.py`，經 OpenCV） |
+| Morton 碼位元交錯 | F. Giesen, "Decoding Morton Codes", 2009（常見公開寫法） | `core/knn.py` |
+
+## 檔案格式（依官方文件或程式的欄位排列，自行實作讀寫）
+
+| 格式 | 出處 | 使用處 |
+|------|------|--------|
+| COLMAP 模型 TXT / BIN | COLMAP 文件「Output Format」、`scripts/python/read_write_model.py`（BSD-3） | `core/colmap_model.py` |
+| 3DGS PLY | gsplat v1.5.3 `gsplat/exporter.py`（Apache-2.0）、Inria 3DGS | `core/gs_ply.py` |
+| .splat | antimatter15/splat `convert.py`（MIT） | `core/splat.py` |
+| PLY | Paul Bourke, "PLY - Polygon File Format" | `core/pointcloud.py` |

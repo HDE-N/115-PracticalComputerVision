@@ -1,0 +1,244 @@
+"""align：以桌上的 ChArUco 板把 SfM 模型轉成公尺、Y 軸朝上、原點在板子中心（說明：docs/steps/align.md）。
+
+    gs3d run align --scene box_001 [--input-run <sfm 的 run>]
+
+在 sfm 的去畸變影像上偵測 ChArUco 角點 → 用 sfm 的位姿三角化 → Umeyama 相似轉換（s、R、t）→
+套用到相機位姿與稀疏點，並產生 gsplat 直接使用的 dataset/（影像 + 二進位模型）。
+座標：世界 = BOARD_TO_YUP ·（板子座標 − 原點）/ 1000；原點 = 板子中心（align.origin: board_center）或第一個角點。
+GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 CPU 上執行（同原版）。
+
+程式來源：
+  ① OpenCV（opencv-python 4.11）cv2.circle、cv2.putText、cv2.resize（偵測示意圖）；NumPy；
+     Python concurrent.futures.ThreadPoolExecutor（平行偵測）
+     方法：Umeyama, TPAMI 1991（相似轉換）；多視角 DLT 三角化（Hartley & Zisserman）——實作在 core/geometry.py
+  ② 移植自原資料夾 S9/align.py 的 main()（2026-12-12，流程、檢查、門檻、CSV 欄位與 stats 鍵不變）；
+     core/alignment.py、core/charuco.py、core/geometry.py、core/colmap_model.py、core/plots.py、core/images.py、
+     core/views.py（flat_name：攤平的檔名，與測試視角共用）、
+     runtime（StepContext、save_csv、link_or_copy、write_json_atomic）
+  ③ 自行撰寫（原資料夾撰寫）：偵測流程與像素座標慣例換算、目標座標、各項檢查、dataset 改名
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import numpy as np
+
+from gs3d_pipeline.config.schema import Gs3dConfig
+from gs3d_pipeline.core.alignment import intrinsics, transform_model, triangulate_corner
+from gs3d_pipeline.core.charuco import CharucoBoard
+from gs3d_pipeline.core.colmap_model import Image, model_stats, read_model, write_model, write_model_bin
+from gs3d_pipeline.core.geometry import BOARD_TO_YUP, umeyama
+from gs3d_pipeline.core.images import imread, imwrite
+from gs3d_pipeline.core.plots import board_outline_world, draw_align_check
+from gs3d_pipeline.core.views import flat_name
+from gs3d_pipeline.runtime.context import StepContext
+from gs3d_pipeline.runtime.errors import InputError
+from gs3d_pipeline.runtime.io import link_or_copy, read_json, save_csv, write_json_atomic
+from gs3d_pipeline.runtime.run import is_imported
+from gs3d_pipeline.steps.base import StepDef
+
+BOARD_STAT_KEYS = ("name", "dictionary", "squares_x", "squares_y", "square_length_mm", "marker_length_mm")
+
+
+def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
+    import cv2
+
+    P = cfg.params.align
+    assert cfg.scene is not None
+    scene = cfg.scene
+    mode = scene.align.mode
+    origin_mode = scene.align.origin
+    log = ctx.log
+    run_dir = ctx.run_dir
+    board_cfg: dict[str, Any] = dict(ctx.config["board"])
+
+    up = ctx.upstream("sfm")
+    sfm_stats = read_json(up / "stats.json")
+    und_img = up / sfm_stats.get("undistorted_dir", "undistorted") / "images"
+    model = read_model(up / sfm_stats.get("sparse_txt", "sparse_txt"))
+    allow_link = not is_imported(up)       # 上游是原資料夾的 run 時不建立指向原資料夾的硬連結（data_contracts 第 8 節）
+    log.info(f"sfm 模型：{len(model.images)} 張影像、{len(model.points)} 個 3D 點（{ctx.paths.rel(und_img)}）")
+    try:
+        K = {cid: intrinsics(c) for cid, c in model.cameras.items()}
+    except ValueError as e:
+        raise InputError(str(e)) from e
+    Rt = {iid: (im.R(), im.tvec) for iid, im in model.images.items()}
+    Pm = {iid: K[im.camera_id] @ np.hstack([im.R(), im.tvec.reshape(3, 1)]) for iid, im in model.images.items()}
+
+    board = CharucoBoard(board_cfg)
+    stats: dict[str, Any] = {"input_run": up.name, "mode": mode, "n_images": len(model.images),
+                             "board": {k: board_cfg.get(k) for k in BOARD_STAT_KEYS}}
+    s, R, t = 1.0, np.eye(3), np.zeros(3)
+    corners_w = np.zeros((0, 3))
+
+    if mode == "charuco":
+        # ---- 1. 偵測
+        ims = sorted(model.images.values(), key=lambda im: im.name)
+        max_n = P.max_images
+        if len(ims) > max_n:
+            ims = [ims[i] for i in np.linspace(0, len(ims) - 1, max_n).round().astype(int)]
+
+        def detect(im: Image) -> tuple[int, np.ndarray | None, np.ndarray | None]:
+            gray = imread(und_img / im.name, cv2.IMREAD_GRAYSCALE)
+            if gray is None:
+                return im.id, None, None
+            c, ids = board.detect(gray)
+            return im.id, c + 0.5, ids        # OpenCV 以像素中心為整數座標；COLMAP 以左上角為 (0, 0) → +0.5
+
+        with ctx.stage("偵測 ChArUco"), ThreadPoolExecutor(P.detect_workers) as ex:
+            det = list(ex.map(detect, ims))
+        missing = [model.images[i].name for i, c, _ in det if c is None]
+        if missing:
+            raise InputError(f"讀不到去畸變影像 {len(missing)} 張，例：{missing[:3]}")
+        found: list[tuple[int, np.ndarray, np.ndarray]] = []
+        for i, c, ids in det:
+            if c is not None and ids is not None:
+                found.append((i, c, ids))
+        det_rows: list[dict[str, Any]] = [{"image": model.images[i].name, "n_corners": len(ids)} for i, _, ids in found]
+        save_csv(run_dir / "detections.csv", det_rows)
+        obs: dict[int, list[tuple[int, np.ndarray]]] = {}
+        for iid, c, ids in found:
+            for xy, cid in zip(c, ids, strict=True):
+                obs.setdefault(int(cid), []).append((iid, xy))
+        n_with = sum(1 for r in det_rows if r["n_corners"] > 0)
+        log.info(f"偵測：{n_with}/{len(det)} 張影像看到板子，共 {sum(r['n_corners'] for r in det_rows)} 個角點觀測、"
+                 f"{len(obs)}/{board.n_corners} 個不同角點")
+        best = max(found, key=lambda d: len(d[2]))
+        if len(best[2]):
+            img = imread(und_img / model.images[best[0]].name)
+            if img is not None:
+                for xy in best[1] - 0.5:
+                    cv2.circle(img, (int(np.rint(xy[0])), int(np.rint(xy[1]))), 6, (0, 0, 255), 2)
+                cv2.putText(img, f"{model.images[best[0]].name}: {len(best[2])} corners", (20, 50),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 255), 3)
+                imwrite(run_dir / "detect_sample.jpg", cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2)))
+
+        # ---- 2. 三角化
+        min_views, max_err = P.min_views, P.max_corner_reproj_px
+        tri: dict[int, tuple[np.ndarray, np.ndarray, list[tuple[int, np.ndarray]]]] = {}
+        with ctx.stage("三角化角點"):
+            for cid, o in sorted(obs.items()):
+                if len(o) >= min_views:
+                    r = triangulate_corner(o, Pm, Rt, min_views, max_err)
+                    if r is not None:
+                        tri[cid] = r
+        ids_tri = sorted(tri)
+        min_corners = P.min_corners
+        ok_n = ctx.check("三角化角點數", len(ids_tri) >= min_corners,
+                         f"{len(ids_tri)} 個（≥ {min_corners}；被 ≥ {min_views} 張看到且重投影 ≤ {max_err} px）")
+        stats.update({"n_images_with_board": n_with, "n_corner_ids_detected": len(obs),
+                      "n_corners_triangulated": len(ids_tri)})
+        if not ok_n:
+            return stats
+
+        # ---- 3. 相似轉換
+        src = np.array([tri[i][0] for i in ids_tri])
+        origin = board.center_mm if origin_mode == "board_center" else board.obj_all[0]
+
+        def to_world(q_mm: np.ndarray) -> np.ndarray:
+            out: np.ndarray = (BOARD_TO_YUP @ ((np.atleast_2d(q_mm) - origin) / 1000.0).T).T
+            return out
+
+        dst = to_world(board.obj_all[ids_tri])
+        s, R, t = umeyama(src, dst)
+        corners_w = s * (R @ src.T).T + t
+        resid_mm = np.linalg.norm(corners_w - dst, axis=1) * 1000
+        rms = float(np.sqrt(np.mean(resid_mm ** 2)))
+        pairs = board.neighbor_pairs(ids_tri)
+        idx = {cid: k for k, cid in enumerate(ids_tri)}
+        sq = np.array([np.linalg.norm(corners_w[idx[a]] - corners_w[idx[b]]) * 1000 for a, b in pairs])
+        sq_med = float(np.median(sq)) if len(sq) else float("nan")
+        sq_err = abs(sq_med - board.square_mm) / board.square_mm * 100 if len(sq) else float("nan")
+        flat_mm = float(np.std(corners_w[:, 1]) * 1000)
+        log.info(f"相似轉換：尺度 s = {s:.6f}（SfM 單位 → 公尺），"
+                 f"旋轉 {np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))):.1f}°")
+
+        max_sq, max_rms = P.max_square_err_pct, P.max_rms_mm
+        ctx.check("方格邊長", len(sq) > 0 and sq_err < max_sq,
+                  f"相鄰角點距離中位數 {sq_med:.3f} mm（實際 {board.square_mm} mm，"
+                  f"誤差 {sq_err:.2f}% < {max_sq}%；{len(sq)} 對）")
+        ctx.check("角點對齊殘差", rms < max_rms,
+                  f"RMS {rms:.3f} mm（< {max_rms} mm），最大 {resid_mm.max():.3f} mm；"
+                  f"板面起伏（y 標準差）{flat_mm:.3f} mm")
+        save_csv(run_dir / "corners.csv", [
+            {"id": cid, "n_views": len(tri[cid][2]), "reproj_mean_px": float(tri[cid][1].mean()),
+             "reproj_max_px": float(tri[cid][1].max()), "x_sfm": src[k][0], "y_sfm": src[k][1], "z_sfm": src[k][2],
+             "x_m": corners_w[k][0], "y_m": corners_w[k][1], "z_m": corners_w[k][2],
+             "x_board_mm": board.obj_all[cid][0], "y_board_mm": board.obj_all[cid][1], "resid_mm": resid_mm[k]}
+            for k, cid in enumerate(ids_tri)])
+        stats.update({"scale": s, "square_median_mm": sq_med, "square_err_pct": sq_err, "n_square_pairs": len(sq),
+                      "resid_rms_mm": rms, "resid_max_mm": float(resid_mm.max()), "board_flatness_mm": flat_mm,
+                      "corner_views_median": float(np.median([len(tri[c][2]) for c in ids_tri])),
+                      "corner_reproj_mean_px": float(np.mean([tri[c][1].mean() for c in ids_tri]))})
+    else:
+        ctx.warn("align.mode: none → 不對齊，模型原樣輸出（尺度與方向仍是 SfM 的任意值）")
+        ctx.check("對齊", False, "align.mode: none，未對齊", warn_only=True)
+
+    # ---- 4. 套用轉換
+    with ctx.stage("套用轉換與輸出"):
+        aligned = transform_model(model, s, R, t)
+        write_model(aligned, run_dir / "sparse_aligned")
+        ds = run_dir / "dataset"
+        for im in aligned.images.values():
+            link_or_copy(und_img / im.name, ds / "images" / flat_name(im.name), allow_link=allow_link)
+        write_model_bin(dataclasses.replace(aligned, images={i: dataclasses.replace(im, name=flat_name(im.name))
+                                                             for i, im in aligned.images.items()}),
+                        ds / "sparse" / "0")
+    if not allow_link:
+        log.info("上游是匯入的 run：dataset/images 以複製方式輸出（不建立指向原資料夾的硬連結）")
+
+    # ---- 5. 相機高度、相機間距尺度檢查
+    C = {im.name: im.center() for im in aligned.images.values()}
+    heights = np.array([c[1] for c in C.values()])
+    min_h = P.min_camera_height_m
+    if mode == "charuco":
+        ctx.check("相機在桌面上方", float(np.median(heights)) > min_h,
+                  f"相機高度中位數 {np.median(heights):.3f} m"
+                  f"（範圍 {heights.min():.3f}–{heights.max():.3f} m，需 > {min_h} m）")
+    by: dict[str, dict[str, np.ndarray]] = {}
+    for name, c in C.items():
+        cam, g = name.split("/", 1)
+        by.setdefault(g, {})[cam] = c
+    cams = sorted({name.split("/", 1)[0] for name in C})
+    prof = (ctx.config.get("rig") or {}).get("profiles", {}).get(scene.profile or "", {})
+    meas = prof.get("baseline_measured_mm")             # configs/rig.yaml（標定時捲尺實測）
+    if len(cams) >= 2 and mode == "charuco":
+        d = [np.linalg.norm(v[cams[0]] - v[cams[1]]) * 1000 for v in by.values() if cams[0] in v and cams[1] in v]
+        base = float(np.median(d)) if d else float("nan")
+        stats["baseline_from_model_mm"] = base
+        if meas:
+            err = abs(base - float(meas)) / float(meas) * 100
+            lim = P.baseline_check_max_err_pct
+            stats.update({"baseline_measured_mm": float(meas), "baseline_err_pct": err})
+            ctx.check("相機間距尺度（獨立檢查）", err <= lim,
+                      f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm vs 實測 {float(meas):.1f} mm，"
+                      f"誤差 {err:.2f}%（≤ {lim}%）", warn_only=True)
+        else:
+            log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）")
+
+    outline_w = board_outline_world(board_cfg, origin_mode)        # 與上面 to_world 同一個原點
+    imwrite(run_dir / "align_check.jpg", draw_align_check(aligned, corners_w, outline_w, scene.crop.model_dump()))
+
+    M = np.eye(4)
+    M[:3, :3], M[:3, 3] = s * R, t
+    alignment = {"mode": mode, "origin": origin_mode, "units": "meter",
+                 "axes": "x = 板子 x、y = 朝上（垂直板面）、z = 板子 y", "s": s, "R": R, "t": t,
+                 "matrix_world_from_sfm": M, "board_to_yup": BOARD_TO_YUP, "input_run": up.name,
+                 **{k: stats.get(k) for k in ("square_err_pct", "resid_rms_mm", "baseline_err_pct",
+                                              "n_corners_triangulated")}}
+    write_json_atomic(run_dir / "alignment.json", alignment)
+    ms = model_stats(aligned)
+    stats.update({"camera_height_median_m": float(np.median(heights)),
+                  "camera_height_range_m": [float(heights.min()), float(heights.max())],
+                  "n_points3D": ms["n_points"], "mean_reproj_px": ms["mean_reproj_px"],
+                  "dataset_dir": "dataset", "sparse_aligned": "sparse_aligned"})
+    log.info(f"輸出：{ctx.paths.rel(ds)}（train --data-dir）、{ctx.paths.rel(run_dir / 'sparse_aligned')}、"
+             "align_check.jpg")
+    return stats
+
+
+STEP = StepDef("align", run, description="尺度與座標對齊（原 S9）")

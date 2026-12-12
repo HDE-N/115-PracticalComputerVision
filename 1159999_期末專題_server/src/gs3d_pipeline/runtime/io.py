@@ -1,22 +1,30 @@
-"""檔案讀寫：原子寫入（JSON / YAML / 文字）、numpy 等型別轉成可序列化的值、SHA-256。
+"""檔案讀寫：原子寫入（JSON / YAML / 文字 / CSV）、numpy 等型別轉成可序列化的值、SHA-256、硬連結或複製。
 
 原子寫入：先寫同資料夾的暫存檔再 os.replace，讀取端（前端、另一個步驟）不會讀到寫一半的檔案；
 中斷時最多留下 .tmp 檔，原檔不受影響。
 
+CSV（M2）：UTF-8 含 BOM、csv 模組預設的 \\r\\n 換行，與原資料夾 save_csv 寫出的檔案位元組相同
+（docs/data_contracts.md 第 9 節）。
+
 程式來源：
-  ① Python 標準函式庫 json、os.replace、tempfile、hashlib；PyYAML safe_dump / safe_load；NumPy（型別轉換）
-  ② to_builtin、load_yaml 的做法移植自原資料夾 common/core/io_utils.py
+  ① Python 標準函式庫 json、csv、io、os.replace、tempfile、hashlib、shutil.copy2；
+     PyYAML safe_dump / safe_load；NumPy（型別轉換）
+  ② to_builtin、load_yaml、save_csv、load_csv、link_or_copy 的做法移植自原資料夾 common/core/io_utils.py
+     （save_csv 改為原子寫入，內容不變；link_or_copy 加 allow_link）
   ③ 自行撰寫（原子寫入、sha256_file、append_jsonl）
 """
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import math
 import os
+import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +124,49 @@ def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
         while block := f.read(chunk):
             h.update(block)
     return h.hexdigest()
+
+
+def save_csv(path: Path, rows: Sequence[Mapping[str, Any]], fieldnames: Sequence[str] | None = None) -> None:
+    """寫 CSV（UTF-8 BOM）。fieldnames 省略時依各列出現的順序收集欄位；列中沒有的欄位寫空字串。"""
+    if fieldnames is None:
+        names: list[str] = []
+        for r in rows:
+            for k in r:
+                if k not in names:
+                    names.append(k)
+    else:
+        names = list(fieldnames)
+    buf = io.StringIO(newline="")
+    w = csv.DictWriter(buf, fieldnames=names)
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: to_builtin(v) for k, v in r.items()})
+    _atomic_write_bytes(Path(path), ("﻿" + buf.getvalue()).encode("utf-8"))
+
+
+def load_csv(path: Path) -> list[dict[str, str]]:
+    """讀 CSV（容許 BOM），每列是 {欄位: 字串}。"""
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def link_or_copy(src: Path, dst: Path, allow_link: bool = True) -> bool:
+    """建立硬連結（不佔額外空間）；跨檔案系統、不支援或 allow_link=False 時改為複製。回傳是否為硬連結。
+
+    dst 已存在時先刪除再建立（同原資料夾）。
+    """
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    if allow_link:
+        try:
+            dst.hardlink_to(src)
+            return True
+        except (OSError, NotImplementedError):
+            pass
+    shutil.copy2(src, dst)
+    return False
 
 
 def sha256_json(data: Any) -> str:

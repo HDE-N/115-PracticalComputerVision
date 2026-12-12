@@ -1,6 +1,6 @@
 """各步驟的實作與註冊表。
 
-M0 尚未移植任何步驟；M2 起依 PLAN.md 第 5 節加入（ingest、preprocess、sfm、align…）。
+M2：ingest、preprocess、sfm、align；M3 起依 PLAN.md 第 5 節加入其他步驟（train、cleanup…）。
 新增步驟的清單見 CONTRIBUTING.md 第 7 節。
 
 程式來源：
@@ -9,9 +9,10 @@ M0 尚未移植任何步驟；M2 起依 PLAN.md 第 5 節加入（ingest、prepr
 
 from __future__ import annotations
 
+from gs3d_pipeline.steps import align, ingest, preprocess, sfm
 from gs3d_pipeline.steps.base import StepDef
 
-REGISTRY: dict[str, StepDef] = {}
+REGISTRY: dict[str, StepDef] = {s.name: s for s in (ingest.STEP, preprocess.STEP, sfm.STEP, align.STEP)}
 
 
 def get_step(name: str) -> StepDef | None:

@@ -62,8 +62,10 @@ module = ["gs3d_pipeline.core.*", "gs3d_pipeline.config.*", "gs3d_pipeline.runti
 disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
-module = ["cv2.*", "torch.*", "gsplat.*", "scipy.*", "sklearn.*"]
+# GPU / 影像套件視為 Any：只檢查本套件自己的型別（torch、cv2 的型別註記會讓 mypy 很慢且誤報多）
+module = ["cv2.*", "torch.*", "gsplat.*", "scipy.*", "sklearn.*", "imageio_ffmpeg.*", "tensorly.*"]
 ignore_missing_imports = true
+follow_imports = "skip"
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

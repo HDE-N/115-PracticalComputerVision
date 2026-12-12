@@ -89,6 +89,14 @@ class ProjectPaths:
         q = Path(str(p)).expanduser()
         return q if q.is_absolute() else (self.workspace / q)
 
+    def ws_rel(self, p: Path) -> str:
+        """stats.json 記錄用的路徑：相對於工作區；不在工作區內時為絕對路徑（docs/data_contracts.md 第 8 節）。"""
+        p = Path(p)
+        try:
+            return p.relative_to(self.workspace).as_posix()
+        except ValueError:
+            return p.as_posix()
+
     def rel(self, p: Path) -> str:
         """log 用的短路徑：在專案內就相對於專案根目錄，否則相對於工作區，都不是時回傳絕對路徑。"""
         p = Path(p)

@@ -35,6 +35,7 @@ class StepDef:
     run: StepRun
     add_arguments: AddArguments | None = None     # 步驟專用的 CLI 參數
     description: str = ""
+    supports_dry_run: bool = False                # 支援 --dry-run（ctx.options.dry_run 時只組指令、不執行）
 
 
 def execute_step(step: StepDef, paths: ProjectPaths, scene: str, options: RunOptions, cfg: LoadedConfig,

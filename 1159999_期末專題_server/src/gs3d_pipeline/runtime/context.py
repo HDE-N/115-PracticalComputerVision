@@ -50,6 +50,7 @@ class RunOptions:
     force_latest: bool = False
     no_latest: bool = False
     overrides: tuple[str, ...] = ()       # --set KEY=VALUE（只記錄；套用在 config 載入時）
+    dry_run: bool = False                 # --dry-run：只組指令、檢查參數，不執行；不更新 latest（M2）
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -193,6 +194,11 @@ class StepContext:
         passed = self.checks.passed
         failed = self.checks.failed_names()
         latest_updated = False
+        if self.options.dry_run:
+            # dry-run 沒有執行處理，檢查只有參數名稱一類；未通過時步驟應已丟出例外
+            self.log.info(f"===== dry-run 完成（{total:.0f} s）：只組指令與檢查參數，沒有執行；latest.txt 不更新 =====")
+            self._close("dry_run", ExitCode.OK, total, False, error=None)
+            return ExitCode.OK
         if self.options.no_latest:
             if self.options.force_latest:
                 self.log.warning("同時指定 --no-latest 與 --force-latest：以 --no-latest 為準")
@@ -228,8 +234,9 @@ class StepContext:
         self.manifest.update(status=status, exit_code=int(code), latest_updated=latest_updated,
                              finished=datetime.now().isoformat(timespec="seconds"), error=error)
         write_manifest(self.run_dir, self.manifest)
+        messages = {"passed": "通過門檻", "failed": "未通過門檻", "dry_run": "dry-run（沒有執行）"}
         self.events.update_status(state=status, exit_code=int(code), stage=None,
-                                  message=error or ("通過門檻" if status == "passed" else "未通過門檻"))
+                                  message=error or messages.get(status, status))
         self.events.emit("run_end", status=status, exit_code=int(code), seconds=total, latest_updated=latest_updated)
 
     # ---------------------------------------------------------------- context manager
