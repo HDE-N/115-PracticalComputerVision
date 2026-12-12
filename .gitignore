@@ -1,35 +1,62 @@
-# 課程投影片（版權資料，不上傳）
+# 本倉庫只備份「程式碼、文件與設定檔」（2026-12-12 使用者決定）。
+# 所有程式的產出（output/、workspace/、run 資料夾、.ply / .splat / 影像 / 影片 / log、checkpoint）都只存在本機，不上傳。
+#
+# 做法：白名單。先忽略所有檔案，再列出要上傳的副檔名；最後再排除產出資料夾（排除規則寫在後面，優先於白名單）。
+# 要上傳新的檔案類型時，在「白名單」加一行；確認方式：git status --ignored
+
+# ---- 1. 預設全部忽略
+*
+# 資料夾本身不忽略（否則 git 不會進去看裡面的檔案）
+!*/
+
+# ---- 2. 白名單：程式碼、文件、設定
+!.gitignore
+!.gitattributes
+!.editorconfig
+!*.py
+!*.pyi
+!*.sh
+!*.md
+!*.yaml
+!*.yml
+!*.toml
+!*.cfg
+!*.ini
+!*.html
+!*.js
+!*.css
+!requirements*.txt
+!*.json
+
+# ---- 3. 程式產出與資料（不論副檔名都不上傳）
+**/output/
+**/workspace/
+**/data/
+**/runs/
+**/web/assets/
+**/site/
+**/logs/
+*.log
+
+# ---- 4. 其他不上傳
+# 課程投影片（版權資料）
 class_ppt/
-
-# Python
+# Python 快取、建置與測試產物
 __pycache__/
-*.py[cod]
 *.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .ipynb_checkpoints/
-
 # 虛擬環境
 .venv/
 venv/
 env/
-
-# IDE / 系統檔
+# IDE / 系統 / Claude Code 本機設定
 .vscode/
 .idea/
 .claude/
-Thumbs.db
-Desktop.ini
-.DS_Store
-
-# 原始照片：只保存在本機
-data/
-
-# 輸出中的預覽圖（去畸變對照、配對圖、點雲截圖、相機位置圖）：只保存在本機
-# 參數檔（yaml / npz / json / csv / log）與點雲（ply）照常上傳
-**/output/**/*.png
-1159999_期末專題/output/**/dense/
-1159999_期末專題/output/**/sparse*_txt/
-*.ply
-*.ply.vis
-*.bin
-*.db
-1159999_期末專題/output/
