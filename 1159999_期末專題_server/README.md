@@ -1,0 +1,91 @@
+# gs3d_pipeline — 桌上物體的 3D Gaussian Splatting 重建（伺服器端）
+
+從多台相機拍攝的影像（之後支援錄影）重建桌上物體的 3DGS 模型。流程：
+- **SfM**：COLMAP
+- **尺度與座標**：ChArUco 板，換成公尺、Y 朝上
+- **訓練**：gsplat
+- **清理、量測、網頁匯出**：網頁可旋轉、縮放觀看
+
+本專案是 `../1159999_期末專題/`（課程期末專題）伺服器端程式的重寫版，依正規開發規範撰寫（[CONTRIBUTING.md](CONTRIBUTING.md)）。
+- 原資料夾凍結，作為參考與驗收基準。
+- Pi 端的拍攝與標定程式仍在原資料夾。
+
+## 狀態
+
+| 階段 | 內容 | 狀態 |
+|------|------|------|
+| M0 | 專案骨架：設定驗證、run 管理、事件 / 狀態、CLI、測試框架 | **程式完成，待使用者驗收** |
+| M1 | 核心模組（幾何、COLMAP 模型、PLY / .splat、kNN、量測…）＋單元測試 | — |
+| M2 | 前段步驟：ingest、preprocess、sfm、align | — |
+| M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | — |
+| M4 | 一行執行整個流程、前端銜接（status / events / catalog） | — |
+| M5 | 實驗工具（SfM / 訓練設定比較） | — |
+| M6 | 錄影 / 大型資料集 | — |
+
+詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
+
+## 安裝（伺服器，conda 環境 gs3d）
+
+```bash
+conda activate gs3d
+cd ~/115-PracticalComputerVision/1159999_期末專題_server
+pip install -e ".[dev]"       # 套件本身 + 開發工具（pytest、ruff、mypy）；numpy / torch / gsplat / OpenCV 沿用環境中已安裝的版本
+gs3d --version
+gs3d doctor                   # 檢查 Python 套件、GPU、COLMAP、gsplat、ffmpeg、硬碟空間
+bash scripts/check.sh         # ruff lint、mypy、單元測試
+```
+
+`configs/rig.yaml`、`configs/board.yaml` 由原資料夾複製（Pi 重新標定後再複製一次）：
+
+```bash
+cp ../1159999_期末專題/config/rig.yaml ../1159999_期末專題/config/board.yaml configs/
+```
+
+COLMAP 在另一個 conda 環境（`colmap`），路徑寫在 `configs/pipeline.yaml` 的 `colmap.bin`。
+環境的完整安裝步驟見原資料夾的 `PATH.md`。
+
+## 使用
+
+```bash
+gs3d config check --scene box_001                  # 驗證設定（pipeline / params / board / rig / 場景），列出來源與 SHA-256
+gs3d config show  --scene box_001 --section params.cleanup   # 顯示合併後的設定
+gs3d runs list    --scene box_001                  # 列出工作區中的 run（--json 給程式讀）
+gs3d runs import  --from ../1159999_期末專題/output --scene box_001 --latest   # 匯入原資料夾的 run（唯讀連結）
+gs3d run <步驟> --scene box_001                     # 執行一個步驟（M2 起）
+```
+
+所有步驟共用的參數：
+
+| 參數 | 用途 |
+|------|------|
+| `--scene` | 場景名稱：`configs/scenes/<scene>.yaml` |
+| `--input-run` | 指定主要上游 run：名稱或路徑；預設讀 `latest.txt` |
+| `--force-latest` | 未通過門檻也更新 `latest.txt` |
+| `--no-latest` | 通過門檻也不更新 `latest.txt`（實驗用） |
+| `--set KEY=VALUE` | 只在本次覆寫設定，例：`--set params.cleanup.max_scale_m=0.05` |
+
+結束碼：0 通過門檻（或 `--force-latest` 採用）；2 未通過門檻；1 執行錯誤（含設定錯誤、指令參數錯誤）；130 使用者中斷。
+
+## 目錄
+
+```
+configs/          設定：pipeline.yaml（工具）、params.yaml（參數與門檻）、board.yaml、rig.yaml、scenes/
+src/gs3d_pipeline 套件：core / config / runtime / adapters / steps / pipeline / cli
+tests/            unit / gpu / parity 測試
+tools/            實驗工具（M5）
+web/              網頁檢視器（M3）
+docs/             architecture.md、data_contracts.md、migration.md、steps/
+scripts/check.sh  靜態檢查與測試
+workspace/        （不上傳）data/raw、runs/
+```
+
+新場景：複製 `configs/scenes/_template_tabletop.yaml`，改檔名與 `name`，再修改 `crop` 與 `measured`。
+
+## 文件
+
+- [PLAN.md](PLAN.md)：計劃與各階段狀態
+- [CONTRIBUTING.md](CONTRIBUTING.md)：開發規範
+- [docs/architecture.md](docs/architecture.md)：架構與執行流程
+- [docs/data_contracts.md](docs/data_contracts.md)：run 資料夾的檔案格式
+- [docs/migration.md](docs/migration.md)：與原資料夾的對照
+- [CHANGELOG.md](CHANGELOG.md)、[NOTICE.md](NOTICE.md)（第三方套件與方法）

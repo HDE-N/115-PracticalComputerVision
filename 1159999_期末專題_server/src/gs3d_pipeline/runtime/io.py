@@ -1,0 +1,113 @@
+"""檔案讀寫：原子寫入（JSON / YAML / 文字）、numpy 等型別轉成可序列化的值、SHA-256。
+
+原子寫入：先寫同資料夾的暫存檔再 os.replace，讀取端（前端、另一個步驟）不會讀到寫一半的檔案；
+中斷時最多留下 .tmp 檔，原檔不受影響。
+
+程式來源：
+  ① Python 標準函式庫 json、os.replace、tempfile、hashlib；PyYAML safe_dump / safe_load；NumPy（型別轉換）
+  ② to_builtin、load_yaml 的做法移植自原資料夾 common/core/io_utils.py
+  ③ 自行撰寫（原子寫入、sha256_file、append_jsonl）
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+
+
+def to_builtin(obj: Any) -> Any:
+    """把 numpy、Path、tuple 等轉成 JSON / YAML 可以寫的型別；NaN / inf 轉成 None。"""
+    if isinstance(obj, Mapping):
+        return {str(k): to_builtin(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [to_builtin(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return to_builtin(obj.tolist())
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        v = float(obj)
+        return None if math.isnan(v) or math.isinf(v) else v
+    if isinstance(obj, Path):
+        return obj.as_posix()
+    return obj
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        Path(tmp).replace(path)                        # 同一檔案系統內的 rename：原子操作（os.replace）
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    text = json.dumps(to_builtin(data), ensure_ascii=False, indent=2, allow_nan=False)
+    write_text_atomic(path, text + "\n")
+
+
+def write_yaml_atomic(path: Path, data: Any) -> None:
+    text = yaml.safe_dump(to_builtin(data), allow_unicode=True, sort_keys=False)
+    write_text_atomic(path, text)
+
+
+def read_json(path: Path) -> Any:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def read_json_or(path: Path, default: Any) -> Any:
+    """讀 JSON；檔案不存在時回傳 default（格式錯誤照常丟出例外）。"""
+    p = Path(path)
+    return read_json(p) if p.exists() else default
+
+
+def load_yaml(path: Path) -> Any:
+    """讀 YAML（容許 UTF-8 BOM）；空檔回傳 {}。"""
+    with open(path, encoding="utf-8-sig") as f:
+        data = yaml.safe_load(f)
+    return {} if data is None else data
+
+
+def append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
+    """在 JSON Lines 檔尾加一行（一次寫入完整的一行並 flush）。"""
+    line = json.dumps(to_builtin(record), ensure_ascii=False, allow_nan=False) + "\n"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line)
+        f.flush()
+
+
+def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(chunk):
+            h.update(block)
+    return h.hexdigest()
+
+
+def sha256_json(data: Any) -> str:
+    """資料的雜湊（鍵排序後的 JSON），用來辨識兩次執行的設定是否相同。"""
+    text = json.dumps(to_builtin(data), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

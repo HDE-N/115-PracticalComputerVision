@@ -1,6 +1,21 @@
 # 計劃書：伺服器端程式獨立為 `1159999_期末專題_server`
 
-> 狀態：**草案（2026-12-12），等待使用者同意後才開始寫程式**。
+> 狀態：**使用者同意（2026-12-12）。M0 程式與測試已寫好，等待使用者安裝、執行驗收**（第 5 節 M0 的驗收欄）。
+> M0 實作時與本計劃的差異（2026-12-12）：
+> - 分層順序定為 `core → runtime → config → adapters → steps → pipeline → diagnostics → cli`：config 需要 runtime 的例外與檔案讀寫，
+>   所以 runtime 在 config 之下；StepContext 收到的設定是 dict，不 import config。
+> - 不使用 `ruff format`（只用 ruff lint）：自動格式化會把對齊的行內中文註解改成單一空格，影響可讀性。
+> - 沒有 `CheckFailed` 例外：未達門檻不是例外，由 `ctx.check()` 記錄、`ctx.finish()` 回傳結束碼 2（同原資料夾）。
+> - 設定錯誤訊息指出**鍵的路徑與來源檔案**（YAML 行號 pydantic 無法取得）。
+> - CLI 的參數錯誤結束碼為 1（argparse 預設 2，會和「未達門檻」混淆）。
+>
+> 第 7 節的決定：
+> 1. 套件名稱固定為 `gs3d_pipeline`（CLI `gs3d`）；
+> 2–4. 使用者沒有提出異議，採用建議值：工作區 `workspace/`、rig.yaml / board.yaml 複製到 `configs/`、gs3d 環境安裝 pydantic / pytest / ruff / mypy；
+> 5. Pi 端錄影模式另開 `1159999_期末專題_pi/`（M6 時做）；
+> 6. 原資料夾的文件不改，直接在本資料夾寫新的 README.md、CLAUDE.md。
+> 另：2026-12-12 使用者授權 Claude 處理 git。倉庫根目錄 `.gitignore` 改為白名單（只上傳程式碼、文件、設定檔），
+> 所有程式產出（含 ply）不再上傳，原本已追蹤的 output 已從 git 移除（本機保留），已 push（d97657b）。
 > 來由（2026-12-12 使用者）：「將 server 端的程式碼分離出來，放到 ./1159999_期末專題_server；請按正規的開發規範撰寫與維護程式碼，
 > 可以參考原資料夾的程式，原資料夾的程式碼與大框架就不改了」。
 
@@ -42,17 +57,17 @@
 | 項目 | 規範 |
 |------|------|
 | 專案結構 | src layout（`src/<套件>/`）+ `pyproject.toml`（PEP 621），以 `pip install -e .` 安裝。CLI 為 `pyproject` 的 entry point，不再以 `sys.path.insert` 執行腳本 |
-| 分層與依賴方向 | `core`（純計算，不碰 run 資料夾、不呼叫子行程）→ `adapters`（COLMAP / gsplat / ffmpeg 等外部工具）→ `steps`（各步驟）→ `pipeline`（流程）→ `cli` / `api`。下層不能 import 上層，以測試檢查 |
-| 型別 | 所有函式都寫型別註記；`core` 與 `runtime` 以 mypy 檢查 |
-| 風格 | ruff（lint + format，行長 120）。識別字用英文；註解、log、使用者訊息用繁體中文（沿用原規則） |
-| 錯誤處理 | 自訂例外階層：`ConfigError`、`InputError`、`ExternalToolError`、`CheckFailed`。CLI 統一轉成結束碼：0 通過、2 未過門檻、1 執行錯誤。函式庫內不呼叫 `sys.exit` |
+| 分層與依賴方向 | `core`（純計算，不碰 run 資料夾、不呼叫子行程）→ `runtime`（run 資料夾、事件、子行程）→ `config`（設定）→ `adapters`（COLMAP / gsplat / ffmpeg 等外部工具）→ `steps`（各步驟）→ `pipeline`（流程）→ `cli` / `api`。下層不能 import 上層，以測試檢查（`tests/unit/test_layering.py`） |
+| 型別 | 所有函式都寫型別註記；`core`、`config`、`runtime` 以 mypy 檢查（`disallow_untyped_defs`） |
+| 風格 | ruff lint（行長 120，中文字以 2 格計）；不使用 ruff format（保留對齊的行內註解）。識別字用英文；註解、log、使用者訊息用繁體中文（沿用原規則） |
+| 錯誤處理 | 自訂例外階層：`ConfigError`、`InputError`、`ExternalToolError`、`RunStateError`。CLI 統一轉成結束碼：0 通過、2 未過門檻、1 執行錯誤（含參數錯誤）、130 使用者中斷。未達門檻不是例外。函式庫內不呼叫 `sys.exit` |
 | 日誌 | 函式庫只用 `logging`，不用 `print`。每個 run 有以下三種輸出：<br>• `run.log`：給人看<br>• `events.jsonl`：給前端與程式讀；每行一個事件，記錄階段開始 / 結束、進度、檢查結果<br>• `status.json`：目前狀態，原子寫入 |
-| 設定 | 仍用 YAML，但以 pydantic 2 的 schema 驗證。<br>• 未知的鍵、型別錯誤在執行前就報錯，並指出是哪一行設定<br>• `--set` 覆寫也要通過驗證<br>• 每個 run 存 `config_used.yaml` 與設定的雜湊值 |
+| 設定 | 仍用 YAML，但以 pydantic 2 的 schema 驗證。<br>• 未知的鍵、型別錯誤在執行前就報錯，並指出鍵的路徑與來源檔案<br>• `--set` 覆寫也要通過驗證<br>• 每個 run 存 `config_used.yaml` 與設定的雜湊值 |
 | 資料契約 | 每個 run 資料夾都有 `manifest.json`，內容包括：<br>• schema 版本、步驟、場景、上游 run<br>• 程式版本與 git commit、外部工具版本<br>• 設定雜湊、開始 / 結束時間<br>另有 `stats.json`、`checks.json`、`timing.json`。欄位寫在 `docs/data_contracts.md`。<br>**第 1 版與原資料夾的欄位相容**，所以原資料夾的 run 可以直接當輸入（見第 4 節「匯入」） |
 | 檔案寫入 | JSON / YAML 一律先寫暫存檔再改名（原子寫入），中斷時不會留下寫一半的檔案。外部指令以 list 傳入，不用 `shell=True`。路徑用 `pathlib`，不寫死家目錄 |
 | 測試 | 用 pytest：<br>• `tests/unit/`：合成資料、只用 CPU、幾秒內跑完<br>• `@pytest.mark.gpu`：需要 GPU<br>• `@pytest.mark.parity`：需要原資料夾的 box_001 輸出，比對數值<br>• `scripts/check.sh`：一次執行 ruff、mypy、pytest（不含 parity） |
 | 程式來源 | 沿用原規則：<br>• 每個模組的 docstring 都有「程式來源」①②③<br>• 引用的段落加 `# [引用]`<br>• 移植自原資料夾的模組另註明原檔名<br>• 第三方套件與方法的總表放在 `NOTICE.md`（名稱、版本、授權、用途） |
-| 版本 | 語意化版本 `0.x.y`，修改紀錄寫在 `CHANGELOG.md`（Keep a Changelog 格式）。不自行 commit / push |
+| 版本 | 語意化版本 `0.x.y`，修改紀錄寫在 `CHANGELOG.md`（Keep a Changelog 格式）。git 由 Claude 處理（2026-12-12 授權）：commit 訊息「民國年月日 說明」，不 force push |
 | 依賴 | 執行用：沿用 gs3d 環境既有的 numpy、scipy、opencv、torch、gsplat、PyYAML，另加 **pydantic 2**。<br>開發用：pytest、ruff、mypy。<br>新增任何依賴前先寫進本表並問使用者 |
 
 ## 3. 目錄結構（預定）
@@ -71,13 +86,16 @@
 │   ├── params.yaml        各步驟參數與門檻（數值同原資料夾）
 │   ├── board.yaml、rig.yaml（自原資料夾複製，記錄來源與 SHA-256）
 │   └── scenes/            box_001.yaml、_template_tabletop.yaml
-├── src/gs3d_pipeline/     （套件名稱待決定，見第 7 節）
+├── src/gs3d_pipeline/     （套件名稱 2026-12-12 使用者決定）
 │   ├── cli.py             指令：gs3d run <步驟>、gs3d pipeline、gs3d config check、gs3d runs list / import、gs3d catalog
+│   ├── diagnostics.py     gs3d doctor（環境檢查）
 │   ├── config/            schema.py（pydantic）、loader.py（載入、合併場景覆寫、--set）
-│   ├── runtime/           run.py（run 資料夾、latest、manifest）、events.py、checks.py、errors.py、logging.py
+│   ├── runtime/           paths、layout（步驟清單）、io（原子寫入）、run（run 資料夾、latest、匯入）、manifest、events、
+│   │                      checks、logs、commands（子行程）、errors、context（StepContext）
 │   ├── core/              geometry、colmap_model（TXT / BIN 讀寫）、gs_ply、splat、knn、views、measure、pointcloud、charuco、images、plots
 │   ├── adapters/          colmap.py（指令、-h 參數檢查、GPU 退回 CPU）、gsplat.py（simple_trainer 指令、輸出解析）、ffmpeg.py（M6）
-│   ├── steps/             ingest、preprocess、sfm、align、train、cleanup、evaluate、dense、export（每個步驟一個類別，介面相同）
+│   ├── steps/             base.py（StepDef、execute_step）、ingest、preprocess、sfm、align、train、cleanup、evaluate、dense、export
+│   │                      （每個步驟一個 StepDef，介面相同：run(ctx, cfg, args) -> stats）
 │   ├── pipeline/          registry.py（步驟清單與相依）、runner.py（依序執行、從中間開始、未過門檻即停止）
 │   └── api/               （M4，選用）唯讀查詢 + 送出工作的 HTTP 介面
 ├── tools/                 實驗工具：sfm_sweep.py、train_sweep.py（不屬於正式流程）
