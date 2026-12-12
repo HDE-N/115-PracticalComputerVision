@@ -1,0 +1,122 @@
+# 各步驟參數與品質門檻
+# 數值沿用原資料夾 ../1159999_期末專題/config/params.yaml（2026-12-12）；差異見 docs/migration.md 第 3 節。
+# 結果未達門檻時不會更新 latest.txt；請先找原因，不要直接放寬門檻（門檻改動需使用者同意並記錄在 CHANGELOG）。
+# 場景可在 configs/scenes/<scene>.yaml 的 params_override 覆寫。
+# 鍵的型別與範圍：src/gs3d_pipeline/config/schema.py。
+
+ingest:                       # 匯入
+  raw_root: data/raw          # 匯入目的地：<raw_root>/<scene>/<session>/（相對於工作區）
+  link_mode: hardlink         # hardlink：硬連結（失敗時自動改為複製）| copy：一律複製
+  require_all_cams: true      # 每組都要有所有相機的影像
+  decode_check: true          # 以 OpenCV 完整解碼每張影像，確認可讀且尺寸 = session.json 的解析度
+  max_skew_ms: 20             # 同組時間差上限
+  min_skew_ok_ratio: 0.95     # 時間差合格的組比例
+  require_calib_match: true   # 解析度、設定檔、每組讀回的對焦值必須與 rig.yaml 的標定值相同
+  workers: 8                  # 同時檢查幾張影像（SHA-256 與解碼）
+  contact_sheet: true         # 產生縮圖總覽 contact_sheet_pNN.jpg
+  contact_thumb_width: 320    # 總覽中每張縮圖的寬度（px）
+  contact_groups_per_page: 60 # 每頁總覽的組數
+
+preprocess:                   # 前處理
+  thumb_width: 640            # 計算清晰度時把影像縮到此寬度
+  blur_abs_min: 15.0          # Laplacian 變異數絕對下限（縮圖上計算）
+  blur_rel_ratio: 0.35        # 低於「該相機中位數 × 此比例」視為模糊
+  group_reject_bad: 1         # 同一組中不合格影像 >= 此數就整組剔除
+  dedupe_min_diff: 1.5        # 與上一個保留組的平均灰階差 < 此值視為重複按到（0 = 不檢查）
+  saturated_max_ratio: 0.05   # 過曝像素比例上限（只標記，不剔除）
+  dark_mean_min: 25           # 平均亮度下限（只標記，不剔除）
+  reject_flagged: true        # 剔除 Pi 端標記為「待重拍」的組
+  min_keep_ratio: 0.8         # 保留比例門檻
+
+sfm:                          # SfM 位姿估計
+  min_registered_ratio: 0.95  # 註冊成功的影像比例
+  max_mean_reproj_px: 1.0     # 平均重投影誤差（同 COLMAP model_analyzer）
+  require_single_model: true  # 只產生 1 個模型
+  use_rig: true               # 以 rig.yaml 的外參固定同一組影像的相對位姿（場景可覆寫）
+  rig_check: true             # 以同組 cam0 / cam1 的兩視幾何檢查 rig.yaml 外參是否仍符合
+  rig_check_max_rot_deg: 2.0  # 各組相對旋轉與 rig.yaml 的差異中位數上限
+  rig_check_max_dir_deg: 3.0  # 各組平移方向與 rig.yaml 的差異中位數上限
+                              # use_rig: true 時外參不一致 = 門檻失敗；false 時只警告
+
+sfm_sweep:                    # SfM 設定實驗（不是門檻，sfm / align 的 latest.txt 不變）
+  presets: [default, feat16k, affine_dsp, guided, global, hq]   # 依序執行的設定組（pipeline.yaml colmap.presets）
+  ref_preset: default         # 比較基準
+  compare_latest: true        # 比較表另列既有的 sfm / align latest
+  min_free_gb: 10             # 每組開始前確認硬碟剩餘空間
+
+align:                        # 尺度與座標對齊（mode: charuco）
+  min_views: 3                # 角點至少被幾張影像看到才三角化
+  max_corner_reproj_px: 2.0   # 三角化角點的重投影誤差上限
+  min_corners: 8              # 至少幾個角點才能求相似轉換
+  max_square_err_pct: 1.0     # 重建出的方格邊長 vs 實際值
+  max_rms_mm: 1.5             # 角點對齊殘差 RMS
+  max_images: 300             # 最多用幾張影像偵測 ChArUco
+  detect_workers: 8           # 同時偵測幾張影像
+  baseline_check_max_err_pct: 2.0   # （只警告）同組 cam0–cam1 距離 × 對齊尺度 vs 實測相機間距
+  min_camera_height_m: 0.0    # （防呆）相機中心高度中位數必須高於板子平面
+
+train:                        # 3DGS 訓練（測試視角 = 每 test_every 張取 1 張，不參與訓練）
+  max_minutes: 30             # 訓練時間上限（gsplat 記錄的純訓練時間）
+  psnr_min: 25.0              # 測試視角 PSNR 下限
+  ssim_min: 0.85              # 測試視角 SSIM 下限
+  lpips_max: 0.25             # 測試視角 LPIPS（AlexNet）上限
+  coord_check_min_ratio: 0.8  # （只警告）高斯中心落在稀疏點範圍內的比例；太低代表座標被改動
+  progress_every_s: 60        # 訓練中每幾秒在終端機印一次進度
+
+sweep:                        # 訓練設定實驗（不是門檻，不更新 train 的 latest.txt）
+  presets: [baseline, mcmc, bilagrid, rbkgd, absgrad, depth, poseopt, long]   # 依序執行的設定組（pipeline.yaml trainer.presets）
+  ref_preset: baseline        # 比較基準
+  opaque_alpha: 0.99          # 不透明區域 = 裁切後渲染 alpha > 此值的像素
+  mask_mode: intersect        # intersect = 所有參與比較的組都不透明的像素（公平）| ref = 只用基準組的不透明區域（只供對照）
+  compare_views: 3            # 每組對照圖的測試視角數
+  eval_scales: [1.0, 0.5, 0.25]   # 物體區域比較的尺度（測試視角縮小為此倍率再比較）；1.0 一定會算
+  min_free_gb: 20             # 每組訓練前確認硬碟剩餘空間
+
+cleanup:                      # 清理（順序：裁切 → 不透明度 → 尺度 → 統計式離群點；裁切範圍在場景檔的 crop）
+  min_opacity: 0.005          # 不透明度下限（sigmoid 後）
+  max_scale_m: 0.5            # 單顆高斯最大軸長上限（公尺）
+  sor_neighbors: 20           # 統計式離群點濾除：鄰居數
+  sor_std_ratio: 2.0          # 統計式離群點濾除：鄰居平均距離 > 全體平均 + n·σ 的刪除
+  sor_protect_sigma: 3.0      # 尺寸保護：鄰居平均距離 ≤ 此倍數 × 自身最大軸長的不刪（0 = 不保護）
+  knn_chunk: 1024             # GPU kNN 每批查詢點數（OOM 時改小）
+  knn_radius_m: 0.01          # GPU kNN 第一輪候選範圍（只影響速度，結果一律精確）
+  knn_verify_samples: 2000    # （只警告）隨機抽樣幾點與暴力法比對（0 = 不比對）
+  max_psnr_drop_db: 0.3       # （只警告）不透明區域 PSNR 清理前後的下降上限（2026-12-03 使用者同意的定義）
+  opaque_alpha: 0.99          # 「不透明區域」的定義：清理後 alpha > 此值的像素
+  below_crop_band_m: 0.05     # （診斷）裁切框底面下方此距離內被裁掉的高斯
+  crop_edge_band_m: 0.01      # （只警告）裁切框側面 / 頂面內側此寬度內的高斯，視為「被裁切框切到」
+  crop_edge_min_height_m: 0.02  # 只看桌面以上此高度的高斯
+  crop_edge_max_ratio: 0.01   # 任一面被切到的比例超過此值時警告
+  render_views: 4             # 檢查圖中「實拍 | 清理前 | 清理後」的測試視角張數
+
+evaluate:                     # 評估（輸入：cleanup 的 cleaned.ply）
+  max_dim_err_pct: 3.0        # 物體尺寸誤差門檻（%）：與場景檔 measured.object_dims_mm 比較（排序後逐一比）
+                              # object_dims_mm 為 null 時跳過此門檻並警告
+  object_min_alpha: 0.5       # 量測只用不透明度 ≥ 此值的高斯
+  object_min_height_m: 0.01   # 只用桌面以上此高度的高斯
+  table_y_m: 0.0              # 桌面高度（align 後板子平面 = y 0）；板子有厚度時在場景檔覆寫（box_001：−0.0024）
+  grid_cell_m: 0.005          # 俯視格點大小
+  grid_min_count: 3           # 每格至少幾顆高斯才算有東西
+  dim_percentile: [0.5, 99.5] # 長、寬、高取此百分位範圍
+  list_components: 5          # log 與 components.csv 列出前幾大的物體
+
+dense:                        # 稠密重建（幾何參考，不是 evaluate 的門檻）；量測參數沿用上面的 evaluate
+  min_points_in_crop: 100000  # （門檻）場景 crop 內的稠密點數
+  max_dim_diff_pct: 3.0       # （只警告）稠密點量到的物體長寬高 vs evaluate（3DGS）量測的最大差
+  board_plane_max_offset_mm: 2.0   # （只警告）板子範圍內稠密點的 y 中位數
+  board_margin_m: 0.01        # 板子平面統計：板子外框向內縮此距離
+  board_band_m: 0.02          # 板子平面統計：只用 |y| < 此值的點
+  nn_radius_m: 0.01           # GPU 最近鄰第一輪的候選外擴距離（只影響速度）
+  compare_views: 3            # dense_compare.jpg 的測試視角數
+  mesh_sample_mm: 0.7         # 網格明暗圖的取樣間距（只影響圖）
+  keep_depth_maps: true       # 保留 dense/stereo/ 的深度圖、法向量圖（約 6 GB）
+
+export:                       # 網頁匯出（輸入：cleanup 的 cleaned.ply）
+  max_size_mb: 100            # 網頁模型檔大小上限（門檻）
+  sort_by_importance: true    # .splat 依重要度排序（大且不透明的在前）
+  web_dir: web                # 網頁資料夾（相對於專案根目錄）；模型放在 <web_dir>/assets/<scene>.splat、<scene>.json
+  max_pos_err_m: 1.0e-6       # （門檻）.splat 讀回後位置與 cleaned.ply 的最大差
+  max_color_err: 0.5          # （門檻）讀回的 RGBA 與原值最大差
+  render_views: 4             # 檢查圖「實拍 | cleaned.ply | .splat」的測試視角張數
+  splat_alpha_threshold: 5    # 網頁載入時忽略 alpha < 此值（0–255）的高斯
+  site: true                  # 另外輸出可直接部署的靜態網站 run_*/site/

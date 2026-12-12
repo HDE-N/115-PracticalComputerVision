@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gs3d-pipeline"
+dynamic = ["version"]
+description = "桌上物體的 3D Gaussian Splatting 重建流程（伺服器端）"
+readme = "README.md"
+requires-python = ">=3.10"
+# numpy / PyTorch / gsplat / OpenCV 版本與 CUDA 相關，已在 gs3d 環境安裝；這裡只列不會改動它們的需求
+dependencies = [
+    "numpy>=1.26,<2",
+    "pyyaml>=6",
+    "pydantic>=2.5,<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "types-PyYAML",
+]
+
+[project.scripts]
+gs3d = "gs3d_pipeline.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "gs3d_pipeline.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["src", "tests", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",   # 中文註解與訊息的全形標點
+    "PTH123",                       # open()：與 Path.open 等價，保留常見寫法
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["gs3d_pipeline"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["gs3d_pipeline.core.*", "gs3d_pipeline.config.*", "gs3d_pipeline.runtime.*"]
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["cv2.*", "torch.*", "gsplat.*", "scipy.*", "sklearn.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "gpu: 需要 CUDA GPU",
+    "parity: 需要原資料夾 ../1159999_期末專題/output 的 box_001 結果",
+]

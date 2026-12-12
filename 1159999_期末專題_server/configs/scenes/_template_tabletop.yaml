@@ -1,0 +1,52 @@
+# 場景範本：桌上的物體（錄影或拍照）
+# 數值沿用原資料夾 ../1159999_期末專題/config/scenes/_template_tabletop.yaml（2026-12-12）。
+# 使用方式：複製本檔並改名（例：table_001.yaml），修改 name、description、crop、measured，其他先用預設值。
+# 本檔只放「每個場景不同」的設定；共用參數與門檻在 params.yaml，工具指令在 pipeline.yaml。
+# 以 _ 開頭的檔案是範本：gs3d config check --all 不會檢查它（name 還沒改，直接載入會報錯）。
+
+name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
+type: object                  # object（物體）| room（教室）| outdoor（建築外觀）
+profile: object               # 對焦設定檔：rig.yaml 的 profiles（內參要在同一解析度、同一對焦值下標定）
+description: 桌上的物體
+
+align:                        # 尺度與座標對齊
+  mode: charuco               # charuco：以桌上的 ChArUco 板定義公尺尺度與水平面 | none：不對齊
+  origin: board_center        # 原點：board_center（板子中心）| board_corner（板子第一個角點）
+
+crop:                         # cleanup 裁切範圍（對齊後座標，公尺）：要包住桌上所有物體，cleanup 會檢查邊界上有沒有被切到的高斯
+  min: [-0.60, -0.03, -0.60]  # y 下限低於桌面約 3 cm：3DGS 常把桌面重建在 y = −1~−2 cm（box_001）
+  max: [ 0.60,  0.40,  0.60]  # 依桌面大小與最高的物體調整
+
+measured:                     # 實際量測，evaluate 用來驗收尺寸
+  object_dims_mm: null        # 目前只量最大的一個物體：[長, 寬, 高]（mm，順序不限）；null = 跳過尺寸門檻（只警告）
+
+params_override:              # 覆寫 params.yaml（只寫和預設不同的項目）
+  sfm:
+    use_rig: false            # 錄影時兩台 USB 相機沒有硬體同步（同一時刻的影格最多差約 17 ms），移動中不能用 rig 約束
+  evaluate:
+    table_y_m: -0.0024        # 桌面高度（公尺）：ChArUco 板平放在桌上時，板面 y = 0、桌面約低 2.4 mm（box_001 以 dense 量到）
+  # 待決定（原資料夾 REFACTOR_PLAN §6）：
+  #   train.max_minutes：新資料集「時間不限」，是否改成只警告由使用者決定；未決定前沿用 params.yaml。
+  #   train.psnr_min：錄影資料的門檻由使用者決定。
+
+viewer:                       # 網頁檢視器的初始視角（對齊後座標，公尺）
+  camera_up: [0, 1, 0]
+  position: [0.70, 0.50, 0.70]
+  look_at: [0.0, 0.03, 0.0]
+
+capture_plan: |
+  拍攝前
+  1. 對焦與相機參數調整後固定，之後不能再改；內參要在同一解析度、同一對焦值下標定（RMS < 0.5 px）。
+  2. 照明要穩定、明亮、均勻；避開窗戶直射與會變的燈。
+  3. ChArUco 板平放在桌面中間附近，不被物體遮住；物體與板子在拍攝期間都不能移動。
+  4. 白色 / 無紋理 / 反光的物體：在不影響量測的地方放有紋理的東西（報紙、貼紙）。
+  5. 量好每個物體的長、寬、高（mm），填入本檔的 measured。
+  6. 錄影前、錄影後各拍幾張標定板，確認內參沒有變。
+  錄影
+  7. 保存原始 MJPEG，不要重新壓縮。
+  8. 慢慢移動：每秒不超過約 10–15 cm，轉彎更慢（捲簾快門，移動快會變形與模糊）。
+  9. 繞桌子 3 圈以上，低、中、高三種俯角；圈與圈之間要重疊，最後回到起點。
+  10. 每個物體都要從四周與上方拍到；板子盡量常入鏡。
+  11. 拍攝期間不能有人、電線、物體移動。
+  拍攝後
+  12. 把原始影片整份傳到伺服器，由伺服器挑最清晰的影格（M6）。

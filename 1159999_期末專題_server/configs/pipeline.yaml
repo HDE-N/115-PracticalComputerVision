@@ -1,0 +1,129 @@
+# 工具與指令設定：每個步驟使用的外部工具與參數
+# 數值沿用原資料夾 ../1159999_期末專題/config/pipeline.yaml（2026-12-12）；結構差異見 docs/migration.md 第 3 節。
+# 換工具（例：COLMAP 換 GLOMAP、gsplat 換其他訓練器）只改本檔與 adapters/，步驟程式不變。
+# 鍵的型別與範圍：src/gs3d_pipeline/config/schema.py（拼錯的鍵會在執行前報錯）。
+
+python: null                           # 執行 gsplat 的 Python；null = 執行 gs3d 的同一個 Python（gs3d 環境）
+
+colmap:                                # sfm 位姿估計、dense 稠密重建
+  bin: ~/miniconda3/envs/colmap/bin/colmap   # COLMAP 4.2.1（conda-forge CUDA 版）
+  use_gpu: auto                        # auto：每一步（SIFT、配對、mapper 的 BA）各自先用 GPU，該步失敗時才改用 CPU | true | false（一律 CPU）
+  camera_model_calibrated: FULL_OPENCV # 有標定結果（rig.yaml）時使用（k1 k2 p1 p2 k3 k4 k5 k6）
+  camera_model_uncalibrated: OPENCV    # 沒有標定結果時讓 COLMAP 自行估計內參
+  # 是否使用 rig 在 params.yaml 的 sfm.use_rig（可依場景覆寫）
+  matcher: auto                        # auto：object 場景 exhaustive、room 場景 sequential | exhaustive | sequential
+  sequential_overlap: 10               # sequential 配對的前後組數（產生「前後 N 組 × 所有相機」的配對清單，用 matches_importer 配對）
+  vocab_tree_path: null                # sequential 配對的迴路偵測詞彙樹（.bin），null = 不做迴路偵測
+  mapper: incremental                  # incremental：COLMAP mapper（Schönberger & Frahm 2016，box_001 已驗證）
+                                       # global：COLMAP 4 的 global_mapper（GLOMAP，Pan et al. 2024）
+  # 以下參數依 mapper 種類分開（名稱以 COLMAP 4.2.1 `colmap mapper -h` / `colmap global_mapper -h` 確認，2026-12-03）
+  mapper_gpu_args:                     # use_gpu 為 auto / true 時加入；Ceres 沒有編入 CUDA 時 COLMAP 會自動改用 CPU
+    incremental: ["--Mapper.ba_use_gpu", "1"]
+    global: ["--GlobalMapper.gp_use_gpu", "1", "--GlobalMapper.ba_ceres_use_gpu", "1"]
+  mapper_cpu_args:                     # use_gpu: false，或 GPU 失敗後重跑時
+    incremental: ["--Mapper.ba_use_gpu", "0"]
+    global: ["--GlobalMapper.gp_use_gpu", "0", "--GlobalMapper.ba_ceres_use_gpu", "0"]
+  mapper_args_calibrated:              # 有標定結果時固定內參
+    incremental:
+      ["--Mapper.ba_refine_focal_length", "0", "--Mapper.ba_refine_principal_point", "0",
+       "--Mapper.ba_refine_extra_params", "0",
+       # COLMAP 會把 |畸變參數| > max_extra_param（預設 1）的相機視為估計失敗、不三角化任何點；
+       # 這個檢查是給「自行估計」的內參用的，標定值 k2 ≈ -1.0、k3 ≈ 1.5 是合理的，固定內參時關掉
+       "--Mapper.max_extra_param", "1e9"]
+    global:
+      ["--GlobalMapper.ba_refine_focal_length", "0", "--GlobalMapper.ba_refine_principal_point", "0",
+       "--GlobalMapper.ba_refine_extra_params", "0"]
+  mapper_args_rig:                     # 使用 rig 時固定相機間相對位姿
+    incremental: ["--Mapper.ba_refine_sensor_from_rig", "0"]
+    global: ["--GlobalMapper.refine_sensor_from_rig", "0"]
+  extra_args:                          # 各指令的額外參數（鍵 = COLMAP 指令名稱；matcher 套用到所有配對指令）
+    feature_extractor: []
+    matcher: []
+    mapper: []
+    global_mapper: []
+    image_undistorter: []
+  # SfM 設定組：preset 選用哪一組；sfm_sweep 依序比較多組
+  #   feature_extractor / matcher / mapper_args：加在該指令後面的額外參數
+  #   feature_gpu: false：該組的特徵選項 COLMAP 的 GPU SIFT 不支援，特徵擷取改用 CPU（配對、重建照常先用 GPU）
+  #   mapper_kind：incremental | global（覆寫上面的 colmap.mapper）
+  #   執行前會以 `colmap <指令> -h` 自動比對參數名稱，不符就停止
+  preset: default                      # default = 第 1 版設定（box_001 的 S8 latest）
+  presets:
+    default: {}                        # 對照組
+    feat16k:                           # 每張影像的 SIFT 特徵上限 8192 → 16384（GPU）
+      feature_extractor: ["--SiftExtraction.max_num_features", "16384"]
+    affine_dsp:                        # affine 形狀 + domain-size pooling（GPU SIFT 不支援 → CPU）
+      feature_gpu: false
+      feature_extractor: ["--SiftExtraction.estimate_affine_shape", "1", "--SiftExtraction.domain_size_pooling", "1"]
+    guided:                            # 以兩視幾何引導再找一次匹配（GPU）
+      matcher: ["--FeatureMatching.guided_matching", "1"]
+    global:                            # 全域式 SfM（GLOMAP，Pan et al. ECCV 2024）
+      mapper_kind: global
+    hq:                                # 組合：feat16k + affine_dsp + guided
+      feature_gpu: false
+      feature_extractor: ["--SiftExtraction.max_num_features", "16384",
+                          "--SiftExtraction.estimate_affine_shape", "1", "--SiftExtraction.domain_size_pooling", "1"]
+      matcher: ["--FeatureMatching.guided_matching", "1"]
+
+trainer:                               # train 3DGS 訓練（gsplat examples/simple_trainer.py，只能在 GPU 上執行）
+  gsplat_dir: ~/gsplat                 # gsplat 原始碼位置（v1.5.3）
+  strategy: default                    # default（同 3DGS 原始論文）| mcmc（可設高斯數量上限）
+  max_steps: 30000
+  data_factor: 1                       # 影像縮小倍率（1 = 原尺寸）
+  test_every: 8                        # 每 8 張取 1 張當測試影像（依檔名排序，同 gsplat 預設）
+  disable_video: true                  # true：不輸出軌跡影片
+  command:                             # {xxx} 會被替換（可用的欄位見 schema.py 的 TRAINER_PLACEHOLDERS）；參數名稱依 gsplat v1.5.3 simple_trainer.py
+    # --no-normalize-world-space：關掉 gsplat 的場景正規化，高斯直接在 align 的座標（公尺、Y 朝上、原點 = 板子中心）
+    ["{python}", "{gsplat_dir}/examples/simple_trainer.py", "{strategy}",
+     "--data-dir", "{data_dir}", "--data-factor", "{data_factor}", "--result-dir", "{result_dir}",
+     "--test-every", "{test_every}", "--no-normalize-world-space",
+     "--max-steps", "{max_steps}", "--eval-steps", "{max_steps}", "--save-steps", "{max_steps}",
+     "--save-ply", "--ply-steps", "{max_steps}", "--disable-viewer"]
+  extra_args: []                       # 所有設定組都會加上的額外參數（例：["--packed"]）
+  keep_last_ckpt_only: true            # 只保留最後一個 checkpoint
+  # 訓練設定組：preset 選用哪一組；train_sweep 依序比較多組
+  #   strategy：省略時用上面的 trainer.strategy；args：加在指令後面的 gsplat 參數
+  #   steps_scaler：gsplat --steps-scaler（步數、評估 / 存檔步、增密排程一起乘上此倍率）
+  #   注意：--strategy.* 參數只對指定的策略有效，不要和別的策略混用
+  preset: bilagrid_aa                  # 2026-12-12 使用者決定（原資料夾 HQ_PLAN.md C5）：bilagrid + 抗鋸齒
+  presets:
+    baseline:                          # 第 1 版的設定（對照組）
+      args: []
+    mcmc:                              # 3DGS as MCMC（Kheradmand et al., NeurIPS 2024）；上限 300 萬 ≈ baseline 的顆數
+      strategy: mcmc
+      args: ["--strategy.cap-max", "3000000"]
+    bilagrid:                          # 每張影像的雙邊網格顏色校正（Wang et al., SIGGRAPH 2024）；只在訓練時套用；需要 tensorly
+      args: ["--use-bilateral-grid"]
+    rbkgd:                             # 訓練時隨機背景色
+      args: ["--random-bkgd"]
+    absgrad:                           # AbsGS（Ye et al., ACM MM 2024）；absgrad 時 grow_grad2d 改 0.0008
+      args: ["--strategy.absgrad", "--strategy.grow-grad2d", "0.0008"]
+    depth:                             # SfM 稀疏點的深度損失
+      args: ["--depth-loss"]
+    poseopt:                           # 訓練時微調訓練影像的位姿
+      args: ["--pose-opt"]
+    long:                              # 60k 步（增密排程等比例延長）
+      args: []
+      steps_scaler: 2
+    baseline_rep:                      # 與 baseline 完全相同：量同設定重跑的隨機差異
+      args: []
+    mcmc_bilagrid:                     # mcmc + 雙邊網格
+      strategy: mcmc
+      args: ["--strategy.cap-max", "3000000", "--use-bilateral-grid"]
+    bilagrid_aa:                       # bilagrid + 抗鋸齒光柵化（rasterize_mode="antialiased"，Mip-Splatting / Yu et al., CVPR 2024）；
+                                       # cleanup / export / sweep / 網頁都要用同一模式渲染
+      args: ["--use-bilateral-grid", "--antialiased"]
+
+dense:                                 # dense 稠密重建（幾何參考）；COLMAP 執行檔用上面的 colmap.bin
+  # 參數名稱依 COLMAP 4.2.1；執行前會先跑 `colmap <指令> -h` 自動比對
+  undistorter_args: []                 # image_undistorter 的額外參數
+  patch_match_args:                    # patch_match_stereo（GPU，沒有 CPU 版）
+    ["--PatchMatchStereo.geom_consistency", "1",   # 幾何一致性（融合時 input_type = geometric）
+     "--PatchMatchStereo.max_image_size", "2048",  # 原尺寸（2048×1536）；改 1024 約快 4 倍、點較少
+     "--PatchMatchStereo.gpu_index", "0"]
+  fusion_input_type: geometric         # stereo_fusion 的 --input_type：geometric | photometric
+  fusion_args: []                      # stereo_fusion 的額外參數
+  meshers: [poisson, delaunay]         # 要產生的網格（CPU）；delaunay 需要 COLMAP 編入 CGAL，失敗只警告
+  poisson_input: crop                  # crop：只用場景 crop 內的稠密點 | full：整個 fused.ply
+  poisson_args: []                     # poisson_mesher 的額外參數
+  delaunay_args: []                    # delaunay_mesher 的額外參數
