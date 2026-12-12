@@ -37,6 +37,7 @@ GPU：本步驟運算量很小（角點偵測 + 數百個角點三角化），�
      - common/core/geometry.py：umeyama、triangulate_dlt、project、transform_pose、R_to_qvec、BOARD_TO_YUP
      - common/core/colmap_txt.py：read_model、write_model、write_model_bin（本階段新增）、model_stats
      - common/core/charuco.py（本階段新增）：CharucoBoard（同 common/pi_calib.py CalibBoard 的做法）
+     - common/core/plots.py（REFACTOR_PLAN P1 新增）：CAM_COLORS、board_outline_world（檢查圖的相機顏色與板子外框，與 S8 / S10 / S12 共用）
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
      - 偵測流程與像素座標慣例換算、逐一剔除最大誤差觀測的三角化、目標座標建立、
        各項檢查（方格邊長、對齊殘差、相機高度、相機間距尺度）、模型轉換與 dataset 改名、檢查圖
@@ -57,9 +58,8 @@ from common.core.charuco import CharucoBoard  # noqa: E402
 from common.core.colmap_txt import Model, model_stats, read_model, write_model, write_model_bin  # noqa: E402
 from common.core.geometry import BOARD_TO_YUP, R_to_qvec, project, transform_pose, triangulate_dlt, umeyama  # noqa: E402
 from common.core.io_utils import imread, imwrite, link_or_copy, load_json, rel, save_csv, save_json  # noqa: E402
+from common.core.plots import CAM_COLORS, board_outline_world  # noqa: E402
 from common.core.step import Step, main_guard  # noqa: E402
-
-CAM_COLORS = [(200, 110, 30), (30, 140, 255), (60, 170, 60), (170, 60, 170)]   # BGR：cam0 藍、cam1 橘
 
 
 # ---------------------------------------------------------------- 三角化
@@ -308,8 +308,7 @@ def main() -> int:
         else:
             log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）")
 
-    outline_w = (BOARD_TO_YUP @ ((board.outline_mm() - (board.center_mm if acfg.get("origin", "board_center") == "board_center"
-                                                          else board.obj_all[0])) / 1000.0).T).T
+    outline_w = board_outline_world(step.cfg["board"], acfg.get("origin", "board_center"))   # 與上面 to_world 同一個原點
     draw_check(aligned, corners_w, outline_w, scene.get("crop"), run / "align_check.jpg")
 
     M = np.eye(4)

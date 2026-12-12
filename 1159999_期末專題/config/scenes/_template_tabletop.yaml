@@ -1,0 +1,57 @@
+# 場景範本：桌上的物體（物品場景，錄影或拍照）—— 2026-12-12 REFACTOR_PLAN.md P1 新增
+# 使用方式：複製本檔並改名（例：table_001.yaml），修改 name、description、crop、measured，其他先用預設值。
+# 本檔只放「每個場景不同」的設定；共用參數與門檻在 config/params.yaml，工具指令在 config/pipeline.yaml。
+# 數值來源：box_001（docs/history_box_001.md）的經驗。標「待決定」的項目等 REFACTOR_PLAN §6 由使用者決定後再改。
+
+name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
+type: object                  # object（物品）| room（教室）| outdoor（建築外觀）
+profile: object               # 對焦設定檔：config/pi.yaml profiles 與 config/rig.yaml profiles（內參要在同一解析度、同一對焦值下標定）
+description: 桌上的物體
+
+align:                        # S9 尺度與座標對齊
+  mode: charuco               # charuco：以桌上的 ChArUco 板定義公尺尺度與水平面 | none：不對齊
+  origin: board_center        # 原點：board_center（板子中心）| board_corner（板子第一個角點）
+  # 對齊後座標：公尺、Y 軸朝上（垂直桌面）、原點在桌面上的板子中心
+
+crop:                         # S12 裁切範圍（對齊後座標，公尺）：要包住桌上所有物體，S12 會檢查邊界上有沒有被切到的高斯
+  min: [-0.60, -0.03, -0.60]  # y 下限低於桌面約 3 cm：3DGS 常把桌面重建在 y = −1~−2 cm（box_001），切掉會讓桌面變半透明、變暗
+  max: [ 0.60,  0.40,  0.60]  # 依桌面大小與最高的物體調整；S9 的 align_check.jpg 可看相機與板子的位置
+                              # （REFACTOR_PLAN P2 計畫加入 crop: auto，由相機軌跡與稀疏點自動決定）
+
+measured:                     # 捲尺 / 尺實際量測，S11 用來驗收尺寸
+  object_dims_mm: null        # 目前 S11 只量最大的一個物體：[長, 寬, 高]（mm，順序不限）；null = 跳過尺寸門檻（只警告）
+                              # （P2 計畫改為多物體：objects: [{name: ..., dims_mm: [...]}]，以位置配對）
+
+params_override:              # 覆寫 config/params.yaml（只寫和預設不同的項目）
+  sfm:
+    use_rig: false            # 錄影時兩台 USB 相機沒有硬體同步（同一時刻的影格最多差約 17 ms），移動中不能用 rig 約束；
+                              # 另外 rig.yaml 的外參在 box_001 時已和實際不符（CLAUDE.md 第 2 節）
+  evaluate:
+    table_y_m: -0.0024        # 桌面高度（公尺）：ChArUco 板平放在桌上時，板面 y = 0、桌面約低 2.4 mm（box_001 以 S11/dense.py 量到板子厚
+                              # 約 2.4–2.9 mm）。換了板子或板子不是平放在桌面上時，以 dense.py 的「板子外圍桌面高度」重新確認
+  # 待決定（REFACTOR_PLAN §6）：
+  #   train.max_minutes：訓練時間門檻。新資料集「時間不限」，是否改成只警告由使用者決定；未決定前沿用 params.yaml。
+  #   train.psnr_min：box_001 為 28 dB（未達，使用者採用）；錄影資料的門檻由使用者決定。
+
+viewer:                       # S14 網頁檢視器的初始視角（對齊後座標，公尺）
+  camera_up: [0, 1, 0]
+  position: [0.70, 0.50, 0.70]
+  look_at: [0.0, 0.03, 0.0]
+
+capture_plan: |
+  拍攝前
+  1. 對焦與相機參數調整後固定（pi.yaml 的 object 設定檔），之後不能再改；內參要在同一解析度、同一對焦值下標定（RMS < 0.5 px）。
+     外參 < 1 px 不必反覆重拍（錄影不使用 rig 約束，外參只用在相機間距的尺度檢查）。
+  2. 照明要穩定、明亮、均勻：這批相機的曝光控制項無效，越暗曝光越長、移動時越模糊；避開窗戶直射與會變的燈。
+  3. ChArUco 板平放在桌面中間附近，不被物體遮住；物體與板子在拍攝期間都不能移動。
+  4. 白色 / 無紋理 / 反光的物體：在不影響量測的地方放有紋理的東西（報紙、貼紙）。
+  5. 量好每個物體的長、寬、高（mm）並取名字，填入本檔的 measured。
+  6. 錄影前、錄影後各拍幾張標定板，確認內參沒有變（相機被碰到時才知道）。
+  錄影
+  7. 保存原始 MJPEG，不要重新壓縮或轉成 H.264（Pi 5 沒有硬體編碼器，轉檔會降低畫質）。
+  8. 慢慢移動：每秒不超過約 10–15 cm，轉彎更慢，可以每隔幾步停半秒（捲簾快門，移動快會變形與模糊）。
+  9. 繞桌子 3 圈以上，低、中、高三種俯角；圈與圈之間要重疊，最後回到起點（讓迴路偵測能接起來）。
+  10. 每個物體都要從四周與上方拍到，物體之間的縫隙也要從不同角度看到；板子盡量常入鏡。
+  11. 拍攝期間不能有人、電線、物體移動；拍攝者盡量不入鏡。
+  拍攝後
+  12. 把原始影片整份傳到伺服器（不要先每 N 張取 1 張），由伺服器在每個小時間窗挑最清晰的影格（REFACTOR_PLAN P2）。

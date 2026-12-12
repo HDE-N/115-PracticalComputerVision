@@ -17,7 +17,8 @@ crop:                         # S12 裁切範圍（對齊後座標，公尺）�
   max: [ 0.40,  0.40,  0.40]
 
 measured:                     # 捲尺 / 尺實際量測，S11 用來驗證尺度
-  object_dims_mm: null        # 盒子的長、寬、高（mm），例：[300, 200, 150]（順序不限）
+  object_dims_mm: [210, 140, 105]   # 盒子的長、寬、高（mm，順序不限）。2026-12-12 使用者提供「21 × 14 × 10.5 cm（大概）」，
+                                    # 精度約 0.5 cm 級：S11 的 3% 門檻（約 3–6 mm）可以檢查，但 1–2 mm 的差異無法判斷
 
 params_override:              # 覆寫 config/params.yaml（物品場景較容易，畫質門檻較高）
   sfm:
@@ -28,6 +29,9 @@ params_override:              # 覆寫 config/params.yaml（物品場景較容�
     max_minutes: 20
   cleanup:
     max_scale_m: 0.05
+  evaluate:
+    table_y_m: -0.0024        # 2026-12-12 使用者決定：桌面高度 = S11/dense.py 稠密點量到的桌面（盒子周圍 −2.37 mm、板子外圍 −2.35 mm）；
+                              # 板子有約 2.4–2.9 mm 厚度，盒子放在桌面上，以板面（0）為桌面時高度少算約 2.4 mm
 
 viewer:                       # S14 網頁檢視器的初始視角（對齊後座標，公尺）
   camera_up: [0, 1, 0]

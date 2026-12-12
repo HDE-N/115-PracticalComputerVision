@@ -1,6 +1,7 @@
 # S14：網頁匯出與檢視（.splat + GaussianSplats3D）
 
-> 狀態：**通過（2026-12-03，run_20261203_111127）**：使用者回報網頁可正常顯示、操作。第 2 版加入 `site/` 靜態網站輸出（使用者要求分享），等待使用者執行。
+> 狀態：**通過（2026-12-03，run_20261203_111127）**：使用者回報網頁可正常顯示、操作。第 2 版加入 `site/` 靜態網站輸出（使用者要求分享）。
+> **第 2 次通過（2026-12-11，run_20261211_222033，latest）**：輸入改為 bilagrid 的 S12（HQ_PLAN.md A 階段），.splat 42.3 MB，`site/` 輸出檢查通過；.splat 捨棄高階 SH 的損失從 −1.42 降到 −0.51 dB。
 
 ## 目標
 - 把 S12 的 `cleaned.ply` 轉成瀏覽器可直接載入的 `.splat`，大小 < 100 MB（場景門檻）。
@@ -111,9 +112,14 @@ git remote add origin git@github.com:<帳號>/box001-3dgs.git  # 先在 GitHub �
 git push -u origin main
 ```
 接著到 GitHub → Settings → Pages → Deploy from a branch → `main` / `(root)`。約 1–2 分鐘後網址為 `https://<帳號>.github.io/box001-3dgs/`。
-- 40.7 MB 低於 GitHub 單檔上限 100 MB，但超過 50 MB 的提醒線，推送時可能出現警告。
+- 42.3 MB（第 2 次；第 1 次 40.7 MB）低於 GitHub 單檔上限 100 MB，也低於 50 MB 的提醒線。
 - Cloudflare Pages 單檔上限 25 MiB，目前的檔案放不上去。
 - 公開前請確認模型中沒有個資，例如文件夾上的表格內容。public repo 的模型任何人都能下載。
+
+## P1 維護（2026-12-12，REFACTOR_PLAN.md，結果不變）
+- 渲染比較的測試視角改用 `common/core/views.py`（取法相同）。
+- 用語：log 與網頁資訊框的「盒子」改為「物體」（`<scene>.json` 的欄位名稱 `object_dims_mm`、`object_measured_mm` 不變）。
+- 驗證：重跑後應與 run_20261212_102203 相同（.splat 45.8 MB、讀回通過、捨棄高階 SH 的損失 −0.48 dB）。
 
 ## 測試紀錄
 ### 第 1 次：run_20261203_111127（box_001，輸入 S12 run_20261203_105257，**通過**）
@@ -124,6 +130,20 @@ git push -u origin main
 | 渲染比較（15 張測試視角，GPU） | 不透明區域 PSNR vs 實拍：cleaned.ply 25.03 → .splat 23.61 dB（−1.42 dB）；.splat vs cleaned.ply：不透明區域 27.61 dB、整張 31.40 dB |
 | `render_compare.jpg` | .splat 與 cleaned.ply 幾乎看不出差別；下降來自捨棄高階 SH，視角相關的反光與亮度變化消失 |
 | 網頁 | 使用者回報成功：可顯示、旋轉、縮放 |
+
+### 第 2 次：run_20261211_222033（box_001，輸入 S12 run_20261211_140822 = bilagrid 的 S10，**通過**，5 秒）
+| 項目 | 結果 |
+|------|------|
+| .splat | 1,321,934 顆、**42.3 MB**（≤ 100 MB），依重要度排序 |
+| 讀回 | 位置最大差 0；RGBA 最大差 0.5（≤ 0.5）；四元數量化旋轉誤差中位數 0.43°、最大 0.87° |
+| 渲染比較（15 張測試視角，GPU） | 不透明區域 PSNR vs 實拍：cleaned.ply 24.85 → .splat 24.33 dB（**−0.51 dB**，第 1 次 −1.42）；.splat vs cleaned.ply：不透明區域 31.65 dB（第 1 次 27.61）、整張 34.46 dB |
+| `site/` | 4 個檔案（index.html、.nojekyll、assets/box_001.json、assets/box_001.splat），預設場景 box_001，檢查通過（第 2 版 site 輸出第一次實際執行） |
+| `render_compare.jpg`（Claude 讀檔查看） | .splat 與 cleaned.ply 幾乎相同；桌面完整、板子乾淨，只剩少數暗斑（S12 尺度過濾造成，見 S10/README.md） |
+
+- **SH 損失變小的原因（推測）**：沒有雙邊網格時，模型用高階 SH（視角相關的顏色）去吸收每張影像的亮度差，捨棄 SH 就損失這部分；
+  雙邊網格把亮度差移到每張影像的顏色校正，模型的顏色較少依賴視角，所以 .splat 只留 0 階顏色時損失較小（HQ_PLAN.md D 階段的效益也因此變小）。
+- 不同模型的「不透明區域」各自計算，24.85 / 24.33 dB 不能直接和第 1 次的 25.03 / 23.61 dB 比；同一次內 cleaned.ply 與 .splat 的差可以比。
+- 網頁（2026-12-12 使用者回報）：正常顯示；和第 1 次比「感覺差不多」。
 
 ## 通過條件
 大小與 3 項讀回驗證都通過（結束碼 0，更新 `latest.txt`）。之後由使用者在瀏覽器確認：可以旋轉、縮放，盒子方向正確（Y 朝上，桌面水平）。

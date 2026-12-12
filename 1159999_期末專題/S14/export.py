@@ -6,7 +6,7 @@
 
 輸入：
   output/12_cleanup/<scene>/<run>/cleaned.ply（預設 latest.txt，可用 --input-run 指定）
-  S12 stats.json 的 align_run（S9 相機與實拍）與 input_run（S10 的 test_every）；S11 latest 的盒子尺寸（有的話）
+  S12 stats.json 的 align_run（S9 相機與實拍）與 input_run（S10 的 test_every）；S11 latest 的物體尺寸（有的話）
   config/scenes/<scene>.yaml 的 viewer；config/params.yaml 的 export（cleanup.opaque_alpha 沿用 S12 的定義）
 
 輸出：
@@ -21,6 +21,8 @@
 
 結束碼：0 = 通過（大小與讀回驗證都通過，更新 latest.txt 與 web/assets/）；2 = 未通過；1 = 執行錯誤。
 GPU：cleaned.ply / .splat 的渲染比較用 GPU（gsplat）；沒有 GPU 時跳過比較並警告。.splat 轉換與驗證是 NumPy 向量運算（CPU，約 1 秒）。
+第 3 版（2026-12-12，HQ_PLAN.md C 階段）：渲染比較用 S10 訓練時的光柵化模式（S12 stats.json 的 rasterize_mode，沒有時由 S10 run 判斷）；
+  網頁設定 json 加 antialiased（true = 以 --antialiased 訓練），web/index.html 依此開 GaussianSplats3D 的 antialiased 選項。
 
 程式來源：
   ① 外部套件 / GitHub 倉庫（呼叫函式，未複製外部原始碼）
@@ -29,8 +31,10 @@ GPU：cleaned.ply / .splat 的渲染比較用 GPU（gsplat）；沒有 GPU 時�
      - gsplat v1.5.3 gsplat.rasterization（經 common/core/gs_render.py，Apache-2.0）
      - NumPy；OpenCV：cv2.resize、cv2.putText（檢查圖）
   ② 本專題既有模組（先前階段撰寫）
-     - common/core/gs_ply.py：read_ply、Gaussians、SH_C0；common/core/gs_render.py：GaussianRenderer、psnr（S12 新增）
-     - common/core/colmap_txt.py：read_model；common/core/step.py、common/core/io_utils.py
+     - common/core/gs_ply.py：read_ply、Gaussians、SH_C0；common/core/gs_render.py：GaussianRenderer、psnr（S12 新增）、
+       RENDER_MODES、render_mode_of（第 3 版）
+     - common/core/views.py（REFACTOR_PLAN P1 新增）：test_views、pick_evenly（測試視角與實拍，取代本檔原本的 read_model + imread）
+     - common/core/step.py、common/core/io_utils.py
   ③ 本檔自行撰寫（以下沒有 [引用] 標記的程式碼）
      - .splat 寫出與讀回驗證、.splat → Gaussians 轉換、渲染比較、網頁設定 json、site/ 靜態網站打包與檢查
 """
@@ -46,11 +50,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from common.core.colmap_txt import read_model  # noqa: E402
 from common.core.gs_ply import SH_C0, Gaussians, read_ply  # noqa: E402
-from common.core.io_utils import (imread, imwrite, link_or_copy, load_json, rel, resolve_path, resolve_run,  # noqa: E402
+from common.core.gs_render import RENDER_MODES, render_mode_of  # noqa: E402
+from common.core.io_utils import (imwrite, link_or_copy, load_json, rel, resolve_path, resolve_run,  # noqa: E402
                                   save_json, step_dir)
 from common.core.step import Step, main_guard  # noqa: E402
+from common.core.views import pick_evenly, test_views  # noqa: E402
 
 # [引用] antimatter15/splat convert.py 的 .splat 排列：位置 f32×3、尺度 f32×3、RGBA u8×4、四元數 u8×4（共 32 bytes，little-endian）
 SPLAT_DTYPE = np.dtype([("pos", "<f4", (3,)), ("scale", "<f4", (3,)), ("rgba", "u1", (4,)), ("rot", "u1", (4,))])
@@ -117,6 +122,13 @@ def main() -> int:
     with step.stage("讀取 PLY"):
         g = read_ply(ply)
     log.info(f"輸入：{rel(ply, root)}，{len(g)} 顆高斯，{ply.stat().st_size / 1e6:.1f} MB")
+    # 第 3 版：光柵化模式（S12 stats.json 的 rasterize_mode；舊的 S12 run 沒有時，從 S10 run 判斷）
+    rmode = s12st.get("rasterize_mode")
+    if rmode not in RENDER_MODES:
+        s10_run = step_dir(root, "train", key) / str(s12st.get("input_run"))
+        rmode = render_mode_of(s10_run)
+        log.info(f"   S12 沒有記錄渲染模式，依 S10 {s10_run.name} 判斷")
+    log.info(f"渲染模式：{rmode}（同 S10 訓練；網頁 antialiased = {'true' if rmode == 'antialiased' else 'false'}）")
 
     # ---- 1. 轉成 .splat
     out = run / f"{key}.splat"
@@ -165,26 +177,21 @@ def main() -> int:
         from common.core.gs_render import GaussianRenderer, psnr
         s9 = resolve_run(step_dir(root, "align", key), s12st.get("align_run"))
         s10st = load_json(resolve_run(step_dir(root, "train", key), s12st.get("input_run")) / "stats.json")
-        model = read_model(s9 / "sparse_aligned")
-        img_dir = s9 / load_json(s9 / "stats.json").get("dataset_dir", "dataset") / "images"
-        ims = sorted(model.images.values(), key=lambda im: im.name.replace("/", "__"))
-        tests = ims[::int(s10st.get("test_every", 8))]              # 同 gsplat / S12：依檔名排序，每 test_every 張取 1 張
-        n_show = int(P_.get("render_views", 4))
-        show = set(np.linspace(0, len(tests) - 1, min(n_show, len(tests))).round().astype(int).tolist())
+        tests = test_views(s9, int(s10st.get("test_every", 8)))      # 同 gsplat / S12：依檔名排序，每 test_every 張取 1 張
+        show = set(pick_evenly(len(tests), int(P_.get("render_views", 4))))
         op_a = float((params.get("cleanup") or {}).get("opaque_alpha", 0.99))
         vals, fig = [], []
         with step.stage("GPU 渲染比較"):
-            r_ply, r_spl = GaussianRenderer(g), GaussianRenderer(splat_to_gaussians(back))
-            for i, im in enumerate(tests):
-                cam = model.cameras[im.camera_id]
-                gt = imread(img_dir / im.name.replace("/", "__"))[..., ::-1].astype(np.float32) / 255.0
+            r_ply, r_spl = GaussianRenderer(g, mode=rmode), GaussianRenderer(splat_to_gaussians(back), mode=rmode)
+            for i, v_ in enumerate(tests):
+                gt = v_.gt().astype(np.float32) / 255.0
                 h, w = gt.shape[:2]
-                a, alpha_a = r_ply.render(cam.K(), im.R(), im.tvec, w, h)
-                b, _ = r_spl.render(cam.K(), im.R(), im.tvec, w, h)
+                a, alpha_a = r_ply.render(v_.K, v_.R, v_.t, w, h)
+                b, _ = r_spl.render(v_.K, v_.R, v_.t, w, h)
                 m = alpha_a > op_a                                    # 不透明區域（同 S12）
                 vals.append((psnr(a, gt, m), psnr(b, gt, m), psnr(b, a, m), psnr(b, a), float(m.mean())))
                 if i in show:
-                    fig.append((im.name.split("/")[-1].replace(".jpg", "") + f" {im.name.split('/')[0]}", gt, a, b))
+                    fig.append((v_.label(), gt, a, b))
             del r_ply, r_spl
             torch.cuda.empty_cache()
         v = np.nanmean(np.array(vals, float), 0)
@@ -202,7 +209,7 @@ def main() -> int:
     try:
         s11_obj = load_json(resolve_run(step_dir(root, "evaluate", key)) / "metrics.json").get("object")
     except FileNotFoundError:
-        log.info("   S11 沒有 latest，網頁不顯示盒子尺寸")
+        log.info("   S11 沒有 latest，網頁不顯示物體尺寸")
     viewer = scene.get("viewer") or {}
     web_cfg = {
         "scene": key, "description": scene.get("description", ""), "splat": f"{key}.splat",
@@ -210,6 +217,7 @@ def main() -> int:
         "created": datetime.now().isoformat(timespec="seconds"),
         "camera_up": viewer.get("camera_up", [0, 1, 0]), "position": viewer.get("position", [0.5, 0.4, 0.5]),
         "look_at": viewer.get("look_at", [0, 0, 0]), "alpha_threshold": int(P_.get("splat_alpha_threshold", 5)),
+        "antialiased": rmode == "antialiased",          # GaussianSplats3D 的 antialiased 選項（只對以抗鋸齒訓練的模型正確）
         "object_dims_mm": None if not s11_obj else [round(s11_obj["length_mm"], 1), round(s11_obj["width_mm"], 1),
                                                      round(s11_obj["height_mm"], 1)],
         "object_measured_mm": None if not s11_obj else s11_obj.get("measured_mm"),
@@ -239,7 +247,7 @@ def main() -> int:
                         "sorted_by_importance": sort, "readback": {"pos_err_m": pos_err, "rgba_err": col_err,
                                                                    "rot_err_deg_median": rot_med, "rot_err_deg_max": rot_max},
                         "render_compare": cmp, "web_assets": rel(web_assets, root) if passed else None, "web_config": web_cfg,
-                        "site": rel(site_dir, root) if site_dir else None,
+                        "site": rel(site_dir, root) if site_dir else None, "rasterize_mode": rmode,
                         "gpu_used": {"render": bool(has_gpu and ok_len)}})
 
 

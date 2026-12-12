@@ -12,6 +12,9 @@
 >
 > 2026-12-02 使用者決定以**盒子**（白色紙盒）取代原本的書，場景名稱 `box_001`（`config/scenes/box_001.yaml`）；
 > `config/scenes/book_001.yaml` 保留作為之後其他物品場景的範本。
+>
+> **2026-12-12：box_001 已完成並結束**（見第 10 節與 [docs/history_box_001.md](docs/history_box_001.md)）。下一個資料集以錄影拍桌上所有物體，
+> 程式維護與擴充依 [REFACTOR_PLAN.md](REFACTOR_PLAN.md)；新場景從 `config/scenes/_template_tabletop.yaml` 複製。
 
 ### 完成的定義（全部達成才算完成本階段）
 1. **拍攝**：Raspberry Pi 5 + 2 台 USB 相機，以 `S5/capture_rig.py` 繞盒子拍攝，影像存在 SSD（`/mnt/ssd/3dgs_capture/box_001/<session>/`），再下載到伺服器的 `data/box_001/<session>/`。
@@ -29,6 +32,7 @@
 
 ### 本階段不做（列為下一階段，不要主動實作）
 教室 / 建築拍攝（`room` / `outdoor` 場景的地面對齊）、S13 碰撞網格、Unity 匯入、壓縮比較實驗、GUI 主選單。
+（例外：2026-12-12 使用者同意在本階段做 HQ_PLAN.md E 階段的 COLMAP 稠密重建與網格，作為幾何參考；S13 碰撞網格本身仍是下一階段。）
 程式結構要**預留**這些擴充點（例如 align 的 `mode: floor` 先丟出「下一階段實作」的明確錯誤），但不實作。
 
 ---
@@ -65,7 +69,7 @@
 - **COLMAP `--Mapper.max_extra_param`（預設 1）**：|畸變參數| > 1 的相機被當成估計失敗，該相機的影像完全不三角化（記錄只顯示「bad initial pair」）。S3 標定值 k2 ≈ −1.0、k3 ≈ 1.5，固定內參時必須關掉這個檢查（`pipeline.yaml` 的 `mapper_args_calibrated` 已加 `1e9`）。
 - 伺服器硬碟已擴增（2026-12-03 可用約 829 GB），空間不再是限制；仍保留「中間 checkpoint 只留最後一個」的設定（`trainer.keep_last_ckpt_only`），原始資料以 SSD 為主、Windows 備份。
 - Blackwell 必須用 CUDA 12.8 以上編譯（gsplat、COLMAP 都要），PyTorch 用 cu128 或更新版本。
-- **Claude Code 目前在伺服器上執行**（2026-12-03 起），但**所有程式只能由使用者執行**（2026-12-03 使用者要求）：Claude 不執行任何指令（含測試、COLMAP、Python，連唯讀的 shell 指令也不用），
+- **Claude Code 目前在伺服器上執行**（2026-12-03 起），但**所有程式只能由使用者執行**（2026-12-03 使用者要求）：Claude 不執行任何程式（含測試、COLMAP、Python；2026-12-12 起只允許 ls、cd 等不會改動內容的唯讀指令），
   只用編輯工具讀寫檔案，再告訴使用者要執行的指令與要貼回的輸出。參數名稱等需要確認的事，請使用者執行 `colmap <指令> -h` 等指令並貼回。
   gs3d 目前裝的是 `opencv-python` 4.11（已含 `cv2.aruco`），B6 尚未換成 contrib-headless 版。
 - **盡可能使用 GPU**（2026-12-03 使用者要求）：COLMAP 特徵擷取與配對、之後的訓練與評估，凡是支援 GPU 的都用 GPU；只有該步驟在 GPU 上失敗時才改用 CPU，並記錄在該 run 的 stats.json。
@@ -85,9 +89,12 @@
 ├── config/            pi.yaml、pipeline.yaml、params.yaml、rig.yaml、board.yaml、scenes/<scene>.yaml
 ├── common/
 │   ├── pi_common.py   Pi 共用（只依賴 numpy / opencv / PyYAML）
-│   └── core/          伺服器共用框架：io_utils、step、geometry、colmap_txt、charuco、gs_ply、gs_render
+│   └── core/          伺服器共用框架：io_utils、step、geometry、colmap_txt、colmap_cli、charuco、gs_ply、gs_render、
+│                      measure、pointcloud、knn、views、plots
 ├── S1/ … S14/         各階段程式 + README.md（驗證清單）
-├── run_pipeline.py    依序執行 S6–S14
+├── tools/             實驗工具（不屬於正式流程）：sfm_sweep.py（原 S8/sweep.py）、train_sweep.py（原 S10/sweep.py）
+├── docs/              歷史紀錄：history_box_001.md（box_001 的完整執行紀錄）
+├── run_pipeline.py    依序執行 S6–S14（待實作，REFACTOR_PLAN P3）
 ├── web/               網頁檢視器（S14）
 ├── data/              （不上傳）<scene>/<session>/ = 從 Pi 下載的 session；raw/<scene>/<session>/ = S6 匯入後（硬連結）
 └── output/            各步驟 run 資料夾（大型檔不上傳）
@@ -108,14 +115,16 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 + Pi 端標定計算（�
 | S5 | `S5/capture_rig.py --scene box_001` | `group_xxxxx/cam{0,1}.jpg` + `group.json` | **首次實拍完成（2026-12-02，box_001，60 組）**，S5 門檻全過 |
 | S6 | `S6/ingest.py` | 下載的 session（`data/<scene>/<session>` 或 `~/capture_in/<scene>/<session>`）→ `data/raw/<scene>/<session>/`（硬連結）、`manifest.csv`、`groups.csv`、縮圖總覽 | **通過（2026-12-03）**：run_20261203_042337，60 組 / 120 張全部完整，12 項檢查全過 |
 | S7 | `S7/preprocess.py` | 模糊 / 重複 / 曝光檢查 → `images/cam{i}/`、`frames.csv` | **通過（2026-12-03）**：run_20261203_042856，保留 60/60 組 |
-| S8 | `S8/sfm.py` | COLMAP（固定內參，可選 rig）→ `undistorted/`、`sparse_txt/` | **通過（2026-12-03）**：run_20261203_084228（mapper GPU 版本），120/120、0.804 px、1 個模型；BA 因 Ceres 沒有 cuDSS 而用 CPU |
+| S8 | `S8/sfm.py`（`tools/sfm_sweep.py` 設定實驗） | COLMAP（固定內參，可選 rig）→ `undistorted/`、`sparse_txt/` | **通過（2026-12-03）**：run_20261203_084228，120/120、0.804 px、1 個模型；第 2 版設定組實驗：位姿精度已飽和，維持 default |
 | S9 | `S9/align.py` | ChArUco 三角化 + Umeyama → 公尺、Y 朝上；產生 gsplat 用的 `dataset/` | **通過（2026-12-03）**：run_20261203_085708，88/88 角點、RMS 0.058 mm、相機間距尺度誤差 0.88% |
-| S10 | `S10/train.py` | gsplat `simple_trainer.py` → `point_cloud.ply`、val 指標 | **使用者接受（2026-12-03）**：run_20261203_090816，PSNR 22.63 dB < 28（背景漂浮物、電線移動），其餘通過；門檻不變 |
-| S12 | `S12/cleanup.py` | 裁切、不透明度 / 尺度過濾、統計式離群點濾除（GPU kNN）→ `cleaned.ply`；GPU 渲染清理前後比較 | **第 2 次通過門檻（run_20261203_103107，49 秒）**；物體區域 PSNR −2.27 dB 警告，逐步診斷確認**全部來自 SOR**；第 3 次（run_20261203_103612，latest）加 SOR 尺寸保護後盒面黑斑消失、SOR 只 −0.06 dB；剩下的 −3.54 dB 來自裁切切掉 y = −1~−2 cm 的桌面（半透明桌面在黑背景上變暗）；使用者決定 crop 底面降到 −0.03 m。第 4 次（run_20261203_104703，latest）物體區域 −4.54 dB、不透明區域 +0.90 dB；使用者同意檢查改用不透明區域 PSNR（門檻不變）。**通過（第 5 次 run_20261203_105257，latest）**：1,273,256 顆、300.5 MB、.splat 40.7 MB，檢查全部 OK（不透明區域 24.13 → 25.03 dB），55 秒 |
-| S11 | `S11/evaluate.py` | 沿 S12 → S6 的 input_run 彙整指標；盒子尺寸（高度 > 1 cm 的不透明高斯 → 俯視格點連通區域取最大團 → minAreaRect + 百分位）vs 實測 → `metrics.json`、`summary.md`、`measure_check.jpg` | **通過（2026-12-03，run_20261203_110205）**：盒子 212.5 × 140.9 × 103.2 mm；沒有實測值，尺寸門檻跳過（警告） |
-| S14 | `S14/export.py` + `web/index.html` | `cleaned.ply` → `.splat`（排序、讀回驗證、GPU 渲染比較）→ `web/assets/<scene>.splat` + `.json`；網頁檢視器（GaussianSplats3D 0.4.7 + three.js 0.160.0，jsDelivr CDN） | **通過（2026-12-03，run_20261203_111127）**：.splat 40.74 MB，網頁使用者確認可用；第 2 版加 `site/` 靜態網站輸出，等待執行 |
-| — | `run_pipeline.py` | 依序執行 S6–S14，門檻未過即停止 | 待實作 |
-| — | `common/core/`（io_utils、step、geometry、colmap_txt、charuco、gs_ply、gs_render） | 共用框架 | 已寫（`charuco.py`、`colmap_txt.write_model_bin` 為 S9 新增；`gs_ply.py`、`step.run_cmd` 的 `on_line` / `env` 為 S10 新增；`gs_render.py` 為 S12 新增） |
+| S10 | `S10/train.py`（`tools/train_sweep.py` 設定實驗） | gsplat `simple_trainer.py` → `point_cloud.ply`、val 指標 | **使用者採用**：bilagrid_aa run_20261212_092212（latest；PSNR 22.55 dB < 28、27.2 分鐘 > 20 兩項未過，門檻不變） |
+| S12 | `S12/cleanup.py` | 裁切、不透明度 / 尺度過濾、統計式離群點濾除（GPU kNN）→ `cleaned.ply`；GPU 渲染清理前後比較 | **通過**：run_20261212_102102（latest），1,429,768 顆，不透明區域 24.95 → 24.85 dB |
+| S11 | `S11/evaluate.py`、`S11/dense.py`（選用，COLMAP MVS） | 沿 S12 → S6 的 input_run 彙整指標；物體尺寸（高度 > 1 cm 的不透明高斯 → 俯視格點連通區域取最大團 → minAreaRect + 百分位）vs 實測 → `metrics.json`、`summary.md`、`measure_check.jpg` | **通過**：run_20261212_102202（latest），213.2 × 141.4 × 105.2 mm，最大誤差 1.54%；dense run_20261212_074348 確認板子厚約 2.4–2.9 mm |
+| S14 | `S14/export.py` + `web/index.html` | `cleaned.ply` → `.splat`（排序、讀回驗證、GPU 渲染比較）→ `web/assets/<scene>.splat` + `.json`；網頁檢視器（GaussianSplats3D 0.4.7 + three.js 0.160.0，jsDelivr CDN） | **通過**：run_20261212_102203（latest），.splat 45.8 MB、網頁抗鋸齒、`site/` 通過 |
+| — | `run_pipeline.py` | 依序執行 S6–S14，門檻未過即停止 | 待實作（REFACTOR_PLAN P3） |
+| — | `common/core/`（io_utils、step、geometry、colmap_txt、colmap_cli、charuco、gs_ply、gs_render、measure、pointcloud、knn、views、plots） | 共用框架 | 已寫。P1（2026-12-12）新增：`knn.py`（GPU kNN，自 S12 / pointcloud 移出）、`views.py`（測試視角，S12 / S14 / dense / train_sweep 共用）、`plots.py`（相機顏色、板子外框） |
+
+box_001 各步驟的完整過程（每次執行、診斷與使用者決定）見 [docs/history_box_001.md](docs/history_box_001.md)。
 
 ### 已決定的設計（不要任意更改，要改先問使用者）
 - **相機控制用 `v4l2-ctl` 子行程**設定與讀回（OpenCV 屬性對這台相機不可靠）；開始串流**之後**再套用控制項。
@@ -274,32 +283,18 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 + Pi 端標定計算（�
 
 ---
 
-## 10. 目前進度與待辦（2026-12-03）
+## 10. 目前進度與待辦（2026-12-12）
 
-| 階段 | 狀態 |
-|------|------|
-| S1 環境與相機檢查 | **Pi 端通過（2026-11-29，原廠電源）**：控制項全部 OK；對焦以軟體自動對焦寫入 cam0=150、cam1=140；2 台 10 分鐘串流 29.84 fps、無效 0、重連 0、電壓不足 0、最高 49.6°C。**未達標**：gain 0 時過曝約 10–12%（門檻 < 1%，曝光控制項無作用，待以場景 / 照明處理）。伺服器 `check_env.py` 未執行 |
-| S2 供電燒機 | 程式已寫（`S2/check_power.py`），S1 通過後驗證 |
-| S3 標定 | **通過（2026-12-02）**：內參 RMS 0.195 / 0.202 px（各 18 張）、外參 RMS 0.933 px（17 組）、基線 340.2 mm（實測 341 mm，誤差 0.22%），session 20261202_172847 / run_20261202_174227。第一次 session 外參 4.7 px，原因是搬動 rig 時其中一台相機相對俯仰跳動約 1°；加固相機後通過。**解析度、兩台對焦值（皆 150）、相機固定方式都不能再改** |
-| S5 拍攝 | **box_001 首次實拍（2026-12-02，session `20261202_175718`）**：60 組 / 120 張（2048×1536 原始 MJPEG，平均 264 KB/張，共 32 MB），實際拍攝約 12.5 分鐘（18:52–19:04）；時間差平均 1.9 ms、最大 2.05 ms，待重拍 0、電壓不足 0、斷線 0，對焦讀回皆 150（= 標定值），溫度 44.7–49.1°C → **S5 門檻全過**。組數少於計畫的 80–120 組，夠不夠由 S8 註冊率判斷。已下載到伺服器 `data/box_001/20261202_175718/` |
-| S6 匯入 | **通過（2026-12-03，使用者執行）**：run_20261203_042337；硬連結 182 個檔案到 `data/raw/box_001/20261202_175718/`；60 組 / 120 張全部完整、可解碼、2048×1536，時間差最大 2.05 ms，對焦與標定一致，待重拍 0、電壓旗標 0、重複影像 0，12 項檢查全過，32.48 MB |
-| S7 前處理 | **通過（2026-12-03，使用者在伺服器執行）**：run_20261203_042856，保留 60/60 組（120 張）；清晰度中位數 cam0 2771 / cam1 3112；過曝標記 1 張（group_00020 cam0，8.9%，只標記）、過暗 0 |
-| S8 SfM | **通過（2026-12-03，使用者在伺服器執行）**：run_20261203_051652，120/120 張註冊、平均重投影 0.804 px、3D 點 32653、平均軌跡長度 10.06、1 個模型，總耗時 90 秒（特徵 3 秒、配對 19 秒、mapper 64 秒）；外參一致性警告（兩視 1.36° vs rig.yaml 11.53°，模型 1.17°）。相機軌跡約繞 3/4 圈（左上方較少）。新版（mapper GPU）由使用者再執行一次：**run_20261203_084228**（latest），120/120、0.804 px、32582 點、1 個模型、88 秒；
-`gpu_used`：feature_extractor GPU、matcher GPU、**mapper CPU**（Ceres 沒有 cuDSS，見第 2 節），偵測正確。先前Claude 在使用者要求「程式只由使用者執行」之前的開發測試（scratchpad）：sfm.py 預設設定 120/120、0.802 px、32608 點、1 個模型、約 2 分鐘、結束碼 0；開 rig → 外參不一致判門檻失敗、結束碼 2；未標定（OPENCV）→ 0.779 px 通過；找不到 COLMAP → 結束碼 1；GPU 特徵擷取失敗時改用 CPU 已確認可運作（該測試後半被中斷）。開發測試（scratchpad，S7 的 120 張，皆固定 S3 內參）：不加 rig → 120/120、平均重投影 0.80 px、32622 點、1 個模型（三項門檻全過）；rig.yaml 外參 + rig → 1.05 px（未過）；由重建推算外參 + rig → 1.26 px（未過）。**發現 rig.yaml 外參與拍攝不符**：60 組獨立估計的 cam0→cam1 相對旋轉約 1°（兩視幾何中位數 1.29°、無 rig 重建 1.17°），rig.yaml 為 11.53°，差約 10°（偏航）+ 3°（滾轉）；平移方向與基線長相符；內參仍有效（自由估計焦距 2090 / 2080 vs 標定 2092 / 2067）。**使用者決定（2026-12-03）：box_001 不加 rig（`scenes/box_001.yaml` 的 `params_override.sfm.use_rig: false`），之後重新標定 S3 外參確認** |
-| S9 對齊 | **通過（2026-12-03，使用者在伺服器執行）**：run_20261203_085708（latest），3 秒；120/120 張看到板子、88/88 角點三角化、s = 0.154189、方格邊長 30.000 mm（0.00%，形狀檢查）、角點殘差 RMS 0.058 mm（最大 0.113 mm）、板面起伏 0.033 mm、相機高度中位數 0.600 m；**獨立尺度檢查：模型中 cam0–cam1 距離 344.0 mm vs 實測 341 mm，誤差 0.88%**。檢查圖正確（板子在 y = 0、原點在板子中心、相機在上方）。盒子在稀疏點俯視圖中不易分辨，S12 拿到尺寸後再收緊 `crop`。`dataset/`（S10 `--data-dir`）已產生 |
-| S10 訓練 | **第一次執行未通過（2026-12-03，run_20261203_090816）**：PSNR 22.63 dB（< 28）、SSIM 0.890、LPIPS 0.194、15.8 分鐘、2.98M 高斯、GPU 峰值 4.6 GB、座標未正規化（96.5% 在 S9 範圍內）。盒子與板子渲染良好，誤差來自周邊背景（地板、椅子、隔壁桌只被少數影像看到 → 漂浮物）與移動物體（操作者的鞋、電線）。**使用者決定（2026-12-03）：小規模測試接受此結果，門檻不變**，`latest.txt` 依使用者決定手動指向此 run（checks.json 仍記錄未通過） |
-| S12 清理 | **第 1 次（2026-12-03，run_20261203_094137，使用者執行）通過門檻（latest），有 1 個警告**。高斯數 2,984,946 → 裁切 1,462,044 → 不透明度 1,248,889 → 尺度 1,248,850 → SOR 1,226,907（41.1%）；cleaned.ply 289.6 MB、預估 .splat 39.3 MB；裁切框邊界各面 ≤ 0.67%；渲染一致性 22.63 = S10 22.63 dB。**警告：物體區域 PSNR 23.65 → 21.38 dB（−2.27 dB > 0.3）**。檢查圖：盒子完整在框內、形狀正確，但白色盒面有黑斑，框內桌面幾乎沒有高斯（渲染變黑）；推測半透明處原本由後方背景補色，且桌面可能被重建在 y < −0.01 m 而被裁掉。**SOR 的 GPU 暴力法 kNN 花了 38 分鐘**（每批和全部 125 萬點比）。第 2 版：kNN 改為 Morton 排序 + 外擴候選 + 逐級放大（仍精確，加抽樣驗證），加入逐步 PSNR 診斷（整張 / 物體區域 / 不透明區域）與裁切框下方診斷；門檻不變。**第 2 次（run_20261203_103107，latest）**：49 秒（kNN 35 秒），抽樣驗證與暴力法差 0.000 µm，各步數量與第 1 次相同。逐步診斷：裁切後物體區域 +0.14 / 不透明區域 +1.17 dB，不透明度與尺度過濾約 0，**SOR −2.41 / −0.46 dB，整張 −1.07 dB**。下降全部來自 SOR：SOR 只看中心，平面上又大又扁的高斯中心稀疏，被誤刪，對應盒面黑斑與桌面變黑。框下方 −1~−2 cm 被裁掉 24,882 顆（alpha > 0.5 有 19,008）。**使用者決定（2026-12-03）**：採用 SOR 尺寸保護（候選中鄰居平均距離 ≤ `sor_protect_sigma` 3 × 自身最大軸長的不刪），crop 底面維持 −0.01 m，門檻不變。**第 3 次（run_20261203_103612，latest）**：SOR 候選 21,943 顆，保護 18,461 顆（軸長中位數 7.22 mm、不透明度 0.24），刪除 3,482 顆（1.33 mm、0.06）；1,245,368 顆、293.9 MB。物體區域 24.04 → 20.50 dB（−3.54，物體區域因桌面被保留而變成 34.3%）。逐步：裁切 −3.45 / 不透明區域 +0.60，不透明度 0、尺度 −0.03、SOR −0.06。盒面黑斑消失；桌面暗、半透明。剩下的下降來自裁切切掉被重建在 y = −1~−2 cm 的桌面。**使用者決定（2026-12-03）：box_001 crop 底面 −0.01 → −0.03 m**，檢查定義與門檻不變；S11 依高度分出盒子。**第 4 次（run_20261203_104703，latest）**：1,273,256 顆、300.5 MB、.splat 40.7 MB；物體區域 24.39 → 19.85 dB（−4.54，佔畫面 41.5%），不透明區域 24.13 → 25.03 dB（+0.90）。桌面較完整但偏暗；板子部分黑格也變更黑。保留越多，物體區域越大、下降越多（第 2–4 次：27.6/34.3/41.5% ↔ 2.27/3.54/4.54 dB）。推測 S10 的桌面 / 板子是多層半透明高斯，顏色有一部分來自下方，裁切必然變暗（訓練的特性，crop 無法解決）。**使用者決定（2026-12-03）：`max_psnr_drop_db` 改用不透明區域 PSNR（alpha > 0.99），門檻 0.3 dB 不變，物體區域只列出**；**第 5 次（run_20261203_105257，latest）通過**：檢查全部 OK，不透明區域 24.13 → 25.03 dB（+0.90），物體區域只列出（−4.54 dB）；1,273,256 顆、cleaned.ply 300.5 MB、.splat 40.7 MB、範圍 x −0.238–0.382、y −0.013–0.101、z −0.391–0.241 m；55 秒，kNN 與渲染皆 GPU |
-| S11 評估 | **通過（2026-12-03，run_20261203_110205，使用者執行）**，不到 1 秒。追溯 S12 → S6 全部找到，S10 標為「未達門檻，使用者採用」。盒子為最大一團，70,332 顆，中心 (x +0.307, z +0.010) m；**量測 長 212.5、寬 140.9、高 103.2 mm**，長邊沿 z 軸。第 2 團是被裁切到的文件夾，高 21 mm。檢查圖：綠框緊貼盒子，側視底部在 y = 0、頂面線正確。目標：PSNR 未達（使用者接受）、尺寸未量測（沒有實測值），其餘達成。S6–S12 合計 19.0 分鐘。**拿到盒子實際尺寸後填入場景檔並重跑 S11** |
-| S14 網頁匯出 | **通過（2026-12-03，run_20261203_111127，使用者執行）**：.splat 1,273,256 顆、40.74 MB；讀回位置差 0、RGBA 差 0.49999、旋轉量化中位數 0.43°；不透明區域 PSNR vs 實拍 cleaned.ply 25.03 → .splat 23.61 dB（捨棄高階 SH），渲染圖幾乎看不出差別；使用者回報網頁成功顯示、可操作。**使用者要分享成靜態網站（2026-12-03）**：第 2 版加入 `run_*/site/`（index.html 預設場景改為本場景、assets、.nojekyll），等待執行；部署建議 GitHub Pages、另開 public repo（不放進課程 repo）；公開前提醒使用者確認文件夾上的表格有沒有個資。說明在 `S14/README.md`。GaussianSplats3D 0.4.7 為 npm 最新版（2026-12-03 查 registry），官方 README 表示已不再積極開發、建議 Spark；本階段仍依既定設計使用 GaussianSplats3D |
-| run_pipeline | 待實作 |
+**box_001 已結束（2026-12-12 使用者決定；HQ_PLAN D、F 取消）**。最終採用的 run 與完整過程見 [docs/history_box_001.md](docs/history_box_001.md)；
+高精度實驗（A 訓練設定、B SfM 設定、C 抗鋸齒、E 稠密重建）見 [HQ_PLAN.md](HQ_PLAN.md)。
 
-已完成：
-- `config/`：pi.yaml、pipeline.yaml、params.yaml、rig.yaml（S3 已寫入 object）、board.yaml、scenes/box_001.yaml（目前的 P0 場景）、scenes/book_001.yaml（範本）
-- `common/pi_common.py`、`common/core/`（io_utils、step、geometry、colmap_txt）
-- `S1/`：set_controls.py、check_cameras.py、check_env.py、cam_web.py + cam_web.html（2026-11-29，Flask 即時串流 / 拍照 / 控制項；Pi 實機測試通過：2 台約 30 fps、同步拍照時間差 6.5 ms、原始 MJPEG），README.md；`S2/`、`S5/`：程式 + README
-- 合成資料測試已通過：同步挑選、JPEG 完整性、throttled / PMIC / v4l2-ctl 輸出解析、四元數往返（`R_to_qvec` 正負號已修正）、
-  Umeyama、DLT 三角化、位姿相似轉換、GPU 架構相容判斷；所有腳本 `--help` 可執行；`check_env.py` 在 Windows 上可產出報告。
-- 文件：Task.md、CLAUDE.md、PATH.md、README.md、`.gitignore`
+**目前：REFACTOR_PLAN.md（2026-12-12 使用者同意，順序 P1 → P3 → P2）**
+- 下一個資料集：以錄影拍桌上所有物體；時間不限、只求最終成果最好；之後可能接前端。
+- **P1 維護（進行中）**：共用模組 `knn.py`、`views.py`、`plots.py`；修正 evaluate 寫死的備註、dense 的 test_every 來源、sfm 的 `extra_args.matcher`；
+  用語「盒子」→「物體」；實驗工具移到 `tools/`（檔案由使用者搬移）；本檔瘦身（歷史移到 docs/）。驗證：重跑 box_001 的 S12 → S11 → S14、dense `--reuse-dense`、
+  `tools/train_sweep.py --resume`，數值必須與目前結果相同。
+- P3 前端準備（registry、run_pipeline、status / events、catalog、設定檢查、可選 HTTP API）→ P2 錄影 / 大資料集（S6 影片匯入 … S14）。
+  P2 / P3 開始前要先問 REFACTOR_PLAN §6 的待決事項。
 
 伺服器環境安裝進度（PATH.md B 部分，2026-11-28）：
 - B0–B5 完成：Miniconda 位於 `/home/dluser/miniconda3`；`gs3d` 環境 Python 3.12.16、conda GCC 13、CUDA Toolkit 12.8（nvcc 實測可編譯 sm_120 並執行）、
@@ -309,7 +304,6 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 + Pi 端標定計算（�
 - 硬碟：2026-12-03 `df -h ~` 為 916 GB、可用約 829 GB。尚未完成：B6（專案套件、移除 opencv-python 改裝 opencv-contrib-python-headless）、B10 / `S1/check_env.py` 驗證。
 
 等待使用者提供：
-- **盒子的實際尺寸**（長、寬、高，mm）→ `config/scenes/box_001.yaml` 的 `measured.object_dims_mm`（S11 尺寸驗收用）。**2026-12-03：暫時沒有（盒子不在現場）**；S11 在 `object_dims_mm: null` 時要跳過尺寸門檻並以警告提示，不能因此中斷流程，之後拿到尺寸再重跑 S11。
 - 伺服器 `S1/check_env.py` 的輸出（S1 伺服器端，尚未執行）。
 - S2 燒機測試（`S2/check_power.py --minutes 30`，PB-Y37 供電）；不影響伺服器端開發，可並行。
 - **重新標定 S3 外參**（object 設定檔，相機固定方式不變；內參可沿用）：確認 rig 目前的實際轉角，之後拍攝前後都不要碰相機。教室場景要用 rig 約束前必須完成，並以 S8 的外參一致性檢查確認。
@@ -317,7 +311,12 @@ Pi：S1 檢查 → S2 供電燒機 → S3 標定照片 + Pi 端標定計算（�
 已確定的事項：
 - 解析度：S3 標定與 box_001 都用 **2048×1536**，標定後不能再改（若要比較 1280×720，要另外標定一次）。
 - 相機間距實測 341 mm（S3 基線 340.2 mm，誤差 0.22%）。
+- 物品場景的桌面高度：ChArUco 板有約 2.4–2.9 mm 厚（box_001 的 dense 量測），板子平放時以場景檔 `evaluate.table_y_m` 修正（box_001 為 −0.0024）。
 
-待實作（依序，每個階段完成後先請使用者驗證）：
-（S9 已通過；S8 的 `colmap.mapper: global` 尚未驗證，選用）
-S10 `train.py`（使用者接受）→ S12 `cleanup.py`（通過）→ S11 `evaluate.py`（通過；待實測尺寸後重跑）→ S14 `export.py` + `web/index.html`（通過；第 2 版 site/ 輸出等待執行）→ `run_pipeline.py`。
+高精度實驗的結論（細節見 HQ_PLAN.md 與 docs/history_box_001.md）：
+- 訓練設定：整張 PSNR 同設定重跑就差約 1 dB，不能用來選設定；以「各組共同不透明區域」的 PSNR 與裁切後覆蓋率比較。bilagrid 讓桌面成為完整不透明表面（覆蓋率 32.6% → 48.1%）；
+  抗鋸齒在原尺寸無差、縮小檢視 ×0.25 +2.80 dB → 預設 `trainer.preset: bilagrid_aa`。mcmc 整張指標最好但裁切後覆蓋率低。環境：tensorly 0.10.0（bilagrid 用）。
+- SfM 設定：box_001 的位姿精度已飽和（ChArUco 角點重投影 0.51–0.52 px），維持 `colmap.preset: default`；global（GLOMAP）在 box_001 失敗。
+- 稠密重建（COLMAP MVS）：白色無紋理面沒有稠密點；可獨立確認對齊（板子平面 +0.54 mm）與板子厚度。
+
+待實作：REFACTOR_PLAN.md 的 P1（進行中）→ P3 → P2；Pi 端 `S5/capture_rig.py` 的錄影模式另列（REFACTOR_PLAN §4–§5）。每個階段完成後先請使用者驗證。

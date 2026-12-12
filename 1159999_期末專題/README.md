@@ -14,6 +14,7 @@
 | [CLAUDE.md](CLAUDE.md) | 給 Claude Code 的規範：當前目標、硬體事實、設計決策、進度與待辦 |
 | [PATH.md](PATH.md) | 環境安裝：Raspberry Pi、Ubuntu 26.04 伺服器、Windows |
 | [ALGORITHMS.md](ALGORITHMS.md) | 伺服器端 S6 → S12 各步的演算法、套件、引用論文與輸入 / 輸出（從影像與內外參到 cleaned.ply） |
+| [HQ_PLAN.md](HQ_PLAN.md) | 高精度重建計畫（現有資料集下提高品質）：A 訓練設定實驗完成（採用 bilagrid）；E 稠密重建程式已寫；之後 B SfM 精度、C / D |
 | [ppt.md](ppt.md) | 簡報草稿（49 頁）：依 ALGORITHMS.md 整理每步的演算法、計算方式、公式與論文引用 |
 | README.md（本檔） | 技術與論文、檔案說明、所有程式的執行方法、輸出 |
 
@@ -51,7 +52,7 @@
 | S9 | 尺度與座標對齊 | `S9/align.py` | **通過（2026-12-03）**：88/88 角點、RMS 0.058 mm、相機間距尺度誤差 0.88%（[S9/README.md](S9/README.md)） |
 | S10 | 3DGS 訓練 | `S10/train.py` | **使用者接受（2026-12-03）**：PSNR 22.63 dB < 28 dB（背景漂浮物、拍攝時電線移動），SSIM / LPIPS / 時間通過；門檻不變（[S10/README.md](S10/README.md)） |
 | S12 | 模型清理 | `S12/cleanup.py` | **通過（2026-12-03，run_20261203_105257）**：1.27M 高斯、.splat 約 40.7 MB、不透明區域 PSNR +0.90 dB、檢查全部 OK、55 秒。過程：第 2 次通過門檻（49 秒）但有警告，物體區域 PSNR −2.27 dB，第 3 次加 SOR 尺寸保護後盒面黑斑消失；剩下的 −3.54 dB 來自裁切切到桌面；crop 底面改為 −0.03 m 後（第 4 次）物體區域 −4.54 dB、不透明區域 +0.90 dB；檢查改用不透明區域 PSNR（使用者同意），等待第 5 次確認（[S12/README.md](S12/README.md)） |
-| S11 | 評估 | `S11/evaluate.py` | **通過（2026-12-03）**：盒子量測 212.5 × 140.9 × 103.2 mm（尚無實測值，尺寸門檻跳過）；目標除 PSNR（使用者接受）外皆達成（[S11/README.md](S11/README.md)） |
+| S11 | 評估 | `S11/evaluate.py`、`S11/dense.py`（第 2 版） | **通過（2026-12-03）**：盒子量測 212.5 × 140.9 × 103.2 mm（尚無實測值，尺寸門檻跳過）；目標除 PSNR（使用者接受）外皆達成。第 2 版：COLMAP 稠密重建作為幾何參考與網格（HQ_PLAN.md E 階段），已寫，等待執行（[S11/README.md](S11/README.md)） |
 | S14 | 網頁匯出與檢視 | `S14/export.py`、`web/index.html` | **通過（2026-12-03）**：.splat 40.7 MB，網頁可正常顯示；第 2 版加入可直接部署的 `site/` 靜態網站輸出（[S14/README.md](S14/README.md)） |
 | — | 一鍵執行 S6–S14 | `run_pipeline.py` | 待實作 |
 
@@ -79,6 +80,7 @@
 | PSNR / SSIM / LPIPS | S10、S11 | 3DGS 論文的標準畫質指標（每 8 張取 1 張當測試影像）；S10 計算，S11 彙整 | [1] |
 | 物體尺寸量測（高度分割 + 俯視連通區域 + 最小外接矩形） | S11 | 盒子放在已對齊的水平桌面上：取桌面以上的不透明高斯，俯視找最大的一團，以最小外接矩形求方向，長寬高取 0.5–99.5 百分位，避免雜點撐大 | OpenCV `connectedComponentsWithStats`、`minAreaRect`（自行組合） |
 | `.splat` 格式 + GaussianSplats3D | S14 | 每顆高斯 32 bytes，瀏覽器可直接載入 | mkkellogg/GaussianSplats3D |
+| PatchMatch 多視角立體 + 融合 + Poisson / Delaunay 網格 | S11 第 2 版（`dense.py`） | 3DGS 適合看但幾何不一定準；MVS 稠密點雲作為獨立的幾何參考（第二個尺寸量測來源、驗證 S9 的板子平面）與網格（古蹟紀錄、碰撞網格的基礎） | Schönberger et al., ECCV 2016 [22]；Kazhdan & Hoppe, ACM TOG 2013 [23]；COLMAP `patch_match_stereo` / `stereo_fusion` / `poisson_mesher` / `delaunay_mesher` |
 
 ### 下一階段（教室 / 建築）預計使用
 | 技術 | 用途 | 來源 / 論文 |
@@ -93,7 +95,7 @@
 ### 外部程式（只用官方 / 原作者來源，版本裝好後填入）
 | 程式 | 來源 | 版本 / commit | 授權 | 用途 |
 |------|------|--------------|------|------|
-| COLMAP | github.com/colmap/colmap（conda-forge 預編譯） | 4.2.1（build `cuda_129gpl_h960d87c_409`，CUDA 12.9 執行環境） | BSD | S8 |
+| COLMAP | github.com/colmap/colmap（conda-forge 預編譯） | 4.2.1（build `cuda_129gpl_h960d87c_409`，CUDA 12.9 執行環境） | BSD | S8；S11 第 2 版稠密重建 |
 | gsplat | github.com/nerfstudio-project/gsplat | v1.5.3（`937e29912570c372bed6747a5c9bf85fed877bae`） | Apache-2.0 | S10 |
 | PyTorch | download.pytorch.org（cu128） | 2.11.0+cu128 | BSD | S10 |
 | GaussianSplats3D | github.com/mkkellogg/GaussianSplats3D（npm `@mkkellogg/gaussian-splats-3d`，jsDelivr CDN） | 0.4.7（2026-12-03 npm 最新版；官方表示已不再積極開發） | MIT | S14 網頁檢視 |
@@ -128,6 +130,8 @@
 19. S. Umeyama, "Least-squares estimation of transformation parameters between two point patterns," *IEEE TPAMI*, 13(4), 1991.
 20. B. Triggs et al., "Bundle Adjustment — A Modern Synthesis," Vision Algorithms: Theory and Practice, 2000.
 21. R. Hartley, A. Zisserman, *Multiple View Geometry in Computer Vision*, Cambridge University Press.
+22. J. L. Schönberger, E. Zheng, M. Pollefeys, J.-M. Frahm, "Pixelwise View Selection for Unstructured Multi-View Stereo," ECCV 2016.（COLMAP MVS）
+23. M. Kazhdan, H. Hoppe, "Screened Poisson Surface Reconstruction," *ACM TOG*, 32(3), 2013.
 
 ---
 
@@ -145,7 +149,8 @@
 | `config/rig.yaml` | 相機內參與 rig 外參（S3 自動寫入，依對焦設定檔分組） |
 | `config/board.yaml` | ChArUco 標定板（自 1151125 複製） |
 | `config/scenes/box_001.yaml` | **目前的 P0 場景（盒子）**：類型、對焦設定檔、對齊方式、裁切範圍、實測尺寸、門檻覆寫、網頁初始視角、拍攝計畫 |
-| `config/scenes/book_001.yaml` | 場景範本（原本規劃的書） |
+| `config/scenes/_template_tabletop.yaml` | **新場景範本**（桌上的物體，含錄影拍攝規則；2026-12-12 REFACTOR_PLAN P1）：複製改名後修改 name、crop、measured |
+| `config/scenes/book_001.yaml` | 舊場景範本（原本規劃的書） |
 | `common/pi_common.py` | Pi 共用：V4L2 控制、相機讀取執行緒、同步挑選、供電 / 溫度 / SSD 檢查、fsync 寫檔、軟體自動對焦 |
 | `common/pi_calib.py` | Pi 端標定（S3）：ChArUco 偵測、內參、rig 外參、每組誤差、寫入 `config/rig.yaml` |
 | `S1/set_controls.py` | 套用並讀回相機控制項；掃描對焦 / 曝光值 |
@@ -162,9 +167,18 @@
 | `S12/cleanup.py` | 裁切 → 不透明度 → 尺度 → 統計式離群點（GPU kNN），輸出 `cleaned.ply`；GPU 渲染清理前後比較、裁切邊界檢查 |
 | `S14/export.py` | `cleaned.ply` → `.splat`（排序、讀回驗證）、GPU 渲染比較 cleaned.ply vs .splat、輸出到 `web/assets/` 並寫網頁設定 |
 | `web/index.html` | 網頁檢視器（GaussianSplats3D 0.4.7 + three.js 0.160.0，CDN）：`?scene=<名稱>` 載入 `assets/<名稱>.splat` |
-| `S11/evaluate.py` | 沿 S12 → S6 追溯各步 run 並彙整指標、量測盒子長寬高並與實測比較，輸出 `metrics.json`、`summary.md`、檢查圖 |
+| `S11/evaluate.py` | 沿 S12 → S6 追溯各步 run 並彙整指標、量測物體長寬高並與實測比較，輸出 `metrics.json`、`summary.md`、檢查圖 |
+| `S11/dense.py` | （選用）COLMAP MVS 稠密點雲與網格，作為 3DGS 之外的獨立幾何參考（HQ_PLAN E 階段） |
+| `tools/sfm_sweep.py` | （實驗工具，不屬於正式流程）SfM 設定實驗：每組 `colmap.presets` 依序跑 S8 → S9（`--no-latest`），比較 ChArUco 角點重投影誤差（HQ_PLAN B 階段；原 `S8/sweep.py`） |
+| `tools/train_sweep.py` | （實驗工具）訓練設定實驗：依序以 `trainer.presets` 執行 `train.py --no-latest`，以各組共同的不透明區域遮罩與多尺度 PSNR 比較，輸出 `sweep_summary.md`（HQ_PLAN A / C 階段；原 `S10/sweep.py`） |
 | `common/core/charuco.py` | 伺服器端 ChArUco 板與角點偵測（S9） |
-| `common/core/gs_render.py` | 以 gsplat `rasterization` 從 COLMAP 相機渲染 3DGS（S12、S11） |
+| `common/core/gs_render.py` | 以 gsplat `rasterization` 從 COLMAP 相機渲染 3DGS（S12、S11）；`render_mode_of` 判斷 S10 run 的光柵化模式（classic / antialiased） |
+| `common/core/views.py` | 測試視角（依檔名排序、每 test_every 張取 1 張，同 gsplat）與實拍讀取（S12、S14、S11 dense、tools/train_sweep；REFACTOR_PLAN P1） |
+| `common/core/knn.py` | GPU 精確 kNN（Morton 排序 + 外擴候選，S12 SOR）與最近鄰距離（S11 dense）（P1 自 S12 / pointcloud 移出） |
+| `common/core/plots.py` | 檢查圖共用：相機顏色、板子外框的世界座標（S8、S9、S10、S12；P1） |
+| `common/core/measure.py` | 物體分割與尺寸量測（S11 evaluate、dense 共用） |
+| `common/core/pointcloud.py` | 點雲 / 網格 PLY 讀寫、裁切、GPU 點投影、網格取樣（S11 dense） |
+| `common/core/colmap_cli.py` | 執行前以 `colmap <指令> -h` 比對參數名稱（S8、S11 dense） |
 | `common/core/gs_ply.py` | 3DGS PLY 讀寫（gsplat / Inria 格式）、checkpoint 轉 PLY（S10、S12、S14） |
 | `common/core/io_utils.py` | 設定讀取與覆寫、run 資料夾、latest.txt、log、檔案讀寫 |
 | `common/core/step.py` | 步驟框架：共用參數、計時、外部指令、門檻、結束碼 |
@@ -226,6 +240,7 @@ python S7/preprocess.py --scene box_001                                         
 python S8/sfm.py        --scene box_001                                                       # S8
 python S9/align.py      --scene box_001                                                       # S9
 python S10/train.py     --scene box_001                                                       # S10
+python tools/train_sweep.py --scene box_001                                                   # （選用，實驗工具）S10 訓練設定實驗，約 3–4 小時，建議在 tmux 中執行
 python S12/cleanup.py   --scene box_001                                                       # S12
 python S11/evaluate.py  --scene box_001                                                       # S11
 python S14/export.py    --scene box_001                                                       # S14
@@ -237,6 +252,7 @@ python S14/export.py    --scene box_001                                         
 | `--scene` | 場景名稱（`config/scenes/<scene>.yaml`） |
 | `--input-run run_xxx` | 指定上一步驟的 run（預設讀 latest.txt） |
 | `--force-latest` | 未通過門檻也更新 latest.txt |
+| `--no-latest` | 實驗用：通過門檻也不更新 latest.txt（`tools/sfm_sweep.py`、`tools/train_sweep.py` 使用） |
 | `--set KEY=VALUE` | 只在本次覆寫設定，例：`--set params.sfm.min_registered_ratio=0.9`、`--set pipeline.trainer.strategy=mcmc` |
 
 結束碼：0 = 通過門檻；2 = 未通過門檻（latest.txt 不更新，run_pipeline 停止）；1 = 執行錯誤。

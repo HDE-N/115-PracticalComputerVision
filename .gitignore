@@ -26,3 +26,10 @@ data/
 # 輸出中的預覽圖（去畸變對照、配對圖、點雲截圖、相機位置圖）：只保存在本機
 # 參數檔（yaml / npz / json / csv / log）與點雲（ply）照常上傳
 **/output/**/*.png
+1159999_期末專題/output/**/dense/
+1159999_期末專題/output/**/sparse*_txt/
+*.ply
+*.ply.vis
+*.bin
+*.db
+1159999_期末專題/output/

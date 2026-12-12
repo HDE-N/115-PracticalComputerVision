@@ -25,7 +25,9 @@ for _stream in (sys.stdout, sys.stderr):
 # 各步驟的輸出資料夾名稱（output/<名稱>/<scene>/run_*/）
 STEP_DIRS = {
     "env": "01_env", "calib": "03_calib", "ingest": "06_ingest", "preprocess": "07_preprocess", "sfm": "08_sfm",
-    "align": "09_align", "train": "10_train", "evaluate": "11_eval", "cleanup": "12_cleanup",
+    "sfm_sweep": "08_sweep",
+    "align": "09_align", "train": "10_train", "sweep": "10_sweep", "evaluate": "11_eval", "dense": "11_dense",
+    "cleanup": "12_cleanup",
     "export": "14_export",
 }
 
@@ -78,7 +80,7 @@ def load_configs(root: Path, scene: str | None, overrides: Iterable[str] | None 
     if scene:
         p = cdir / "scenes" / f"{scene}.yaml"
         if not p.exists():
-            raise FileNotFoundError(f"找不到場景設定 {p}（複製 config/scenes/box_001.yaml 改名後修改）")
+            raise FileNotFoundError(f"找不到場景設定 {p}（複製 config/scenes/_template_tabletop.yaml 改名後修改）")
         cfg["scene"] = load_yaml(p)
         cfg["params"] = deep_merge(cfg["params"], cfg["scene"].get("params_override"))
     applied = apply_overrides(cfg, overrides)
