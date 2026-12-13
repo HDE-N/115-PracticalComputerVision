@@ -1,10 +1,15 @@
-# preprocess：模糊、重複、曝光檢查（原 S7）
+# preprocess：模糊、重複、曝光檢查；錄影模式挑清晰的影格（原 S7）
 
 ```bash
-gs3d run preprocess --scene box_001 [--input-run <ingest 的 run>]
+gs3d run preprocess --scene <scene> [--input-run <ingest 的 run>]
 ```
 
-## 目的
+ingest 的 `stats.json` 有 `mode: video` 時是錄影模式（第 2 節，M6a），否則是照片模式（第 1 節，原 S7）。
+兩種模式都輸出影像清單 `images.csv`（[data_contracts.md](../data_contracts.md) 第 14 節），sfm 依它辨認影像。
+
+## 1. 照片模式
+
+### 目的
 
 讀 ingest 的 `manifest.csv`，逐張計算三個量：
 - 清晰度：縮圖的 Laplacian 變異數；
@@ -21,15 +26,16 @@ gs3d run preprocess --scene box_001 [--input-run <ingest 的 run>]
 4. 重複：與「上一個保留組」各相機縮圖的平均灰階絕對差 < `dedupe_min_diff` 時剔除。
 5. 曝光：過曝（≥ 250 的像素比例 > `saturated_max_ratio`）、過暗（平均亮度 < `dark_mean_min`）只標記，不剔除。
 
-## 輸入
+### 輸入
 
 - ingest 的 run：`manifest.csv`，以及 `stats.json` 的 `raw_dir`、`cameras`、`image_size`、`profile`。
 
-## 輸出
+### 輸出
 
 | 檔案 | 內容 |
 |------|------|
 | `images/cam{i}/<group>.jpg` | 保留的影像。硬連結到 raw；上游是匯入的 run 時改為複製 |
+| `images.csv` | 影像清單（M6a）：`t_s` = `t_wall` − 全部影像中最早的 `t_wall` |
 | `frames.csv` | 欄位：`group, cam, file, keep, reason, flags, lap_var, lap_rel, mean, sat_ratio, blurry, saturated, dark, note` |
 | `groups.csv` | 欄位：`group, keep, reason, s6_status, n_blurry, diff_prev_kept` |
 | `rejected_pNN.jpg` | 被剔除（紅框）或被標記（橘框）的影像縮圖；有才產生 |
@@ -41,15 +47,68 @@ stats.json 的鍵：
 - `sharpness{cam<i>{median,min,min_rel}}, diff_prev_kept_min, n_saturated, n_dark, sat_ratio_max`
 - `images_dir, sheets`
 
-## 檢查
+### 檢查
 
 | 檢查 | 門檻 | 只警告 |
 |------|------|--------|
 | 保留比例 | ≥ `min_keep_ratio` | |
 | 過曝的影像、過暗的影像 | 0 張 | 是 |
 
+## 2. 錄影模式（M6a）
+
+### 目的
+
+錄影每台每秒 30 張，相鄰影格幾乎相同，也有晃動造成的模糊。從每台相機的影格中挑出**清晰、畫面有變化、時間上分散**的影格，
+寫成 `images/cam{i}/<毫秒>.jpg` 給 sfm（M6b）。兩台分開挑，不需要同時刻成對。
+
+### 做法（參數在 `params.preprocess.video`；`thumb_width`、`blur_abs_min`、`dedupe_min_diff`、`saturated_max_ratio`、`dark_mean_min` 沿用照片模式）
+
+1. 量測：每台每張 ingest 判定正常的影格，依索引從 `.mjpeg` 讀出，批次（`decode_batch` 張）解碼。
+   - 有 GPU 時用 nvJPEG（torchvision）並在 GPU 上算；GPU 不能解的那張改用 CPU（OpenCV）再試，張數記在 `measure.cpu_retry`。
+   - 清晰度 = 縮到寬 `thumb_width` 的灰階圖的 Laplacian 變異數；另算平均亮度、過曝比例，與寬 `diff_width` 的灰階小圖。
+2. 小窗：依時間切成 `window_s` 秒的小窗，每窗取清晰度最高的一張當候選。
+3. 模糊：候選的清晰度 < `blur_abs_min`，或 < 前後 `local_window_s` 秒內所有影格清晰度的中位數 × `local_ratio` → 不要。
+   用局部中位數是因為場景、光線、距離會讓清晰度的量級隨時間改變。
+4. 去重複：和上一張保留的影格比，小圖的平均灰階絕對差 < `dedupe_min_diff` → 畫面沒變（相機停著）；
+   兩張只留較清晰的。
+5. 上限：每台保留 > `max_per_cam` 張時，小窗乘 1.25 倍，從第 2 步重算（最多 60 次）。
+6. 曝光：過曝、過暗只標記，不剔除（同照片模式）。
+
+保留的影像是從 `.mjpeg` 依索引切出的原始 bytes（不重新壓縮），檔名是相對於錄影開始的毫秒（補零到 9 位，依檔名排序 = 依時間排序）。
+
+### 輸出
+
+| 檔案 | 內容 |
+|------|------|
+| `images/cam{i}/<t_ms 補零 9 位>.jpg` | 保留的影格 |
+| `images.csv` | 影像清單：`t_s`、`segment`、`frame` |
+| `frames.csv` | 每張有效影格一列；欄位：`cam, segment, frame, t_s, window, lap_var, lap_rel_local, mean, sat_ratio, flags, keep, reason, file` |
+| `timeline.jpg` | 每台一列，橫軸時間：灰點 = 清晰度、橘點 = 模糊門檻、綠線 = 保留；紅底 = 連續 ≥ `max_gap_warn_s` 秒沒有保留；深灰底 = 沒有錄影 |
+
+- `frames.csv` 的 `lap_rel_local` = 清晰度 / 局部中位數（只有候選有）；`flags`：`S` 過曝、`D` 過暗。
+- `reason`：`同一小窗有更清晰的影格`、`模糊（…）`、`畫面與 t=… 幾乎相同（…）`、`無法解碼：…`；保留的是空白。
+
+stats.json 的鍵：
+- `mode: "video"`、`input_run, raw_dir, cameras, image_size, profile`（`raw_dir` 的寫法同照片模式）
+- `n_frames, n_frames_per_cam, n_kept, keep_ratio, n_kept_per_cam, n_images_kept`
+- `window_s{cam<i>}`（最後的小窗長度）、`rejected{window,blurry,same,decode}`
+- `longest_gap_s{cam<i>{gap_s,at_s}}, sharpness{cam<i>{median}}, n_saturated, n_dark`
+- `measure{device,cpu_retry,n_decode_failed}, images_dir, image_table, timeline`
+
+### 檢查
+
+| 檢查 | 門檻 | 只警告 |
+|------|------|--------|
+| 每台保留張數 | ≥ `min_kept_per_cam`（200） | |
+| 時間覆蓋：連續沒有保留影格的時間 | ≤ `max_gap_warn_s`（5 秒） | 是 |
+| 量測時無法解碼的影格 | 0 張 | 是 |
+| 過曝的影像、過暗的影像 | 0 張 | 是 |
+
+門檻 2026-12-13 使用者同意（M6 計劃書第 5.6 節決定 3、第 5.8 節決定 1）。
+
 ## 程式來源
 
-- 移植自原資料夾 `S7/preprocess.py`。
-- 量測在 `core/capture.py`，縮圖總覽在 `core/plots.py`，流程在 `steps/preprocess.py`。
+- 照片模式移植自原資料夾 `S7/preprocess.py`；量測在 `core/capture.py`，縮圖總覽在 `core/plots.py`，流程在 `steps/preprocess.py`。
+- 錄影模式：挑影格在 `core/video.py`（`select_frames`），GPU 量測在 `core/jpeg_gpu.py`，時間軸圖在 `core/plots.py`
+  （`draw_timeline`），流程在 `steps/preprocess_video.py`；影像清單在 `core/image_table.py`。
 - 「Laplacian 變異數」清晰度指標：Pech-Pacheco et al., ICPR 2000。

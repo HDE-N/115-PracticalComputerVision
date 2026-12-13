@@ -15,6 +15,10 @@ gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
   - 否則讓 COLMAP 自行估計（`camera_model_uncalibrated`）。
 - `params.sfm.use_rig: true` 時以 rig 外參固定同組影像的相對位姿。box_001 為 false。
 - rig.yaml 有外參時，另以同組 cam0 / cam{i} 的兩視幾何檢查外參是否仍符合。
+- 影像與組依 preprocess 的影像清單 `images.csv`（M6a，[data_contracts.md](../data_contracts.md) 第 14 節）；
+  上游沒有這份清單（匯入的原版 run、M6a 之前的 run）時依 `images/cam<i>/<組名>.jpg` 重建，結果與原版依檔名分組相同。
+  用到的清單另存一份為本 run 的 `input_images.csv`（本步驟的 `images.csv` 是原版的註冊結果，格式不同）。
+- 錄影模式的 preprocess（`mode: video`）目前以錯誤結束（結束碼 1）：錄影的 sfm（依時間配對、迴路偵測）在 M6b 實作。
 
 ## 流程與 GPU
 
@@ -46,6 +50,7 @@ GPU 的處理：
 | `sparse/<k>/`、`sparse_raw_txt/` | 原始（含畸變）模型 |
 | `database.db`、`image_list_cam{i}.txt`、`rig_config.json`（use_rig）、`match_pairs.txt`（sequential） | COLMAP 的輸入與資料庫 |
 | `images.csv` | 欄位：`image, cam, group, registered, n_points3D` |
+| `input_images.csv` | 用到的影像清單（M6a；格式同 preprocess 的 `images.csv`，見 data_contracts 第 14 節） |
 | `rig_check.csv` | 欄位：`group, cam, n_inliers, rot_deg, rot_diff_deg, dir_diff_deg` |
 | `camera_path.jpg` | 相機軌跡俯視圖 |
 | `commands.txt` | 只有 `--dry-run` |

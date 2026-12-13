@@ -18,7 +18,7 @@
      M5（2026-12-13）：tools/train_sweep.py 的 draw_compare（改名 draw_sweep_compare）；core/compare.py（mask_bbox）；
      core/images.py（imread）、core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、
      core/colmap_model.py（Model）
-  ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版
+  ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版；draw_timeline（M6a，2026-12-13：錄影模式的清晰度時間軸）
 """
 
 from __future__ import annotations
@@ -116,6 +116,74 @@ def draw_rejected_sheets(items: Sequence[Mapping[str, Any]], per_row: int = 6, p
                             cv2.LINE_AA)  # [引用] OpenCV
         pages.append(sheet)
     return pages
+
+
+# ---------------------------------------------------------------- preprocess（錄影模式）：清晰度時間軸
+def draw_timeline(per_cam: Mapping[int, Mapping[str, np.ndarray]], spans: Sequence[tuple[float, float]],
+                  gap_warn_s: float, width: int = 1600, row_h: int = 220) -> np.ndarray | None:
+    """每台相機一列，橫軸時間（秒）：灰點 = 每張影格的清晰度、橘點 = 候選的模糊門檻（局部中位數 × 比例）、
+    綠線 = 保留的影格；紅底 = 連續 ≥ gap_warn_s 秒沒有保留影格；深灰底 = 沒有錄影的空檔。
+
+    per_cam[c] 需要 t（秒）、lap（清晰度）、keep（bool）、thr（模糊門檻，非候選為 nan）；縱軸依該台 99 百分位正規化。
+    """
+    import cv2
+
+    if not per_cam:
+        return None
+    t_all = np.concatenate([np.asarray(d["t"], float) for d in per_cam.values()])
+    if not len(t_all):
+        return None
+    t_end = max(float(t_all.max()), max((b for _a, b in spans), default=0.0), 1e-6)
+    left, right, top, bottom = 60, 20, 24, 28
+    pw = width - left - right
+    img = np.full((row_h * len(per_cam), width, 3), 255, np.uint8)
+
+    def x_of(t: np.ndarray | float) -> np.ndarray:
+        return (left + np.asarray(t, float) / t_end * pw).astype(np.int32)
+
+    for k, (cid, d) in enumerate(sorted(per_cam.items())):
+        y0 = k * row_h
+        ph = row_h - top - bottom
+        cv2.rectangle(img, (left, y0 + top), (left + pw, y0 + top + ph), (60, 60, 60), 1)  # [引用] OpenCV
+        # 沒有錄影的空檔（片段之間）
+        cover = sorted((float(a), float(b)) for a, b in spans)
+        prev = 0.0
+        for a, b in [*cover, (t_end, t_end)]:
+            if a > prev:
+                cv2.rectangle(img, (int(x_of(prev)), y0 + top), (int(x_of(a)), y0 + top + ph), (200, 200, 200), -1)
+            prev = max(prev, b)
+        t, lap = np.asarray(d["t"], float), np.asarray(d["lap"], float)
+        keep, thr = np.asarray(d["keep"], bool), np.asarray(d["thr"], float)
+        # 連續 ≥ gap_warn_s 秒沒有保留影格（只看錄影區間內）
+        tk = np.sort(t[keep])
+        for a, b in cover:
+            pts = np.concatenate([[a], tk[(tk >= a) & (tk <= b)], [b]])
+            for p, q in itertools.pairwise(pts):
+                if q - p >= gap_warn_s:
+                    cv2.rectangle(img, (int(x_of(p)), y0 + top), (int(x_of(q)), y0 + top + ph), (210, 210, 255), -1)
+        scale = float(np.nanpercentile(lap, 99)) if len(lap) else 1.0
+        scale = scale if scale > 0 else 1.0
+
+        def y_of(v: np.ndarray, base: int = y0, h: int = ph, s: float = scale) -> np.ndarray:
+            return (base + top + h - np.clip(v / s, 0, 1) * h).astype(np.int32)
+
+        xs, ys = x_of(t), y_of(lap)
+        for x, y in zip(xs, ys, strict=True):
+            img[max(y0, y - 1):y + 1, max(0, x - 1):x + 1] = (150, 150, 150)
+        for x in xs[keep]:
+            cv2.line(img, (int(x), y0 + top + ph - 10), (int(x), y0 + top + ph), (60, 170, 60), 1)  # [引用] OpenCV
+        ok = ~np.isnan(thr)
+        for x, y in zip(xs[ok], y_of(thr[ok]), strict=True):
+            cv2.circle(img, (int(x), int(y)), 2, (0, 140, 255), -1)  # [引用] OpenCV
+        label = f"cam{cid}  kept {int(keep.sum())} / {len(t)}"
+        cv2.putText(img, label, (left, y0 + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
+        step = next((s for s in (1, 2, 5, 10, 20, 30, 60, 120, 300, 600) if t_end / s <= 12), 1200)   # 最多約 12 格
+        for s in range(0, int(t_end) + 1, step):
+            x = int(x_of(float(s)))
+            cv2.line(img, (x, y0 + top + ph), (x, y0 + top + ph + 4), (0, 0, 0), 1)
+            cv2.putText(img, f"{s}s", (x - 10, y0 + top + ph + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1,
+                        cv2.LINE_AA)  # [引用] OpenCV
+    return img
 
 
 # ---------------------------------------------------------------- sfm：相機軌跡

@@ -15,7 +15,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- 沒有 ?scene= 時載入的場景；S14 產生 site/ 時會改成該場景 -->
-<meta name="default-scene" content="box_001">
+<meta name="default-scene" content="">
 <title>3DGS 檢視器</title>
 <style>
   html, body { margin: 0; height: 100%; background: #111; overflow: hidden;
@@ -61,7 +61,7 @@
   window.__moduleLoaded = true;
 
   const body = document.getElementById("body");
-  const defaultScene = document.querySelector('meta[name="default-scene"]')?.content || "box_001";
+  const defaultScene = document.querySelector('meta[name="default-scene"]')?.content || "";
   const scene = (new URLSearchParams(location.search).get("scene") || defaultScene).replace(/[^A-Za-z0-9_\-]/g, "");
 
   function row(label, value) {
@@ -82,6 +82,7 @@
   }
 
   try {
+    if (!scene) throw new Error("沒有指定場景：請在網址加 ?scene=<名稱>（例：http://localhost:8080/?scene=<名稱>）");
     const res = await fetch(`assets/${scene}.json`, { cache: "no-store" });
     if (!res.ok) {
       throw new Error(`找不到 assets/${scene}.json（HTTP ${res.status}）。\n請先在伺服器執行：python S14/export.py --scene ${scene}`);

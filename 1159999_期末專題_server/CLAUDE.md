@@ -59,7 +59,8 @@
 - **渲染模式**依 S10 run（classic / antialiased）。S12、S14、網頁都要用同一模式。
 - **測試視角**：依攤平後的檔名排序，每 test_every 張取 1 張（同 gsplat）。
 - **網頁**：`.splat` + GaussianSplats3D 0.4.7、three.js 0.160.0。
-- **桌面高度**：ChArUco 板厚約 2.4 mm，box_001 的 `evaluate.table_y_m = −0.0024`。
+- **桌面高度**：ChArUco 板厚約 2.4 mm（M6a 起寫在 `board.yaml` 的 `thickness_mm`；`table_y_m: null` 時由它推得），
+  box_001 保留明確的 `evaluate.table_y_m = −0.0024`。
 
 ## 4. 目前狀態
 

@@ -1,11 +1,19 @@
-# ingest：匯入與完整性檢查（原 S6）
+# ingest：匯入與完整性檢查（照片 / 錄影；原 S6）
 
 ```bash
-gs3d run ingest --scene box_001 --source <Pi 下載的 session 資料夾>
+gs3d run ingest --scene <scene> --source <Pi 下載的 session 資料夾>
 gs3d run ingest --scene box_001 --source ../1159999_期末專題/data/box_001/20261202_175718 --set params.ingest.link_mode=copy
 ```
 
-## 目的
+`session.json` 的 `mode` 決定模式：
+- `scene`：照片（第 1 節，原 S6）。
+- `video`：錄影（第 2 節，M6a）。
+
+兩種模式共用匯入規則、SHA-256 與標定比對（`steps/_import.py`）。
+
+## 1. 照片模式
+
+### 目的
 
 把 Pi 拍攝的 session 匯入工作區 `data/raw/<scene>/<session>/`，並做以下檢查：
 - 逐張檢查影像是否完整（大小、SHA-256、JPEG 結構、能否解碼、解析度）。
@@ -17,14 +25,14 @@ gs3d run ingest --scene box_001 --source ../1159999_期末專題/data/box_001/20
 - 同名但內容不同視為衝突，整批停止，不做任何變更。
 - session 層級的 json（接續拍攝時 Pi 會改寫）的舊版移到 `_history/`。
 
-## 輸入
+### 輸入
 
 - `--source`：內含 `session.json`、`session_summary.json`、`group_xxxxx/{cam0.jpg, cam1.jpg, group.json}`。
   - 相對路徑先找目前目錄，找不到再找專案根目錄。
   - 選用的 `SHA256SUMS`：Pi 上 `sha256sum` 的輸出，做傳輸前後的比對。
 - 設定：`params.ingest`、`rig.profiles.<session 的 profile>`、場景的 `profile`。
 
-## 輸出
+### 輸出
 
 | 檔案 | 內容 |
 |------|------|
@@ -42,7 +50,7 @@ stats.json 的鍵：
 
 `raw_dir` 相對於工作區（見 [data_contracts.md](../data_contracts.md) 第 8 節）。
 
-## 檢查
+### 檢查
 
 | 檢查 | 門檻 | 只警告 |
 |------|------|--------|
@@ -59,7 +67,78 @@ stats.json 的鍵：
 
 JPEG 結構：這批 UVC 相機的影像在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常；EOI 之後有非 0 資料才算損壞。
 
+## 2. 錄影模式（M6a）
+
+### 目的
+
+匯入 Pi 的錄影 session（格式見 [data_contracts.md](../data_contracts.md) 第 13 節），逐張檢查影格，並確認錄影品質：
+- 每台每個片段的 fps 與掉幀；
+- 兩台錄影時間的重疊；
+- 片段是否正常結束、片段之間的空檔。
+
+匯入規則同照片模式：只增不刪，同名不同內容整批停止。
+
+### 輸入
+
+- `--source`：內含 `session.json`（`mode: video`）、`session_summary.json`、`seg_NNNN/{cam<i>.mjpeg, cam<i>.csv, segment.json, SHA256SUMS}`。
+- 設定：`params.ingest`（`decode_check`、`require_all_cams`、`require_calib_match`、`contact_sheet`…）與 `params.ingest.video`。
+
+### 做法
+
+1. SHA-256、匯入（同照片模式）；各片段的 `SHA256SUMS`（路徑相對於片段資料夾）與實際檔案比對。
+2. 每個片段、每台相機：
+   - 讀 `cam<i>.csv` 索引。`offset + bytes` 超過 `.mjpeg` 長度的列（停電時最後幾張）與寫一半的列不用，只警告。
+   - 相鄰兩列必須首尾相接，否則是索引問題。
+   - 依索引切出每張 JPEG：檢查結構（同照片模式），並批次解碼（`decode_batch` 張一批）。
+     - 有 GPU 時用 nvJPEG（torchvision）；GPU 不能解的那張改用 CPU（OpenCV）再試，張數記在 `decode.cpu_retry`。
+     - 解碼後檢查解析度 = `session.json` 的 `stream`。
+3. 時間：`t_s` = (`t_ns` − `session.json` 的 `t0_ns`) / 1e9。
+   - 每台每個片段算 fps 與掉幀，算法同 Pi 端：間隔 > 1.5 T 時掉 round(間隔 / T) − 1 張，T = 1 / 設定 fps。
+   - 相鄰片段（編號連續）之間的間隔算在後一段；不相鄰（中間的片段被刪除）列為空檔，只警告。
+   - 短於 1 秒的片段不判定 fps。
+4. 重疊：所有相機都在錄的時間 / 任一台在錄的時間（各台各片段的 [第一張, 最後一張]）。
+5. 縮圖總覽：每 `contact_every_s` 秒一列，各台取時間最近的影格。
+
+### 輸出
+
+| 檔案 | 內容 |
+|------|------|
+| `<工作區>/<ingest.raw_root>/<scene>/<session>/` | 原始資料（同照片模式） |
+| `manifest.csv` | 每張影格；欄位：`segment, cam, frame, t_ns, t_s, offset, bytes, pad_bytes, status, reason, width, height` |
+| `segments.csv` | 每片段每台；欄位：`segment, name, cam, frames, duration_s, fps, drops, drop_ratio, max_gap_ms, gap_from_prev_ms, gap_before_s, non_increasing, ended, frames_expected, n_beyond, n_bad_rows, holes, n_bad_frames, bytes` |
+| `contact_sheet_pNN.jpg` | 縮圖總覽（每 `contact_every_s` 秒一格；兩台都有影格 = 綠） |
+
+stats.json 的鍵：
+- `mode: "video"`、`scene, session, profile, source, raw_dir, same_place, cameras, image_size, fps_setting`
+- `t0_ns, clock, clock_check, n_segments, segments, duration_s`
+- `n_frames, n_images`（= n_frames）、`n_frames_bad, n_frames_unused_index`
+- `per_cam{cam<i>{frames,drops,drop_ratio,fps_mean,max_gap_ms,non_increasing,recorded_s}}, overlap_ratio, gaps`
+- `unfinished_segments, throttled_segments, missing_files, index_problems, focus_mismatch, calibrated`
+- `decode{checked,device,cpu_retry}, total_mb, mean_kb_per_image, pad_bytes_max, session_summary`
+- `import{linked,copied,exists,updated}, extra_files_in_raw, sha256sums, contact_sheets`
+
+### 檢查
+
+門檻（2026-12-13 使用者同意，M6 計劃書第 5.6 節決定 3）在 `params.ingest.video`。
+
+| 檢查 | 門檻 | 只警告 |
+|------|------|--------|
+| 有錄影片段 | > 0 個片段、> 0 張影格 | |
+| 影像檔案完整（索引、JPEG 結構、可解碼、解析度） | 有問題 0 張、索引問題 0、張數與 segment.json 相同 | |
+| 每個片段都有所有相機的檔案 | 缺少 0 | `require_all_cams: false` 時 |
+| 匯入後 SHA-256 / 硬連結驗證 | 不符 0 | |
+| 與 Pi 端 SHA256SUMS 比對（各片段） | 不符 0、缺少 0、有 segment.json 但沒有 SHA256SUMS 0 | |
+| 時間戳遞增 | 不遞增 0 次 | |
+| 每台每個片段 fps | ≥ `min_fps`（24） | |
+| 每台掉幀比例 | ≤ `max_drop_ratio`（1%） | |
+| 兩台錄影時間重疊（2 台以上時） | ≥ `min_overlap_ratio`（95%） | |
+| 解析度與標定相同、對焦讀回（`session.json` 的 `controls`）與標定相同、session 設定檔 = 場景設定檔 | 相同 | `require_calib_match: false` 時 |
+| 每個片段都正常結束、索引超過檔案長度而不用的影格、片段之間的空檔、時鐘是 V4L2 緩衝時間、電壓 / 降頻旗標、session_summary.json、data/raw 中有來源沒有的檔案 | — | 是 |
+
 ## 程式來源
 
-- 移植自原資料夾 `S6/ingest.py`。
-- 計算的部分在 `core/capture.py`（檔案檢查）與 `core/plots.py`（縮圖總覽）；流程在 `steps/ingest.py`。
+- 照片模式移植自原資料夾 `S6/ingest.py`。
+- 計算的部分在 `core/capture.py`（檔案檢查）與 `core/plots.py`（縮圖總覽）；
+  錄影的索引、掉幀、重疊在 `core/video.py`，GPU 解碼在 `core/jpeg_gpu.py`。
+- 流程在 `steps/ingest.py`（照片）、`steps/ingest_video.py`（錄影）；共用的匯入與標定比對在 `steps/_import.py`。
+- 掉幀算法同 Pi 專案 `pi_rig/recorder.py`。

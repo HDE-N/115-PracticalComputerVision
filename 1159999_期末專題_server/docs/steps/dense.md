@@ -25,6 +25,7 @@ gs3d run dense --scene box_001 --set "pipeline.dense.meshers=[poisson]"
 5. 裁切到場景 crop → `fused_crop.ply`。
 6. 網格（CPU）：`poisson_mesher`（輸入依 `poisson_input`：crop 或整個 fused.ply）、`delaunay_mesher`（需要 COLMAP 編入 CGAL，失敗只警告）。
 7. 物體量測（同 evaluate 的做法）、與 evaluate latest 的 3DGS 量測比較、物體周圍桌面高度、板子平面。
+   桌面高度的來源同 evaluate（M6a：`table_y_m: null` 時由 `board.yaml` 的 `thickness_mm` 推得）。
 8. 3DGS（cleanup latest）↔ 稠密點距離（GPU）、測試視角的點投影檢查圖（GPU）。沒有 GPU 時略過並警告。
 
 `--reuse-dense <run>`：沿用該 run 的 `dense/`（必須有 `fused.ply`），跳過 1–4 與網格的產生。
@@ -46,6 +47,7 @@ gs3d run dense --scene box_001 --set "pipeline.dense.meshers=[poisson]"
 stats.json 的鍵（同原版）：`input_run, dataset, reuse_dense, workspace, workspace_gb, n_fused, n_crop, meshes, object,
 vs_3dgs, table_ring, board_plane, nn, components, gpu_used, keep_depth_maps`。
 `dataset`、`workspace` 相對於工作區（沿用其他 run 的 dense/ 時為該處的路徑）。
+`crop: auto`（M6c）時由本次的 align run 計算，另記 `crop, crop_auto`（docs/steps/cleanup.md）；手填方框時沒有這兩個鍵。
 
 ## 檢查
 

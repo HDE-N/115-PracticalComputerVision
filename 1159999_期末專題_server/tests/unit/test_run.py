@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import make_old_run
+from conftest import SCENE, make_old_run
 from gs3d_pipeline.runtime import run as R
 from gs3d_pipeline.runtime.errors import InputError, RunStateError
 from gs3d_pipeline.runtime.io import read_json
@@ -76,18 +76,18 @@ def test_run_status_old_format(tmp_path: Path) -> None:
 
 
 def test_import_and_list(project: ProjectPaths, fake_output: Path) -> None:
-    res = R.import_runs(project, fake_output, "box_001", latest=True)
+    res = R.import_runs(project, fake_output, SCENE, latest=True)
     actions = {(r.step, r.run, r.action) for r in res}
     assert ("train", "run_20261212_080000", "imported") in actions
     assert ("train", "run_20261212_092212", "latest_set") in actions
     assert ("cleanup", "run_20261212_110637", "latest_set") in actions
     assert ("export", "run_20261212_111303", "imported") in actions
-    assert not any(r.scene != "box_001" for r in res)
+    assert not any(r.scene != SCENE for r in res)
 
-    tr = step_dir(project.runs_dir, "train", "box_001")
+    tr = step_dir(project.runs_dir, "train", SCENE)
     link = tr / "run_20261212_092212"
     assert link.is_symlink() and R.is_imported(link)
-    assert link.resolve() == (fake_output / "10_train" / "box_001" / "run_20261212_092212").resolve()
+    assert link.resolve() == (fake_output / "10_train" / SCENE / "run_20261212_092212").resolve()
     assert R.read_latest(tr) == "run_20261212_092212"
     assert R.resolve_run(tr) == link
     with pytest.raises(RunStateError):
@@ -97,7 +97,7 @@ def test_import_and_list(project: ProjectPaths, fake_output: Path) -> None:
     assert len(rec["imports"]) == 4
     assert {e["step"] for e in rec["imports"]} == {"train", "cleanup", "export"}
 
-    runs = R.list_runs(project, scene="box_001")
+    runs = R.list_runs(project, scene=SCENE)
     by_name = {r.run: r for r in runs}
     assert by_name["run_20261212_092212"].is_latest and by_name["run_20261212_092212"].imported
     assert by_name["run_20261212_092212"].status == "passed"
@@ -107,33 +107,33 @@ def test_import_and_list(project: ProjectPaths, fake_output: Path) -> None:
 
 
 def test_import_again_skips_and_keeps_latest(project: ProjectPaths, fake_output: Path) -> None:
-    R.import_runs(project, fake_output, "box_001", latest=True)
-    tr = step_dir(project.runs_dir, "train", "box_001")
+    R.import_runs(project, fake_output, SCENE, latest=True)
+    tr = step_dir(project.runs_dir, "train", SCENE)
     R.set_latest(tr, tr / "run_20261212_080000")                 # 使用者在工作區改了 latest
-    res = R.import_runs(project, fake_output, "box_001", latest=True)
+    res = R.import_runs(project, fake_output, SCENE, latest=True)
     assert {r.action for r in res if r.action != "latest_kept"} == {"exists"}
     assert R.read_latest(tr) == "run_20261212_080000"
     assert len(read_json(project.imports_file)["imports"]) == 4    # 沒有重複紀錄
 
 
 def test_import_filters(project: ProjectPaths, fake_output: Path) -> None:
-    res = R.import_runs(project, fake_output, "box_001", steps=["train"], runs=["run_20261212_080000"], latest=True)
+    res = R.import_runs(project, fake_output, SCENE, steps=["train"], runs=["run_20261212_080000"], latest=True)
     assert [(r.run, r.action) for r in res] == [("run_20261212_080000", "imported"),
                                                 ("run_20261212_092212", "latest_skipped")]
-    assert R.read_latest(step_dir(project.runs_dir, "train", "box_001")) is None
+    assert R.read_latest(step_dir(project.runs_dir, "train", SCENE)) is None
 
 
 def test_recorded_path_workspace_and_imported(project: ProjectPaths, fake_output: Path, tmp_path: Path) -> None:
     """上游 stats.json 的路徑（M2，docs/data_contracts.md 第 8 節）。"""
-    own = make_old_run(step_dir(project.runs_dir, "ingest", "box_001"), "run_20261212_100000")
-    assert R.recorded_path(project, own, "data/raw/box_001/s1") == project.workspace / "data/raw/box_001/s1"
+    own = make_old_run(step_dir(project.runs_dir, "ingest", SCENE), "run_20261212_100000")
+    assert R.recorded_path(project, own, f"data/raw/{SCENE}/s1") == project.workspace / f"data/raw/{SCENE}/s1"
     assert R.recorded_path(project, own, tmp_path / "abs") == tmp_path / "abs"      # 絕對路徑照原樣
 
-    R.import_runs(project, fake_output, "box_001", steps=["train"])
-    link = step_dir(project.runs_dir, "train", "box_001") / "run_20261212_092212"
-    root = fake_output.parent.resolve()                     # <根目錄>/output/10_train/box_001/run → <根目錄>
+    R.import_runs(project, fake_output, SCENE, steps=["train"])
+    link = step_dir(project.runs_dir, "train", SCENE) / "run_20261212_092212"
+    root = fake_output.parent.resolve()                     # <根目錄>/output/10_train/<場景>/run → <根目錄>
     assert R.imported_source_root(link) == root
-    assert R.recorded_path(project, link, "data/raw/box_001/s1") == root / "data/raw/box_001/s1"
+    assert R.recorded_path(project, link, f"data/raw/{SCENE}/s1") == root / f"data/raw/{SCENE}/s1"
     assert R.recorded_path(project, link, "/x/y") == Path("/x/y")
 
 
@@ -144,4 +144,4 @@ def test_imported_source_root_too_short() -> None:
 
 def test_import_missing_source(project: ProjectPaths, tmp_path: Path) -> None:
     with pytest.raises(InputError):
-        R.import_runs(project, tmp_path / "nope", "box_001")
+        R.import_runs(project, tmp_path / "nope", SCENE)

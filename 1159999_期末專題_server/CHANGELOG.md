@@ -4,6 +4,60 @@
 
 ## [未發布]
 
+### 新增（M6a：錄影匯入、挑影格，2026-12-13，程式驗收通過：447 單元測試，parity 20、gpu 15 項通過；實際錄影待 Pi 實機錄影後隨 M6b 驗收）
+- 計劃書 PLAN.md 第 5.8 節（使用者同意：「同意，六項都照建議，開始寫 M6a」）。
+- **共通整理（第 0 項）**：
+  - 影像清單 `images.csv`（`core/image_table.py`；data_contracts 第 14 節）：preprocess 兩種模式都輸出；sfm 改用清單分組，
+    存一份為自己 run 的 `input_images.csv`（sfm 原本的 `images.csv` 是註冊結果，不改）。沒有清單的舊 run 依檔名重建，結果同原版。
+  - 板子厚度：`board.yaml` 加 `thickness_mm: 2.4`；`params.evaluate.table_y_m` 預設改成 `null`（charuco 場景 = −厚度，
+    none = 0；`steps/_runs.table_y_of`，evaluate、dense 共用，來源寫進 log 與 summary.md）。範本拿掉 box_001 推得的覆寫；
+    box_001 保留明確的 −0.0024（結果不變）。
+  - 單元測試改用合成場景 `unit_scene`（`tests/conftest.py`），不依賴 box_001.yaml 的數值；實際設定檔另檢查合法。
+  - ingest、preprocess 的 `run()` 拆成小函式（行為、檢查、stats 鍵不變）；匯入與標定比對移到 `steps/_import.py`。
+  - 環境檔 `envs/gs3d.yml`、`envs/colmap.yml`；`tests/unit/test_environment.py` 比對已安裝版本。
+  - `pyproject.toml` 的 ruff `src` 拿掉不存在的 `tools`；`.gitignore` 加 `*.egg-info/`。
+  - 網頁 `web/index.html` 拿掉 box_001 預設場景：沒有 `?scene=` 時顯示提示。parity 的 `site/index.html` 比對把這兩行
+    換回原版後逐位元組相同（決定 6）。
+- **ingest 錄影模式**（`steps/ingest_video.py`；docs/steps/ingest.md 第 2 節）：
+  - 匯入 Pi P3 格式的錄影 session（`seg_NNNN/cam<i>.mjpeg + .csv`），檢查索引、JPEG 結構、解碼（GPU nvJPEG 批次，
+    不能解的那張改用 CPU 再試並記錄）、解析度、各片段 SHA256SUMS。
+  - 每台每片段 fps、掉幀（算法同 Pi 端）、兩台重疊、片段空檔、未正常結束的片段；`manifest.csv`、`segments.csv`、縮圖總覽。
+  - 門檻在 `params.ingest.video`：fps ≥ 24、掉幀 ≤ 1%、重疊 ≥ 95%。
+- **preprocess 錄影模式**（`steps/preprocess_video.py`；docs/steps/preprocess.md 第 2 節）：
+  - GPU 批次量測清晰度、曝光、差異小圖（`core/jpeg_gpu.py`），每台依 0.25 秒小窗取最清晰的一張，
+    以局部中位數判斷模糊、去掉畫面沒變的（留較清晰的）、超過上限時加大小窗（`core/video.py` 的 `select_frames`）。
+  - 輸出 `images/cam<i>/<毫秒>.jpg`（從 .mjpeg 原樣切出）、`images.csv`、`frames.csv`、`timeline.jpg`（`core/plots.py` 的 `draw_timeline`）。
+  - 門檻在 `params.preprocess.video`：每台保留 ≥ 200 張；連續 5 秒沒有保留只警告。
+- sfm 遇到錄影模式的 preprocess 以錯誤結束（錄影的 sfm 在 M6b 實作）。
+- `runtime/layout.py`：ingest、preprocess、sfm 的 catalog 指標與產出加上錄影與清單的檔案。
+- 測試：`test_core_video.py`、`test_core_image_table.py`、`test_steps_video.py`（合成錄影 session 端對端，含掉幀、fps、
+  時間戳、損壞、SHA256SUMS、未正常結束、空檔）、`test_steps_runs.py`、`test_environment.py`（新）；
+  `tests/gpu/test_jpeg_gpu.py`（GPU 與 CPU 量測一致）；`test_steps_front.py`（照片模式的 `images.csv`、sfm 的 `input_images.csv`）。
+- 驗收時修正 ruff / mypy 指出的寫法（數值不變）；`pyproject.toml` 的 mypy 忽略清單加 `torchvision.*`。
+
+### 新增（M6c：清理、量測、匯出，2026-12-13，驗收通過：395 單元測試，parity、gpu 測試沒有失敗；box_001 以 `--no-latest` 試跑三項功能）
+- M6 計劃書（PLAN.md 第 5.6 節）使用者同意；Pi 暫時不能用，子階段順序改成 M6c → M6a → M6b。細節在第 5.7 節。
+- **`crop: auto`**：場景檔 `crop` 可寫 `auto`（需要 `align.mode: charuco`），由 align 後的稀疏點計算裁切框
+  （`core/crop.py`；參數在 `params.yaml` 新區段 `crop_auto`，不是門檻）。
+  - align、train、train_sweep、cleanup、dense 共用 `steps/_runs.py` 的 `crop_of`，從同一個 align run 算出相同的框；
+    evaluate 用 cleanup 記錄的框。
+  - align 把框畫在 `align_check.jpg`；train 在訓練前先算，算不出來時不開始訓練。
+  - 桌面點不足時停止並提示改用手填方框（align 只警告）。
+- **多物體量測**：場景檔 `measured.objects: [{name, dims_mm}]`（與 `object_dims_mm` 擇一）。
+  - evaluate 量所有 ≥ 100 顆的區域，以 scipy `linear_sum_assignment` 依尺寸一對一配對（`core/measure.py` 的 `match_objects`），
+    每個物體一項檢查「物體尺寸：<名稱>」（門檻同 `max_dim_err_pct`）；多出來的區域只列出。
+  - `components.csv` 加 `name, err_pct_max`；`metrics.json` 加 `objects`；`summary.md` 加「各物體」表；
+    `measure_check.jpg` 配對到的區域畫綠框（只畫編號）。
+- **export 裁減**：`export.trim_to_max_size: true`，.splat 會超過 `max_size_mb` 時依重要度只保留上限內的高斯
+  （`core/splat.py` 的 `trim_count`），以只警告的檢查「裁減到大小上限」記錄捨棄比例；stats.json 加 `trim`。
+- 新功能只在使用時才加鍵或欄位：box_001（手填方框、`object_dims_mm`、45.8 MB）的輸出與原版相同。
+- schema：`crop` 接受 `auto`、`MeasuredObject`、`CropAutoParams`、`ExportParams.trim_to_max_size`；名稱重複、
+  `objects` 與 `object_dims_mm` 同時寫、`auto` + `align.mode: none` 都在執行前報錯。
+- 範本 `_template_tabletop.yaml`：`crop: auto` 與 `measured.objects` 的寫法、物體間距與桌面紋理的拍攝提醒。
+- 測試：`tests/unit/test_core_crop.py`（新）；`test_core_measure.py`（配對）、`test_core_gs_ply_splat.py`（`trim_count`）、
+  `test_config.py`（M6c 設定檢查）、`test_steps_back.py`（train / cleanup / dense 的 `crop: auto`、evaluate 多物體、export 裁減）。
+  既有測試 `test_export_fails_size_keeps_web` 加 `trim_to_max_size=false`（測的是大小檢查不通過）。
+
 ### 新增（M5：實驗工具，2026-12-13，驗收通過：370 單元、20 parity、12 gpu 測試；box_001 sfm_sweep、train_sweep 短版本完成）
 - 實驗步驟 `gs3d run sfm_sweep`、`gs3d run train_sweep`，移植自原資料夾 `tools/sfm_sweep.py`、`tools/train_sweep.py`。
   - 比較方法、比較表欄位、`sweep_state.json` 格式不變；原版的 sweep run 可以 `--resume`。

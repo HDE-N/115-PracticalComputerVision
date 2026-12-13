@@ -24,9 +24,10 @@ GPU：patch_match_stereo（COLMAP CUDA，沒有 CPU 版）、3DGS ↔ 稠密點�
      adapters/colmap.py（DenseCommands、check_plan、find_colmap、進度格式）、core/pointcloud.py（PLY 讀寫、裁切、
      點投影、網格取樣、dist_summary、fmt_dist）、core/knn.py（nn_dist_gpu）、core/measure.py、core/gs_ply.py、
      core/views.py（pick_evenly）、core/gpu.py、core/plots.py（compose_rows、to_bgr8）、
-     steps/_runs.py（test_views）、runtime（StepContext、save_csv、format_cmd）
+     steps/_runs.py（test_views；crop_of、describe_crop：crop: auto，M6c；table_y_of：桌面高度，M6a）、
+     runtime（StepContext、save_csv、format_cmd）
   ③ 自行撰寫（原資料夾撰寫）：流程與進度、裁切、板子平面與桌面高度檢查、3DGS ↔ 稠密點距離統計、檢查圖；
-     本專案：--dry-run（commands.txt）
+     本專案：--dry-run（commands.txt）；M6c（2026-12-13）：crop: auto 由 align run 計算
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ from gs3d_pipeline.runtime.errors import ExternalToolError, InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.run import resolve_run
+from gs3d_pipeline.steps._runs import crop_of, describe_crop, table_y_of
 from gs3d_pipeline.steps._runs import test_views as align_test_views
 from gs3d_pipeline.steps.base import StepDef
 
@@ -129,7 +131,6 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     log = ctx.log
     run_dir = ctx.run_dir
     scene_cfg = ctx.config["scene"]
-    crop = scene_cfg["crop"]
     meshers = list(dp.meshers)
     reuse = getattr(args, "reuse_dense", None)
     dry = ctx.options.dry_run
@@ -141,6 +142,9 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     ds = s9 / s9st.get("dataset_dir", "dataset")
     if not (ds / "images").is_dir() or not (ds / "sparse" / "0").is_dir():
         raise InputError(f"{ctx.paths.rel(ds)} 沒有 images/ 或 sparse/0/（align 的 dataset/）")
+    crop, crop_info = crop_of(scene_cfg["crop"], s9, cfg.params.crop_auto)   # crop: auto 由 s9 計算（M6c）
+    if crop_info["source"] == "auto":
+        log.info(describe_crop(crop, crop_info))
     has_gpu = cuda_available()
     gpu_used: dict[str, Any] = {"patch_match_stereo": None, "nn": False, "render": False,
                                 "cpu_only_colmap": ["image_undistorter", "stereo_fusion"]
@@ -276,7 +280,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info("keep_depth_maps: false → 已刪除 dense/stereo/ 的深度圖、法向量圖、一致性圖")
 
     # ---- 7. 物體量測（同 evaluate 的做法）
-    min_h, table_y = ev.object_min_height_m, ev.table_y_m
+    min_h, (table_y, table_y_src) = ev.object_min_height_m, table_y_of(cfg)
+    log.info(f"桌面高度 y = {table_y * 1000:.1f} mm（{table_y_src}）")
     cell, min_cnt, n_list = ev.grid_cell_m, ev.grid_min_count, ev.list_components
     pct = (float(ev.dim_percentile[0]), float(ev.dim_percentile[1]))
     with ctx.stage("量測物體（稠密點）"):
@@ -463,10 +468,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"輸出：{ctx.paths.rel(run_dir)}"
                  "（fused_crop.ply、mesh_*_crop.ply、dense_measure.jpg、dense_compare.jpg）；"
                  f"工作區 {ctx.paths.rel(ws)} {ws_gb:.1f} GB")
-    return {"input_run": s9.name, "dataset": ctx.paths.ws_rel(ds), "reuse_dense": reused,
-            "workspace": ctx.paths.ws_rel(ws), "workspace_gb": ws_gb, "n_fused": n_fused, "n_crop": n_crop,
-            "meshes": meshes, "object": obj, "vs_3dgs": vs_gs, "table_ring": ring, "board_plane": board, "nn": nn,
-            "components": rows, "gpu_used": gpu_used, "keep_depth_maps": P.keep_depth_maps}
+    result: dict[str, Any] = {
+        "input_run": s9.name, "dataset": ctx.paths.ws_rel(ds), "reuse_dense": reused,
+        "workspace": ctx.paths.ws_rel(ws), "workspace_gb": ws_gb, "n_fused": n_fused, "n_crop": n_crop,
+        "meshes": meshes, "object": obj, "vs_3dgs": vs_gs, "table_ring": ring, "board_plane": board, "nn": nn,
+        "components": rows, "gpu_used": gpu_used, "keep_depth_maps": P.keep_depth_maps}
+    if crop_info["source"] == "auto":                    # 手填方框時不加鍵（stats 與原版相同）
+        result.update({"crop": crop, "crop_auto": crop_info})
+    return result
 
 
 STEP = StepDef("dense", run, add_arguments=add_arguments, description="稠密重建（COLMAP MVS，原 S11 dense）",

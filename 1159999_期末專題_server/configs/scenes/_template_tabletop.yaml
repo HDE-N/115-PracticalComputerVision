@@ -14,17 +14,26 @@ align:                        # 尺度與座標對齊
   origin: board_center        # 原點：board_center（板子中心）| board_corner（板子第一個角點）
 
 crop:                         # cleanup 裁切範圍（對齊後座標，公尺）：要包住桌上所有物體，cleanup 會檢查邊界上有沒有被切到的高斯
-  min: [-0.60, -0.03, -0.60]  # y 下限低於桌面約 3 cm：3DGS 常把桌面重建在 y = −1~−2 cm（box_001）
+  min: [-0.60, -0.03, -0.60]  # y 下限低於桌面約 3 cm：3DGS 常把桌面重建在桌面下 1–2 cm
   max: [ 0.60,  0.40,  0.60]  # 依桌面大小與最高的物體調整
+# 另一種寫法（M6c）：crop: auto —— 由 align 後的稀疏點自動計算（桌面點的範圍外擴 5 cm、桌面以上稀疏點的高度 + 5 cm，
+#   參數在 params.yaml 的 crop_auto；需要 align.mode: charuco）。框會畫在 align_check.jpg、cleanup_check.jpg，請確認。
+#   桌面沒有紋理時，桌面點只剩板子附近，框會太小（cleanup 的「裁切框邊界」會警告），此時改回上面的手填方框。
+# crop: auto
 
-measured:                     # 實際量測，evaluate 用來驗收尺寸
-  object_dims_mm: null        # 目前只量最大的一個物體：[長, 寬, 高]（mm，順序不限）；null = 跳過尺寸門檻（只警告）
+measured:                     # 實際量測，evaluate 用來驗收尺寸（object_dims_mm 與 objects 擇一）
+  object_dims_mm: null        # 單一物體（量最大的一個）：[長, 寬, 高]（mm，順序不限）；null = 跳過尺寸門檻（只警告）
+  # 多物體（M6c）：列出每個物體，evaluate 依尺寸一對一配對、各自檢查誤差（< 3%）；多量到的區域只列出。
+  # 使用 objects 時 object_dims_mm 要寫 null。名稱只寫在 summary.md / components.csv（檢查圖只畫編號）。
+  # objects:
+  #   - {name: 盒子, dims_mm: [210, 140, 105]}
+  #   - {name: 杯子, dims_mm: [80, 80, 95]}
 
 params_override:              # 覆寫 params.yaml（只寫和預設不同的項目）
   sfm:
     use_rig: false            # 錄影時兩台 USB 相機沒有硬體同步（同一時刻的影格最多差約 17 ms），移動中不能用 rig 約束
-  evaluate:
-    table_y_m: -0.0024        # 桌面高度（公尺）：ChArUco 板平放在桌上時，板面 y = 0、桌面約低 2.4 mm（box_001 以 dense 量到）
+  # 桌面高度不用寫：由 configs/board.yaml 的 thickness_mm（板子厚度）推得（params.evaluate.table_y_m: null）；
+  #   板子不是平放在桌上時，才在這裡覆寫 evaluate.table_y_m（公尺）。
   # 待決定（原資料夾 REFACTOR_PLAN §6）：
   #   train.max_minutes：新資料集「時間不限」，是否改成只警告由使用者決定；未決定前沿用 params.yaml。
   #   train.psnr_min：錄影資料的門檻由使用者決定。
@@ -40,7 +49,8 @@ capture_plan: |
   2. 照明要穩定、明亮、均勻；避開窗戶直射與會變的燈。
   3. ChArUco 板平放在桌面中間附近，不被物體遮住；物體與板子在拍攝期間都不能移動。
   4. 白色 / 無紋理 / 反光的物體：在不影響量測的地方放有紋理的東西（報紙、貼紙）。
-  5. 量好每個物體的長、寬、高（mm），填入本檔的 measured。
+     用 crop: auto 時，桌面也要有紋理（桌布、報紙），否則自動裁切框只會包住板子附近。
+  5. 量好每個物體的長、寬、高（mm），填入本檔的 measured。物體之間隔開約 2 cm 以上，否則量測時會連成一團。
   6. 錄影前、錄影後各拍幾張標定板，確認內參沒有變。
   錄影
   7. 保存原始 MJPEG，不要重新壓縮。

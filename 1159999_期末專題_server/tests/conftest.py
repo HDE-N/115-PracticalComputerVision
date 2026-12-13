@@ -1,7 +1,7 @@
 """共用的 pytest fixture。
 
-- project：在 tmp_path 建一個測試用專案（configs/ 複製自本專案；board.yaml、rig.yaml 用合成的值），工作區也在 tmp_path。
-  測試只寫入 tmp_path，不碰本專案的 workspace/。
+- project：在 tmp_path 建一個測試用專案（pipeline.yaml、params.yaml、場景範本複製自本專案；
+  board.yaml、rig.yaml、場景 SCENE 用合成的值），工作區也在 tmp_path。測試只寫入 tmp_path，不碰本專案的 workspace/。
 - fake_output：模擬原資料夾 output/ 的結構（給 runs import 測試）。
 - fake_colmap：假的 COLMAP 執行檔（只回應 `-h`，列出 COLMAP_OPTIONS），給 adapters/colmap.py 與 sfm --dry-run
   的測試（M2）；M3 加上 dense 的參數名稱（dense --dry-run）。
@@ -32,7 +32,21 @@ REAL_CONFIGS = REPO_ROOT / "configs"
 
 BOARD = {
     "name": "test-board", "dictionary": "DICT_5X5_100", "squares_x": 12, "squares_y": 9,
-    "square_length_mm": 30.0, "marker_length_mm": 22.5, "legacy_pattern": False,
+    "square_length_mm": 30.0, "marker_length_mm": 22.5, "legacy_pattern": False, "thickness_mm": 2.4,
+}
+# 單元測試用的合成場景（M6a 第 0.3 項：單元測試不依賴實際場景 box_001.yaml 的內容；實際設定檔另由 test_config 檢查合法）
+SCENE = "unit_scene"
+UNIT_SCENE = {
+    "name": SCENE, "type": "object", "profile": "object", "description": "單元測試用的合成場景",
+    "align": {"mode": "charuco", "origin": "board_center"},
+    "crop": {"min": [-0.40, -0.03, -0.40], "max": [0.40, 0.40, 0.40]},
+    "measured": {"object_dims_mm": [210, 140, 105]},
+    "params_override": {                        # 和 params.yaml 預設不同的值（測試會檢查覆寫有合併）
+        "sfm": {"use_rig": False},
+        "train": {"psnr_min": 28.0, "max_minutes": 20},
+        "cleanup": {"max_scale_m": 0.05},
+    },                                          # evaluate.table_y_m 不覆寫：由 BOARD 的 thickness_mm 推得 −0.0024
+    "viewer": {"camera_up": [0, 1, 0], "position": [0.45, 0.35, 0.45], "look_at": [0.0, 0.02, 0.0]},
 }
 RIG = {
     "profiles": {
@@ -62,8 +76,9 @@ def project(tmp_path: Path) -> ProjectPaths:
     (cdir / "scenes").mkdir(parents=True)
     for name in ("pipeline.yaml", "params.yaml"):
         shutil.copy(REAL_CONFIGS / name, cdir / name)
-    for p in (REAL_CONFIGS / "scenes").glob("*.yaml"):
+    for p in (REAL_CONFIGS / "scenes").glob("_template*.yaml"):     # 範本照實際的複製；場景只有合成的 SCENE
         shutil.copy(p, cdir / "scenes" / p.name)
+    write_yaml(cdir / "scenes" / f"{SCENE}.yaml", UNIT_SCENE)
     (cdir / "board.yaml").write_text(yaml.safe_dump(BOARD), encoding="utf-8")
     (cdir / "rig.yaml").write_text(yaml.safe_dump(RIG), encoding="utf-8")
     (root / "pyproject.toml").write_text("[project]\nname = 'test'\n", encoding="utf-8")
@@ -96,14 +111,14 @@ def make_old_run(sdir: Path, name: str, passed: bool | None = True, error: str |
 def fake_output(tmp_path: Path) -> Path:
     """原資料夾 output/：10_train 有兩個 run（latest = 第二個）、12_cleanup 一個、14_export 沒有 latest。"""
     out = tmp_path / "orig_output"
-    tr = out / "10_train" / "box_001"
+    tr = out / "10_train" / SCENE
     make_old_run(tr, "run_20261212_080000", passed=False)
     make_old_run(tr, "run_20261212_092212", passed=True)
     (tr / "latest.txt").write_text("run_20261212_092212\n", encoding="utf-8")
-    cl = out / "12_cleanup" / "box_001"
+    cl = out / "12_cleanup" / SCENE
     make_old_run(cl, "run_20261212_110637", passed=True)
     (cl / "latest.txt").write_text("run_20261212_110637\n", encoding="utf-8")
-    make_old_run(out / "14_export" / "box_001", "run_20261212_111303", passed=None)
+    make_old_run(out / "14_export" / SCENE, "run_20261212_111303", passed=None)
     make_old_run(out / "10_train" / "other_scene", "run_20261212_000000")
     return out
 

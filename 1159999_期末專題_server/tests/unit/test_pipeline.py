@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 from test_steps_front import FAST, RIG2, _make_session  # 同資料夾的測試：M2 的合成 session
 
-from conftest import write_yaml
+from conftest import SCENE, write_yaml
 from gs3d_pipeline.cli import main
 from gs3d_pipeline.config.schema import Gs3dConfig
 from gs3d_pipeline.core.gpu import release_cuda_cache
@@ -40,7 +40,6 @@ from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import adopt_run, import_runs, list_runs, read_latest, run_status, set_latest
 from gs3d_pipeline.steps.base import StepDef, default_args
 
-SCENE = "box_001"
 STATS: dict[str, dict[str, Any]] = {
     "train": {"preset": "bilagrid_aa", "psnr": 22.5, "num_gaussians": 1000},
     "evaluate": {"object": {"length_mm": 213.2, "width_mm": 141.4}},

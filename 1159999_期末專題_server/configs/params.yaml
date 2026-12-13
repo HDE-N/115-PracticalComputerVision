@@ -16,6 +16,12 @@ ingest:                       # 匯入
   contact_sheet: true         # 產生縮圖總覽 contact_sheet_pNN.jpg
   contact_thumb_width: 320    # 總覽中每張縮圖的寬度（px）
   contact_groups_per_page: 60 # 每頁總覽的組數
+  video:                      # 錄影模式（session.json 的 mode: video；M6a，2026-12-13 使用者同意）
+    min_fps: 24               # （門檻）每台每個片段的實際 fps 下限
+    max_drop_ratio: 0.01      # （門檻）每台掉幀比例上限（算法同 Pi 端：間隔 > 1.5 T 時掉 round(間隔 / T) − 1 張）
+    min_overlap_ratio: 0.95   # （門檻）兩台錄影時間重疊比例下限
+    contact_every_s: 10       # 縮圖總覽每幾秒一列
+    decode_batch: 64          # GPU（nvJPEG）批次解碼的張數；顯示記憶體不足時改小
 
 preprocess:                   # 前處理
   thumb_width: 640            # 計算清晰度時把影像縮到此寬度
@@ -26,7 +32,17 @@ preprocess:                   # 前處理
   saturated_max_ratio: 0.05   # 過曝像素比例上限（只標記，不剔除）
   dark_mean_min: 25           # 平均亮度下限（只標記，不剔除）
   reject_flagged: true        # 剔除 Pi 端標記為「待重拍」的組
-  min_keep_ratio: 0.8         # 保留比例門檻
+  min_keep_ratio: 0.8         # 保留比例門檻（照片模式）
+  video:                      # 錄影模式挑影格（M6a，2026-12-13 使用者同意；thumb_width、blur_abs_min、dedupe_min_diff、
+                              # saturated_max_ratio、dark_mean_min 沿用上面照片模式的值）
+    window_s: 0.25            # 每台依時間切成此長度的小窗，每窗取最清晰的一張
+    diff_width: 160           # 比較畫面差異的灰階小圖寬度（px）
+    local_window_s: 10        # 局部清晰度：同一台前後各此秒數內所有影格的中位數
+    local_ratio: 0.5          # 清晰度 < 局部中位數 × 此比例 = 模糊，不保留
+    max_per_cam: 1500         # 每台保留上限；超過時小窗乘 1.25 倍重算
+    min_kept_per_cam: 200     # （門檻）每台保留下限
+    max_gap_warn_s: 5         # （只警告）連續這麼久沒有保留影格（那段太模糊）
+    decode_batch: 64          # GPU（nvJPEG）批次解碼的張數；顯示記憶體不足時改小
 
 sfm:                          # SfM 位姿估計
   min_registered_ratio: 0.95  # 註冊成功的影像比例
@@ -89,12 +105,25 @@ cleanup:                      # 清理（順序：裁切 → 不透明度 → �
   crop_edge_max_ratio: 0.01   # 任一面被切到的比例超過此值時警告
   render_views: 4             # 檢查圖中「實拍 | 清理前 | 清理後」的測試視角張數
 
+crop_auto:                    # 場景檔 crop: auto 時的自動裁切框（M6c，2026-12-13 使用者同意；不是門檻）
+                              # 由 align 後的稀疏點計算（align、train、train_sweep、cleanup、dense 從同一個 align run 算出相同的框）
+  table_band_m: 0.01          # 桌面點：|y| ≤ 此值的稀疏點（桌面與板子）
+  min_table_points: 200       # 桌面點少於此數時報錯（請改用手填方框）
+  xz_percentile: [1, 99]      # x、z 範圍取桌面點的此百分位
+  xz_margin_m: 0.05           # x、z 範圍各邊外擴
+  max_height_m: 1.0           # 高於此高度的稀疏點不用（天花板、燈）
+  height_percentile: 99       # 高度上限：x、z 範圍內、桌面以上的稀疏點取此百分位
+  height_margin_m: 0.05       # 高度上限再往上加
+  y_min_m: -0.03              # 裁切框底面：3DGS 常把桌面重建在桌面下 1–2 cm，底面要再低一些
+
 evaluate:                     # 評估（輸入：cleanup 的 cleaned.ply）
   max_dim_err_pct: 3.0        # 物體尺寸誤差門檻（%）：與場景檔 measured.object_dims_mm 比較（排序後逐一比）
                               # object_dims_mm 為 null 時跳過此門檻並警告
+                              # 多物體（measured.objects，M6c）：每個物體配對到一個區域，各自比較（同一門檻）
   object_min_alpha: 0.5       # 量測只用不透明度 ≥ 此值的高斯
   object_min_height_m: 0.01   # 只用桌面以上此高度的高斯
-  table_y_m: 0.0              # 桌面高度（align 後板子平面 = y 0）；板子有厚度時在場景檔覆寫（box_001：−0.0024）
+  table_y_m: null             # 桌面高度（align 後板子平面 = y 0，公尺）。null（M6a）：align.mode: charuco 時
+                              # = −board.yaml 的 thickness_mm / 1000（板子平放在桌上），mode: none 時 = 0；寫數值時用該數值
   grid_cell_m: 0.005          # 俯視格點大小
   grid_min_count: 3           # 每格至少幾顆高斯才算有東西
   dim_percentile: [0.5, 99.5] # 長、寬、高取此百分位範圍
@@ -120,3 +149,4 @@ export:                       # 網頁匯出（輸入：cleanup 的 cleaned.ply�
   render_views: 4             # 檢查圖「實拍 | cleaned.ply | .splat」的測試視角張數
   splat_alpha_threshold: 5    # 網頁載入時忽略 alpha < 此值（0–255）的高斯
   site: true                  # 另外輸出可直接部署的靜態網站 run_*/site/
+  trim_to_max_size: true      # .splat 會超過 max_size_mb 時，依重要度只保留上限內的高斯（只警告；需要 sort_by_importance）

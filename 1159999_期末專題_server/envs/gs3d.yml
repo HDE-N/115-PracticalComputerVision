@@ -1,0 +1,46 @@
+# conda 環境 gs3d：本專案（gs3d_pipeline）與 gsplat 訓練（M6a 第 0.5 項）
+#
+# 版本取自伺服器上實際可用的環境（2026-12-13；Ubuntu 26.04、RTX PRO 5000 Blackwell sm_120、驅動支援 CUDA 12.8 以上）。
+# tests/unit/test_environment.py 會比對已安裝版本與本檔 pip 段（== 的那些），不同時測試失敗。
+#
+# 安裝（不需要 sudo）：
+#   conda env create -f envs/gs3d.yml
+#   conda activate gs3d
+#   # gsplat v1.5.3（commit 937e299）從原始碼安裝（需要上面的 cuda-toolkit、gcc 13；編譯約 10 分鐘）：
+#   git clone https://github.com/nerfstudio-project/gsplat.git ~/gsplat
+#   cd ~/gsplat && git checkout 937e29912570c372bed6747a5c9bf85fed877bae && git submodule update --init --recursive
+#   pip install --no-build-isolation -e ~/gsplat
+#   pip install --no-build-isolation -r ~/gsplat/examples/requirements.txt
+#                                       # simple_trainer.py 需要（pycolmap、fused-ssim、fused-bilagrid、tyro…；含 git 來源）
+#   pip install -e ".[dev]"                             # 本專案（在 1159999_期末專題_server/ 執行）
+#
+# 注意：
+#   - numpy 固定 1.26.4，不要升級（CLAUDE.md 第 2 節）。
+#   - PyTorch 用 cu128 版（Blackwell sm_120 需要 CUDA 12.8 以上）；torchvision 內含 nvJPEG（M6a 的 GPU 解碼）。
+name: gs3d
+channels:
+  - nvidia/label/cuda-12.8.1
+  - conda-forge
+dependencies:
+  - python=3.12
+  - cmake
+  - ninja
+  - gcc_linux-64=13
+  - gxx_linux-64=13
+  - cuda-toolkit=12.8.1
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.11.0+cu128
+      - torchvision==0.26.0+cu128
+      - numpy==1.26.4
+      - opencv-python==4.11.0.86
+      - scipy==1.17.1
+      - scikit-learn==1.9.1
+      - pydantic==2.14.4
+      - pyyaml==6.0.4
+      - imageio-ffmpeg==0.8.2
+      - pytest==9.2.0
+      - ruff==0.17.7
+      - mypy==2.4.1
+      - types-PyYAML==6.0.12.20261206

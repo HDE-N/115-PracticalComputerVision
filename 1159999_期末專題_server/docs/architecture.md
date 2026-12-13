@@ -24,6 +24,14 @@
 上層可以 import 下層（可以跨層），反過來不行；同一個子套件內不限制（`tests/unit/test_layering.py` 檢查）。
 - runtime 在 config 之下：config 用 runtime 的例外與檔案讀寫；StepContext 收到的設定是 dict（`LoadedConfig.data`），不 import config。
 - 步驟需要有型別的設定時，用 `run(ctx, cfg, args)` 的 `cfg`（`Gs3dConfig`）。
+- 一個步驟有兩種輸入模式時（M6a：ingest、preprocess 的照片 / 錄影），`steps/<步驟>.py` 依上游或 session 的 `mode` 分派，
+  錄影模式放在 `steps/<步驟>_video.py`；兩種模式共用的小工具放在 `steps/_import.py` 這類 `_` 開頭的模組（不是步驟）。
+
+### 1.1 影像清單（M6a）
+
+preprocess 之後的步驟依影像清單 `images.csv`（`core/image_table.py`，[data_contracts.md](data_contracts.md) 第 14 節）
+辨認影像、相機、組與時間，不從檔名推斷。照片（依組）與錄影（依時間）因此可以共用 sfm 之後的程式；
+沒有清單的舊 run 依 `images/cam<i>/<名稱>.jpg` 重建（`steps/_runs.image_table_of`），結果與原版相同。
 
 ## 2. 一個步驟的執行流程
 

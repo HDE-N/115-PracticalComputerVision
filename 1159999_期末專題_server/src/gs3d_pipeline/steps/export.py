@@ -4,6 +4,8 @@
     cd web && python -m http.server 8080      # 瀏覽器開 http://localhost:8080/?scene=box_001
 
 - .splat 每顆 32 bytes；檢查大小並讀回驗證。
+- 會超過 max_size_mb 時（trim_to_max_size: true，M6c），依重要度只保留上限內的高斯，並以只警告的檢查記錄捨棄比例；
+  渲染比較仍用未裁減的 cleaned.ply，差異包含裁減的損失。
 - 以 gsplat 在 GPU 上比較 cleaned.ply 與 .splat 的渲染（.splat 只有 0 階顏色）。
 - 門檻通過時才更新 `params.export.web_dir`/assets/（相對於專案根目錄）與 run 內的 site/（可直接部署的靜態網站）。
 - 渲染模式用 train 訓練時的光柵化模式（cleanup stats.json 的 rasterize_mode，沒有時由 train run 判斷）；
@@ -19,7 +21,8 @@ GPU：渲染比較用 GPU（gsplat）；沒有 GPU 時跳過比較並警告。.s
      core/splat.py（SPLAT_DTYPE、to_splat、splat_to_gaussians、unit_quats、write_splat、read_splat）、
      core/gs_ply.py、core/render.py（RENDER_MODES、GaussianRenderer、psnr）、core/views.py（pick_evenly）、
      core/gpu.py、core/plots.py（draw_render_compare）、steps/_runs.py（test_views、render_mode_of）、runtime
-  ③ 自行撰寫（原資料夾撰寫）：.splat 讀回驗證、渲染比較、網頁設定 json、site/ 打包與檢查
+  ③ 自行撰寫（原資料夾撰寫）：.splat 讀回驗證、渲染比較、網頁設定 json、site/ 打包與檢查；
+     M6c（2026-12-13）：超過大小上限時依重要度裁減（core/splat.py 的 trim_count）
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from gs3d_pipeline.core.gs_ply import read_ply
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import EXPORT_COMPARE_LABELS, draw_render_compare
 from gs3d_pipeline.core.render import RENDER_MODES
-from gs3d_pipeline.core.splat import SPLAT_DTYPE, splat_to_gaussians, to_splat, unit_quats, write_splat
+from gs3d_pipeline.core.splat import SPLAT_DTYPE, splat_to_gaussians, to_splat, trim_count, unit_quats, write_splat
 from gs3d_pipeline.core.views import pick_evenly
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
@@ -109,22 +112,41 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"   cleanup 沒有記錄渲染模式，依 train {s10_run.name} 判斷")
     log.info(f"渲染模式：{rmode}（同 train；網頁 antialiased = {'true' if rmode == 'antialiased' else 'false'}）")
 
-    # ---- 1. 轉成 .splat
+    # ---- 1. 轉成 .splat（超過大小上限時依重要度裁減，M6c）
     out = run_dir / f"{key}.splat"
     sort = P.sort_by_importance
+    max_mb = P.max_size_mb
+    trim: dict[str, Any] | None = None
     with ctx.stage("轉成 .splat"):
         arr, order, rgba_ref, q_ref = to_splat(g, sort)
+        n_keep = trim_count(len(arr), max_mb)
+        if n_keep < len(arr) and P.trim_to_max_size:
+            if not sort:
+                log.info(f"   .splat 會超過 {max_mb} MB，但 sort_by_importance: false，無法依重要度裁減（不裁減）")
+            elif n_keep == 0:
+                log.info(f"   max_size_mb = {max_mb} 連一顆高斯（32 bytes）都放不下，不裁減")
+            else:
+                # 依重要度排序後只留前 n_keep 顆（大且不透明的在前；antimatter15 的排序）
+                trim = {"n_before": len(arr), "n_after": n_keep, "dropped": len(arr) - n_keep,
+                        "dropped_ratio": (len(arr) - n_keep) / len(arr), "max_size_mb": max_mb}
+                arr, order, rgba_ref, q_ref = arr[:n_keep], order[:n_keep], rgba_ref[:n_keep], q_ref[:n_keep]
         write_splat(out, arr)
     size_mb = out.stat().st_size / 1e6
     log.info(f".splat：{len(arr)} 顆、{size_mb:.1f} MB（{'依重要度排序' if sort else '原順序'}；高階 SH 捨棄）")
-    max_mb = P.max_size_mb
+    if trim is not None:
+        ctx.check("裁減到大小上限", False,
+                  f"cleaned.ply {trim['n_before']:,} 顆 → .splat {trim['n_after']:,} 顆，"
+                  f"依重要度捨棄 {trim['dropped']:,} 顆（{trim['dropped_ratio']:.1%}）以符合 {max_mb} MB；"
+                  "損失見渲染比較（.splat vs cleaned.ply）",
+                  warn_only=True)
     ok_size = ctx.check(".splat 大小", size_mb <= max_mb, f"{size_mb:.1f} MB（≤ {max_mb} MB）")
 
-    # ---- 2. 讀回驗證
+    # ---- 2. 讀回驗證（裁減時和保留的部分比較）
+    n_out = len(arr)
     with ctx.stage("讀回驗證"):
         back = np.fromfile(out, SPLAT_DTYPE)
-        ok_len = ctx.check("讀回：檔案長度", out.stat().st_size == len(g) * 32 and len(back) == len(g),
-                           f"{out.stat().st_size} bytes = {len(back)} 顆 × 32（應為 {len(g)} 顆）")
+        ok_len = ctx.check("讀回：檔案長度", out.stat().st_size == n_out * 32 and len(back) == n_out,
+                           f"{out.stat().st_size} bytes = {len(back)} 顆 × 32（應為 {n_out} 顆）")
         pos_err = col_err = None
         rot_med = rot_max = None
         if ok_len:
@@ -226,12 +248,16 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
             log.info(f"靜態網站：{ctx.paths.rel(site_dir)}/（{size_mb:.1f} MB）。部署：cp -r {ctx.paths.rel(site_dir)} "
                      f"~/{key}-site，再放到 GitHub Pages 等靜態主機（不要放進課程 repo）")
 
-    return {"input_run": s12.name, "n_gaussians": len(arr), "splat": out.name, "splat_mb": size_mb,
-            "sorted_by_importance": sort, "readback": {"pos_err_m": pos_err, "rgba_err": col_err,
-                                                       "rot_err_deg_median": rot_med, "rot_err_deg_max": rot_max},
-            "render_compare": cmp, "web_assets": ctx.paths.rel(web_assets) if passed else None, "web_config": web_cfg,
-            "site": ctx.paths.rel(site_dir) if site_dir else None, "rasterize_mode": rmode,
-            "gpu_used": {"render": bool(has_gpu and ok_len)}}
+    stats: dict[str, Any] = {
+        "input_run": s12.name, "n_gaussians": len(arr), "splat": out.name, "splat_mb": size_mb,
+        "sorted_by_importance": sort, "readback": {"pos_err_m": pos_err, "rgba_err": col_err,
+                                                   "rot_err_deg_median": rot_med, "rot_err_deg_max": rot_max},
+        "render_compare": cmp, "web_assets": ctx.paths.rel(web_assets) if passed else None, "web_config": web_cfg,
+        "site": ctx.paths.rel(site_dir) if site_dir else None, "rasterize_mode": rmode,
+        "gpu_used": {"render": bool(has_gpu and ok_len)}}
+    if trim is not None:                                 # 有裁減才加鍵（沒有裁減時 stats 與原版相同）
+        stats["trim"] = trim
+    return stats
 
 
 STEP = StepDef("export", run, description="網頁匯出（原 S14）")

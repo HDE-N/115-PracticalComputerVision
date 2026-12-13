@@ -17,6 +17,27 @@ train 的模型含整個房間的背景與漂浮雜點。依場景的 `crop` 只
 - 尺寸保護：鄰居平均距離 ≤ `sor_protect_sigma` × 自身最大軸長的不刪（沒有紋理的平面由大而扁、中心稀疏的高斯覆蓋，不保護會被誤刪）。
 - 不透明區域 = 清理後 alpha > `opaque_alpha` 的像素。物體區域（alpha > 0.5）只列出：半透明處的顏色有一部分來自被裁掉的背景，清理後必然變暗。
 
+### `crop: auto`（M6c，2026-12-13）
+
+場景檔的 `crop` 可以寫方框（`min`、`max`），或寫 `auto`（需要 `align.mode: charuco`）。`auto` 時由 align 後的稀疏點計算
+（`core/crop.py`，參數在 `params.yaml` 的 `crop_auto`）：
+
+1. 桌面點：|y| ≤ `table_band_m` 的稀疏點（桌面與板子）；少於 `min_table_points` 時停止（結束碼 1），請改用手填方框。
+2. x、z：桌面點的 `xz_percentile` 百分位，各邊外擴 `xz_margin_m`。
+3. 高度上限：x、z 在範圍內、y 在 (`table_band_m`, `max_height_m`] 的點取 `height_percentile` 百分位 + `height_margin_m`；
+   沒有這種點時用 `max_height_m`。高於 `max_height_m` 的點（天花板、燈）不用。
+4. 底面：`y_min_m`（−0.03 m）。
+
+- 純函式、沒有隨機：align、train、train_sweep、cleanup、dense 都從同一個 align run 算出相同的框，舊的 align run 不用重跑。
+  cleanup 用 train 使用的 align run。
+- 框畫在 `align_check.jpg`（align 以 `crop: auto` 執行時）與 `cleanup_check.jpg`，請確認有包住所有物體；
+  物體被切到時由「裁切框邊界」警告。
+- 桌面沒有紋理時，桌面點只剩板子附近，框會太小；此時改用手填方框。
+
+```bash
+gs3d run cleanup --scene box_001 --set scene.crop=auto --no-latest      # 不改場景檔，試用自動裁切框
+```
+
 ## 上游
 
 - train 的 run（預設 latest）：`point_cloud.ply`、stats.json 的 `input_run`（align run）、`test_every`、`psnr`、`rasterize_mode`。
@@ -42,6 +63,8 @@ stats.json 的鍵（同原版）：
 - `crop, crop_edge_ratio, bounds_p1_m, bounds_p99_m`
 - `psnr_full_before, psnr_object_before, psnr_object_after, psnr_opaque_before, psnr_opaque_after, n_test_views, psnr_by_step`
 - `below_crop, knn, rasterize_mode, gpu_used{knn,render}`
+- `crop_auto`（只有 `crop: auto` 時才有；M6c）：`source, align_run, n_points, n_table, n_above, n_above_max_height,
+  height_percentile_m`。`crop` 是實際使用的框。
 
 ## 檢查
 
@@ -59,6 +82,6 @@ stats.json 的鍵（同原版）：
 
 - 移植自原資料夾 `S12/cleanup.py`。
 - 分工：PLY `core/gs_ply.py`；kNN `core/knn.py`；渲染 `core/render.py`；測試視角 `core/views.py`；檢查圖 `core/plots.py`；
-  流程 `steps/cleanup.py`。
+  自動裁切框 `core/crop.py` + `steps/_runs.py` 的 `crop_of`（M6c，自行撰寫）；流程 `steps/cleanup.py`。
 - 外部：gsplat v1.5.3 `gsplat.rasterization`；PyTorch `torch.cdist`、`torch.topk`。
 - 方法：統計式離群點濾除（Rusu et al., RAS 2008）；Morton 碼（F. Giesen, 2009）。

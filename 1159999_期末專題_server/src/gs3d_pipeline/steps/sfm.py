@@ -13,7 +13,10 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
   ② 移植自原資料夾 S8/sfm.py 的 main()（2026-12-12，流程、檢查、門檻、CSV 欄位與 stats 鍵不變）；
      adapters/colmap.py（指令、-h 檢查、mapper 記錄）、core/colmap_db.py、core/rig.py、core/colmap_model.py、
      core/plots.py（draw_camera_path）、core/images.py、runtime（StepContext、save_csv、format_cmd）
-  ③ 自行撰寫：--dry-run（commands.txt）、rig_configurator 失敗時以新的設定重建指令
+  ③ 自行撰寫：--dry-run（commands.txt）、rig_configurator 失敗時以新的設定重建指令；
+     影像與組改由影像清單 images.csv 取得並存為 input_images.csv（M6a，core/image_table.py；
+     沒有清單時依檔名重建，結果同原版）、
+     錄影模式的 preprocess run 停止（M6b 實作）
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from gs3d_pipeline.adapters.colmap import (
 from gs3d_pipeline.config.schema import Gs3dConfig
 from gs3d_pipeline.core.colmap_db import db_feature_stats
 from gs3d_pipeline.core.colmap_model import model_stats, num_registered_images, read_model
+from gs3d_pipeline.core.image_table import by_cam, cams_of, groups_of, save_table
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import draw_camera_path
 from gs3d_pipeline.core.rig import (
@@ -54,7 +58,11 @@ from gs3d_pipeline.runtime.commands import format_cmd
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import ExternalToolError, InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
+from gs3d_pipeline.steps._runs import image_table_of
 from gs3d_pipeline.steps.base import StepDef
+
+# 用到的影像清單（M6a，格式同 preprocess 的 images.csv）；本步驟的 images.csv 是原版的註冊結果，格式不同
+INPUT_TABLE = "input_images.csv"
 
 
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
@@ -67,11 +75,17 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
     up = ctx.upstream("preprocess")
     pre = read_json(up / "stats.json")
+    if pre.get("mode") == "video":
+        raise InputError(f"preprocess {up.name} 是錄影模式：錄影的 sfm（依時間配對、迴路偵測）在 M6b 實作，"
+                         "目前只能處理照片模式")
     img_dir = up / pre.get("images_dir", "images")
-    cams = sorted(int(d.name[3:]) for d in img_dir.iterdir() if d.is_dir() and d.name.startswith("cam"))
-    lists = {c: sorted(p.name for p in (img_dir / f"cam{c}").glob("*.jpg")) for c in cams}
-    groups = sorted({Path(n).stem for c in cams for n in lists[c]})
-    n_input = sum(len(v) for v in lists.values())
+    # 影像清單（M6a）：preprocess 的 images.csv；匯入的原版 run 沒有時依 images/ 重建，結果同原版依檔名分組
+    table = image_table_of(up, pre.get("images_dir", "images"))
+    save_table(run_dir / INPUT_TABLE, table)          # 給 align、train 沿上游讀（M6b）
+    cams = cams_of(table)
+    lists = {c: [Path(r.file).name for r in rows] for c, rows in by_cam(table).items()}
+    groups = list(groups_of(table))
+    n_input = len(table)
     if n_input == 0:
         raise InputError(f"{ctx.paths.rel(img_dir)} 沒有影像")
     log.info(f"影像：{ctx.paths.rel(img_dir)}（{len(groups)} 組、相機 {cams}、共 {n_input} 張）")

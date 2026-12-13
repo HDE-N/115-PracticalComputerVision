@@ -14,8 +14,10 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
      stats 的 dataset_dir 改成相對於工作區）；
      adapters/gsplat.py（指令、--help 檢查、記錄解析、輸出檔、checkpoint 轉 PLY、縮小影像）、core/gpu.py、
      core/gs_ply.py、core/colmap_model.py、core/plots.py（draw_val_compare、draw_gaussians）、core/images.py、
-     steps/_runs.py（board_outline_of_run）、runtime（StepContext、link_or_copy、format_cmd）
-  ③ 自行撰寫：--dry-run（commands.txt）、--help 參數名稱檢查的登記、進度寫入 status.json
+     steps/_runs.py（board_outline_of_run；crop_of、describe_crop：crop: auto，M6c）、
+     runtime（StepContext、link_or_copy、format_cmd）
+  ③ 自行撰寫：--dry-run（commands.txt）、--help 參數名稱檢查的登記、進度寫入 status.json；
+     M6c（2026-12-13）：crop: auto 在訓練前由 align run 計算，stats.json 記 crop、crop_auto
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import ExternalToolError, InputError
 from gs3d_pipeline.runtime.io import link_or_copy, read_json, write_text_atomic
 from gs3d_pipeline.runtime.run import is_imported
-from gs3d_pipeline.steps._runs import board_outline_of_run
+from gs3d_pipeline.steps._runs import board_outline_of_run, crop_of, describe_crop
 from gs3d_pipeline.steps.base import StepDef
 
 STATUS_EVERY_S = 5.0                   # 進度寫入 status.json 的間隔（終端機仍每 progress_every_s 秒一行）
@@ -61,12 +63,15 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     tc = cfg.pipeline.trainer
     log = ctx.log
     run_dir = ctx.run_dir
-    crop = ctx.config["scene"]["crop"]
     dry = ctx.options.dry_run
 
     # ---- 1. 輸入
     up = ctx.upstream("align")
     s9 = read_json(up / "stats.json")
+    # 裁切框只用在訓練後的統計與檢查圖；crop: auto 在訓練前先算，算不出來時不浪費訓練時間（M6c）
+    crop, crop_info = crop_of(ctx.config["scene"]["crop"], up, cfg.params.crop_auto)
+    if crop_info["source"] == "auto":
+        log.info(describe_crop(crop, crop_info))
     ds = up / s9.get("dataset_dir", "dataset")
     missing = [f for f in ("sparse/0/cameras.bin", "sparse/0/images.bin", "sparse/0/points3D.bin")
                if not (ds / f).exists()]
@@ -264,6 +269,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "normalize_world_space": not not_norm, "val_compare_images": n_cmp,
         "gpu": gpu, "gpu_used": {"train": True, "eval": True}, "gsplat_dir": str(gsplat_dir),
         "gsplat_commit": commit, "command": plan.cmd, "gsplat_exit_code": code}
+    if crop_info["source"] == "auto":                    # 手填方框時不加鍵（stats 與原版相同）
+        stats.update({"crop": crop, "crop_auto": crop_info})
     log.info(f"GPU 使用：gsplat 訓練 / 評估 GPU（{gpu['name']}），記憶體峰值 "
              + (f"{trn['mem']:.1f} GB" if trn.get("mem") is not None else "未知"))
     log.info(f"輸出：{ctx.paths.rel(ply_out)}（cleanup / export）、val_compare.jpg、gaussians_check.jpg")

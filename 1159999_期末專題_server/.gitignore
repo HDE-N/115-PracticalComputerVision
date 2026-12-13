@@ -3,3 +3,5 @@
 workspace/
 # 網頁模型（S14 的產出）
 web/assets/
+# pip install -e 產生的套件資訊
+*.egg-info/

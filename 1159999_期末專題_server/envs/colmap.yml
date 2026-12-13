@@ -1,0 +1,14 @@
+# conda 環境 colmap：COLMAP 4.2.1（GPU SIFT、GPU 配對；M6a 第 0.5 項）
+#
+# 版本取自伺服器上實際可用的環境（2026-12-13）。
+# 本專案以路徑呼叫 COLMAP（configs/pipeline.yaml 的 colmap.bin，預設 ~/miniconda3/envs/colmap/bin/colmap），不需要 activate。
+#
+# 安裝（不需要 sudo）：
+#   conda env create -f envs/colmap.yml
+#
+# 注意：conda-forge 的 Ceres 2.2.0 沒有編入 cuDSS，BA 只能用 CPU（CLAUDE.md 第 2 節）。
+name: colmap
+channels:
+  - conda-forge
+dependencies:
+  - colmap=4.2.1=*cuda*

@@ -16,9 +16,10 @@ GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失�
   ② 移植自原資料夾 S12/cleanup.py 的 main()（2026-12-12，流程、檢查、門檻、CSV 欄位與 stats 鍵不變）；
      core/gs_ply.py、core/render.py（GaussianRenderer、psnr）、core/knn.py（knn_mean_dist）、
      core/views.py（pick_evenly）、core/gpu.py（cuda_available）、core/plots.py（draw_views、draw_render_compare）、
-     steps/_runs.py（test_views、render_mode_of、board_outline_of_run）、runtime（StepContext、save_csv）
+     steps/_runs.py（test_views、render_mode_of、board_outline_of_run；crop_of、describe_crop：crop: auto，M6c）、
+     runtime（StepContext、save_csv）
   ③ 自行撰寫（原資料夾撰寫）：過濾流程、SOR 尺寸保護、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
-     裁切邊界檢查、裁切框下方診斷
+     裁切邊界檢查、裁切框下方診斷；M6c（2026-12-13）：crop: auto 由 train 使用的 align run 計算，stats 記 crop_auto
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from gs3d_pipeline.core.plots import CLEANUP_COMPARE_LABELS, draw_render_compare
 from gs3d_pipeline.core.views import pick_evenly
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.io import read_json, save_csv
-from gs3d_pipeline.steps._runs import board_outline_of_run, render_mode_of
+from gs3d_pipeline.steps._runs import board_outline_of_run, crop_of, describe_crop, render_mode_of
 from gs3d_pipeline.steps._runs import test_views as align_test_views
 from gs3d_pipeline.steps.base import StepDef
 
@@ -49,7 +50,6 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     P = cfg.params.cleanup
     log = ctx.log
     run_dir = ctx.run_dir
-    crop = ctx.config["scene"]["crop"]
 
     up = ctx.upstream("train")
     s10 = read_json(up / "stats.json")
@@ -57,6 +57,9 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     s9 = ctx.upstream("align", primary=False, ref=s10.get("input_run"))   # train 使用的 align run
     rmode = render_mode_of(up)                        # 與 train 相同的光柵化模式（classic / antialiased）
     log.info(f"train 使用的 align：{ctx.paths.rel(s9)}；渲染模式 {rmode}（同 train）")
+    crop, crop_info = crop_of(ctx.config["scene"]["crop"], s9, cfg.params.crop_auto)   # crop: auto 由 s9 計算（M6c）
+    if crop_info["source"] == "auto":
+        log.info(describe_crop(crop, crop_info))
     with ctx.stage("讀取 PLY"):
         g = read_ply(ply_in)
     log.info(f"輸入：{ctx.paths.rel(ply_in)}，{len(g)} 顆高斯，{ply_in.stat().st_size / 1e6:.1f} MB")
@@ -288,6 +291,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "psnr_opaque_before": psnr_opq_before, "psnr_opaque_after": psnr_opq_after, "n_test_views": n_test,
         "psnr_by_step": by_step, "below_crop": below_diag, "knn": knn_info, "rasterize_mode": rmode,
         "gpu_used": {"knn": knn_device, "render": bool(has_gpu)}}
+    if crop_info["source"] == "auto":                    # 手填方框時不加鍵（stats 與原版相同）
+        stats["crop_auto"] = crop_info
     log.info(f"輸出：{ctx.paths.rel(run_dir / 'cleaned.ply')}（evaluate / export）、"
              "cleanup_check.jpg、render_compare.jpg")
     return stats

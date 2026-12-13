@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import make_old_run, read_yaml
+from conftest import SCENE, make_old_run, read_yaml
 from gs3d_pipeline.config.loader import load_config
 from gs3d_pipeline.runtime.context import RunOptions, StepContext
 from gs3d_pipeline.runtime.errors import ExitCode, InputError
@@ -28,12 +28,12 @@ def _events(run: Path) -> list[dict]:
 
 
 def _ctx(project: ProjectPaths, step: str = "cleanup", **opts: object) -> StepContext:
-    cfg = load_config(project, "box_001")
-    return StepContext.create(project, step, "box_001", RunOptions(**opts), config=cfg.data, config_meta=cfg.meta())
+    cfg = load_config(project, SCENE)
+    return StepContext.create(project, step, SCENE, RunOptions(**opts), config=cfg.data, config_meta=cfg.meta())
 
 
 def _upstream_train(project: ProjectPaths) -> Path:
-    sdir = step_dir(project.runs_dir, "train", "box_001")
+    sdir = step_dir(project.runs_dir, "train", SCENE)
     run = make_old_run(sdir, "run_20261212_092212")
     set_latest(sdir, run)
     return run
@@ -106,7 +106,7 @@ def test_force_latest_and_no_latest(project: ProjectPaths) -> None:
 
 def test_input_run_option(project: ProjectPaths) -> None:
     _upstream_train(project)
-    other = make_old_run(step_dir(project.runs_dir, "train", "box_001"), "run_20261212_080000")
+    other = make_old_run(step_dir(project.runs_dir, "train", SCENE), "run_20261212_080000")
     with _ctx(project, input_run="run_20261212_080000") as ctx:
         assert ctx.upstream() == other                          # --input-run 套用在主要上游
         with pytest.raises(InputError):
