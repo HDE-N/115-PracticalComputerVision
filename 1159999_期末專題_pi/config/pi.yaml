@@ -69,6 +69,14 @@ power:
   check_throttled: true                # 每組讀取 vcgencmd get_throttled
   stop_after_undervoltage: 3           # 連續幾組電壓不足就停止這個 session 的拍攝
 
+record:                                # 錄影（PLAN.md 第 8 節；2026-12-13 使用者同意的值）
+  segment_s: 60                        # 每個片段的秒數（上限 60），時間到自動換下一段
+  queue_frames: 60                     # 每台的寫入佇列（約 2 秒）；滿了就丟掉並計數
+  fsync_every_s: 5                     # 每幾秒 fsync 一次（片段結束時也一次）；斷電時最多損失約這麼久
+  preview_fps: 5                       # 錄影中的串流 fps
+  check_every_s: 1                     # 每幾秒檢查剩餘空間、溫度、電壓、相機重新連線
+  buffer_lag_max_ms: 200               # V4L2 緩衝時間比讀到時間早超過這個值，就不採用緩衝時間
+
 web:                                   # 筆電以瀏覽器連到 http://<Pi 的 IP>:8000
   host: 0.0.0.0
   port: 8000

@@ -59,6 +59,23 @@ def test_render_none_sends_nothing_but_keeps_running() -> None:
     g.close()
 
 
+def test_fps_function_read_every_frame() -> None:
+    """fps 是函式時每張重新讀取（錄影中降到 5 fps）：等待時間依當下的 fps。"""
+    hub = StreamHub()
+    sid = hub.claim("t")
+    rate = [10.0]
+    waits: list[float] = []
+    g = hub.frames(sid, lambda: b"J", fps=lambda: rate[0], stopping=lambda: False, sleep=waits.append)
+    next(g)                                      # 第 1 張（10 fps）
+    next(g)                                      # 第 1 張之後的等待；第 2 張（10 fps）
+    rate[0] = 5.0
+    next(g)                                      # 第 2 張之後的等待；第 3 張（5 fps）
+    next(g)                                      # 第 3 張之後的等待
+    g.close()
+    assert len(waits) == 3
+    assert 0.09 < waits[0] <= 0.1 and 0.09 < waits[1] <= 0.1 and 0.19 < waits[2] <= 0.2
+
+
 def test_mjpeg_part_format() -> None:
     part = mjpeg_part(b"abc")
     assert part == f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: 3\r\n\r\n".encode() + b"abc\r\n"

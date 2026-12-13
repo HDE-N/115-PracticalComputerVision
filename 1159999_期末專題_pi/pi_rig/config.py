@@ -28,6 +28,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "storage": {"root": "/mnt/ssd/3dgs_capture", "allow_sd_card": False, "min_free_gb": 5},
     "capture": {"frames_after_trigger": 3, "timeout_s": 2.0, "max_skew_ms": 20, "focus_check": True},
     "power": {"check_throttled": True, "stop_after_undervoltage": 3},
+    "record": {"segment_s": 60, "queue_frames": 60, "fsync_every_s": 5, "preview_fps": 5, "check_every_s": 1,
+               "buffer_lag_max_ms": 200},
     "web": {"host": "0.0.0.0", "port": 8000, "preview_fps": 10, "preview_reduce": 4, "preview_jpeg_quality": 75},
     "tuning": {
         "gain_values": [0, 16, 32, 48, 64, 96, 128], "brightness_min": 100, "brightness_max": 150,

@@ -59,15 +59,18 @@ class StreamHub:
         with self._lock:
             return self._open
 
-    def frames(self, sid: int, render: Callable[[], bytes | None], fps: float,
+    def frames(self, sid: int, render: Callable[[], bytes | None], fps: float | Callable[[], float],
                stopping: Callable[[], bool], sleep: Callable[[float], None] = time.sleep) -> Iterator[bytes]:
-        """串流的產生器：每 1/fps 秒送一張 render() 的 JPEG，直到被接手、程式結束或用戶端斷線。"""
+        """串流的產生器：每 1/fps 秒送一張 render() 的 JPEG，直到被接手、程式結束或用戶端斷線。
+
+        fps 可以是函式：每張都重新讀取（錄影中降到 record.preview_fps）。
+        """
         with self._lock:
             self._open += 1
         try:
-            period = 1.0 / max(fps, 0.1)
             while self.is_current(sid) and not stopping():
                 t0 = time.monotonic()
+                period = 1.0 / max(float(fps() if callable(fps) else fps), 0.1)
                 jpg = render()
                 if jpg:
                     yield mjpeg_part(jpg)

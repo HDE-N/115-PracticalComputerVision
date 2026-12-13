@@ -8,13 +8,15 @@
 - 標定（P2）：標定 session（同拍照，另數角點）→ 背景計算（calib.py）→ 排除後自動重算 → 通過才寫入 rig.yaml（先備份）；
   重新標定 = 刪除目前的標定 session 並開新的。同一時間只能開一個拍照或標定 session。
   狀態列顯示目前設定檔的標定狀態（對焦和 rig.yaml 標定時的值對照；只警告，不阻止拍照）。
+- 錄影（P3）：recorder.py；錄影中不能拍照、標定、改相機設定、自動調整（begin() 拒絕），預覽降到 record.preview_fps；
+  可以刪除其他 session 與片段，正在錄影的 session 不能刪。程式結束時先停止錄影。
 
 程式來源：
   ① Flask（路由、Response 串流、send_file、test_client）；OpenCV imencode；
      Python 標準函式庫 argparse、getpass、logging、signal、threading
   ② 啟動順序（開相機 → 等第一張影格 → 等一下再套用控制項）、SIGTERM 轉成 KeyboardInterrupt、關閉 werkzeug 的請求記錄
      同原資料夾 S1/cam_web.py；標定的背景計算、排除、寫入 rig.yaml、角點圖的流程移植自原資料夾 S5/capture_rig.py
-  ③ 自行撰寫：Rig、API、單一串流的分頁代號、重新標定、標定狀態
+  ③ 自行撰寫：Rig、API、單一串流的分頁代號、重新標定、標定狀態、錄影的開始與停止
 """
 
 from __future__ import annotations
@@ -45,7 +47,8 @@ from pi_rig.config import (
     wanted_controls,
     write_camera_controls,
 )
-from pi_rig.photo import CALIB_DIR, GROUP_RE, PHOTO_DIR, CaptureError, PhotoSession
+from pi_rig.photo import CALIB_DIR, GROUP_RE, PHOTO_DIR, VIDEO_DIR, CaptureError, PhotoSession
+from pi_rig.recorder import CLOCK_MONO, STOPPED, Recorder
 from pi_rig.storage import check_storage, safe_path, write_json_fsync
 from pi_rig.stream import MIMETYPE, StreamHub, compose_preview
 from pi_rig.system import ProcessMeter, system_status
@@ -94,6 +97,8 @@ class Rig:
         self.photo: PhotoSession | None = None     # 開著的拍照或標定 session（kind 區分；結束後設回 None）
         self.calib = self._calib_reset(cfg.get("rig_measured_baseline_mm"))
         self._rig_cache: tuple[Any, dict[str, Any]] | None = None
+        self.recorder: Recorder | None = None       # 最近一次錄影（停止後保留，網頁顯示結果）
+        self.recorder_kw: dict[str, Any] = {}       # 傳給 Recorder.start 的替換函式（測試用）
 
     # ---------------------------------------------------------------- 共用
     def note(self, text: str) -> None:
@@ -103,11 +108,16 @@ class Rig:
     def cam(self, cam_id: int) -> Any:
         return next((c for c in self.cams if c.cam_id == cam_id), None)
 
-    def begin(self, task: str, *, changes_camera: bool = False) -> None:
-        """開始一件事；changes_camera=True 時拍照或標定 session 開著就拒絕（同一個 session 的對焦必須一致）。"""
+    def begin(self, task: str, *, changes_camera: bool = False, during_record: bool = False) -> None:
+        """開始一件事；changes_camera=True 時拍照或標定 session 開著就拒絕（同一個 session 的對焦必須一致）。
+
+        錄影中只允許 during_record=True 的事（刪除其他 session 或片段）。
+        """
         with self._lock:
             if self._busy:
                 raise BusyError(f"正在{self._busy}，請稍候")
+            if self.recording and not during_record:
+                raise BusyError(f"正在錄影，請先停止才能{task}")
             if changes_camera and self.photo is not None:
                 p = self.photo
                 raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 開著，請先結束才能{task}")
@@ -127,8 +137,18 @@ class Rig:
         for c in self.cams:
             self._controls[c.cam_id] = c.get_controls(list(MANUAL_CONTROLS))
 
+    @property
+    def recording(self) -> bool:
+        r = self.recorder
+        return r is not None and r.active
+
     def stop(self) -> None:
         self.stopping = True
+        if self.recorder is not None and self.recorder.active:
+            try:
+                self.recorder.stop(STOPPED, "程式結束")
+            except OSError:
+                log.exception("停止錄影失敗")
         if self.photo is not None:
             try:
                 self.photo.end("程式結束")
@@ -140,8 +160,13 @@ class Rig:
 
     @property
     def open_key(self) -> files.OpenKey | None:
-        p = self.photo
-        return (p.kind, p.folder, p.session) if p is not None else None
+        """開著的拍照 / 標定 session，或正在錄影的 session（兩者互斥）。"""
+        p, r = self.photo, self.recorder
+        if p is not None:
+            return (p.kind, p.folder, p.session)
+        if r is not None and r.active:
+            return (VIDEO_DIR, r.folder, r.session)
+        return None
 
     # ---------------------------------------------------------------- 控制項
     def apply_profile(self, name: str | None = None) -> dict[int, dict[str, Any]]:
@@ -506,13 +531,52 @@ class Rig:
         return str(self.cfg["storage"]["root"])
 
     def delete_session(self, scene: str, session: str, confirm: str, kind: str = PHOTO_DIR) -> str:
-        self.begin("刪除檔案")
+        self.begin("刪除檔案", during_record=True)
         try:
             files.delete_session(self.data_root, scene, session, confirm, self.open_key, kind=kind)
         finally:
             self.end()
         self.note(f"已刪除 {kind}/{scene}/{session}")
         return f"{kind}/{scene}/{session}"
+
+    def delete_segment(self, scene: str, session: str, seg: str, confirm: str) -> str:
+        self.begin("刪除片段", during_record=True)
+        try:
+            files.delete_segment(self.data_root, scene, session, seg, confirm, self.open_key)
+        finally:
+            self.end()
+        rel = f"{VIDEO_DIR}/{scene}/{session}/{seg}"
+        self.note(f"已刪除 {rel}")
+        return rel
+
+    # ---------------------------------------------------------------- 錄影（P3）
+    def record_start(self, scene: str) -> dict[str, Any]:
+        self.begin("開始錄影")
+        try:
+            if self.photo is not None:
+                p = self.photo
+                raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 開著，請先結束才能錄影")
+            rec = Recorder.start(self.cfg, self.cams, self.profile, scene, rig_text=self.rig_state()["text"],
+                                 note=self.note, **self.recorder_kw)
+            self.recorder = rec
+        finally:
+            self.end()
+        self.note(f"開始錄影 {rec.rel}（設定檔 {self.profile}，每段 {rec.seg_s:g} 秒，時鐘 {rec.clock}）")
+        if rec.clock == CLOCK_MONO:
+            why = "；".join(f"{k} {v['reason']}" for k, v in rec.clock_check.items() if v["reason"])
+            self.note(f"V4L2 緩衝時間不可用（{why}），改用讀到影格的時間")
+        return rec.status()
+
+    def record_stop(self) -> dict[str, Any]:
+        r = self.recorder
+        if r is None or not r.active:
+            raise CaptureError("目前沒有在錄影")
+        summary = r.stop(STOPPED, "按下停止")
+        return {"summary": summary, "path": r.rel}
+
+    def preview_fps(self) -> float:
+        """串流的 fps：錄影中降到 record.preview_fps（PLAN.md 第 2.1 節）。"""
+        return float(self.cfg["record"]["preview_fps"] if self.recording else self.cfg["web"]["preview_fps"])
 
     # ---------------------------------------------------------------- 預覽與狀態
     def render_preview(self) -> bytes | None:
@@ -546,13 +610,14 @@ class Rig:
             cams.append({**c.info(), "stats": self.stats(c), "controls": self._controls.get(c.cam_id, {})})
         return {
             "version": __version__, "time": time.strftime("%H:%M:%S"), "profile": self.profile,
-            "profiles": list(self.cfg["profiles"]), "busy": self.busy,
+            "profiles": list(self.cfg["profiles"]), "busy": self.busy, "recording": self.recording,
             "system": system_status(self.meter),
             "storage": check_storage(self.cfg["storage"]).to_dict(),
             "stream": {"tab": self.hub.tab, "open": self.hub.open_count},
             "cameras": cams, "tune": self.tune, "messages": list(self.messages),
             "photo": self.photo.info() if self.photo is not None and self.photo.kind == PHOTO_DIR else None,
             "calib": self.calib_status(), "rig": self.rig_state(),
+            "record": self.recorder.status() if self.recorder is not None else None,
         }
 
 
@@ -577,7 +642,7 @@ def create_app(rig: Rig) -> Any:
     def stream() -> Any:
         tab = (request.args.get("tab") or "")[:64]
         sid = rig.hub.claim(tab)
-        gen = rig.hub.frames(sid, rig.render_preview, float(rig.cfg["web"]["preview_fps"]), lambda: rig.stopping)
+        gen = rig.hub.frames(sid, rig.render_preview, rig.preview_fps, lambda: rig.stopping)
         return no_store(Response(gen, mimetype=MIMETYPE))
 
     @app.get("/api/status")
@@ -694,6 +759,21 @@ def create_app(rig: Rig) -> Any:
         return run(lambda: {"deleted": rig.delete_session(str(b.get("scene", "")), str(b.get("session", "")),
                                                           str(b.get("confirm", "")), str(b.get("kind", PHOTO_DIR)))})
 
+    @app.post("/api/files/delete_segment")
+    def files_delete_segment() -> Any:
+        b = body()
+        return run(lambda: {"deleted": rig.delete_segment(str(b.get("scene", "")), str(b.get("session", "")),
+                                                          str(b.get("seg", "")), str(b.get("confirm", "")))})
+
+    # -------------------------------------------------------- 錄影（P3）
+    @app.post("/api/record/start")
+    def record_start() -> Any:
+        return run(lambda: rig.record_start(str(body().get("scene", ""))))
+
+    @app.post("/api/record/stop")
+    def record_stop() -> Any:
+        return run(rig.record_stop)
+
     # -------------------------------------------------------- 標定（P2）
     @app.post("/api/calib/start")
     def calib_start() -> Any:
@@ -745,7 +825,7 @@ def create_app(rig: Rig) -> Any:
             return no_store(fn())
         except FileNotFoundError as e:
             return error(str(e), 404)
-        except ValueError as e:
+        except (ValueError, CaptureError) as e:
             return error(str(e))
 
     @app.get("/calib/image")
@@ -762,6 +842,18 @@ def create_app(rig: Rig) -> Any:
             path = files.resolve_file(rig.data_root, request.args.get("path", ""))
             scale = int(request.args.get("scale", "8"))
             return Response(files.thumbnail(path, scale), mimetype="image/jpeg")
+        return file_or_error(make)
+
+    @app.get("/files/frame")
+    def files_frame() -> Any:
+        """錄影片段第一張 / 最後一張影格的縮圖（kind 只能是 video）。"""
+        def make() -> Any:
+            a = request.args
+            if a.get("kind", VIDEO_DIR) != VIDEO_DIR:
+                raise ValueError("只有錄影有片段影格")
+            data = files.video_frame_thumb(rig.data_root, a.get("scene", ""), a.get("session", ""), a.get("seg", ""),
+                                           int(a.get("cam", "0")), a.get("which", "first"), int(a.get("scale", "8")))
+            return Response(data, mimetype="image/jpeg")
         return file_or_error(make)
 
     @app.get("/files/download")
