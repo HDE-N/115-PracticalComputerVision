@@ -68,12 +68,15 @@ def test_wanted_controls_merge_order() -> None:
 
 def test_write_camera_controls_merges_and_keeps_comments(pi_yaml: Path) -> None:
     before = pi_yaml.read_text(encoding="utf-8")
+    orig = load_yaml(pi_yaml)["profiles"]["object"]["cameras"]          # 實際 pi.yaml 的值（會隨實機儲存改變）
+    assert set(orig) == {0, 1} and all("focus_absolute" in v for v in orig.values())
     write_camera_controls(pi_yaml, "object", {0: {"gain": 48, "focus_absolute": 437}, 1: {"gain": 16}}, note="測試")
     after = pi_yaml.read_text(encoding="utf-8")
     cfg = load_yaml(pi_yaml)
     cams = cfg["profiles"]["object"]["cameras"]
     assert cams[0] == {"focus_absolute": 437, "gain": 48}
-    assert cams[1] == {"focus_absolute": 150, "gain": 16}     # 原本的 focus_absolute 保留
+    assert cams[1] == {**orig[1], "gain": 16}                 # 原本的 focus_absolute 保留
+    assert orig[1].get("gain") != 16                          # 確保 cam1 那一行確實改變（下面的 3 行）
     assert cfg["profiles"]["object"]["focus_absolute"] == 300
     assert cfg["profiles"]["room"] == {"focus_absolute": 100}
     assert "# 各相機個別覆寫（測試）" in after
@@ -85,11 +88,12 @@ def test_write_camera_controls_merges_and_keeps_comments(pi_yaml: Path) -> None:
 
 
 def test_write_camera_controls_adds_block_when_missing(pi_yaml: Path) -> None:
+    orig = load_yaml(pi_yaml)["profiles"]["object"]["cameras"]
     write_camera_controls(pi_yaml, "room", {0: {"focus_absolute": 90, "gain": 0}})
     cfg = load_yaml(pi_yaml)
     assert cfg["profiles"]["room"] == {"focus_absolute": 100, "cameras": {0: {"focus_absolute": 90, "gain": 0}}}
     assert cfg["profiles"]["outdoor"] == {"focus_absolute": 0}
-    assert cfg["profiles"]["object"]["cameras"][0] == {"focus_absolute": 150}
+    assert cfg["profiles"]["object"]["cameras"] == orig
 
 
 def test_write_camera_controls_errors_keep_file(pi_yaml: Path, monkeypatch: pytest.MonkeyPatch) -> None:
