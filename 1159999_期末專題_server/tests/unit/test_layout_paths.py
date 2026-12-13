@@ -44,9 +44,9 @@ def test_pipeline_order_respects_upstream() -> None:
 
 
 def test_catalog_metrics_and_outputs_defined() -> None:
-    """M4：正式流程與 dense 都定義了 catalog 的主要指標與產出，產出類型在 OUTPUT_KINDS 內。"""
-    for name in (*PIPELINE_ORDER, "dense"):
-        info = STEPS_BY_NAME[name]
+    """M4：每個步驟（M5 起含實驗步驟）都定義了 catalog 的主要指標與產出，產出類型在 OUTPUT_KINDS 內。"""
+    for info in STEPS:
+        name = info.name
         assert info.metrics and info.outputs, name
         assert {k for _, k in info.outputs} <= OUTPUT_KINDS, name
         assert len({p for p, _ in info.outputs}) == len(info.outputs), name

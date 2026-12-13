@@ -19,7 +19,7 @@
 | M2 | 前段步驟：ingest、preprocess、sfm、align | **驗收通過（2026-12-12）** |
 | M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | **驗收通過（2026-12-13）** |
 | M4 | 一行執行整個流程、前端銜接（status / events / catalog） | **驗收通過（2026-12-13）** |
-| M5 | 實驗工具（SfM / 訓練設定比較） | — |
+| M5 | 實驗工具（SfM / 訓練設定比較） | 驗收通過（2026-12-13） |
 | M6 | 錄影 / 大型資料集 | — |
 
 詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
@@ -57,6 +57,8 @@ gs3d pipeline run --scene box_001 --source <session 資料夾>   # 依序執行 
 gs3d pipeline run --scene box_001 --resume         # 接續中斷或停止的流程
 gs3d pipeline status --scene box_001               # 流程目前的狀態
 gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網頁模型的總表（給前端）
+gs3d run sfm_sweep   --scene box_001 [--presets a,b] [--resume <sweep run>]   # SfM 設定實驗（M5；latest 不變）
+gs3d run train_sweep --scene box_001 [--presets a,b] [--resume <sweep run>] [--reuse 名稱=<train run>]   # 訓練設定實驗（M5）
 ```
 
 流程的細節（範圍、停止、接續、採用）見 [docs/pipeline.md](docs/pipeline.md)。
@@ -77,9 +79,8 @@ gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網
 
 ```
 configs/          設定：pipeline.yaml（工具）、params.yaml（參數與門檻）、board.yaml、rig.yaml、scenes/
-src/gs3d_pipeline 套件：core / config / runtime / adapters / steps / pipeline / cli
+src/gs3d_pipeline 套件：core / config / runtime / adapters / steps（含實驗步驟 sfm_sweep、train_sweep）/ pipeline / cli
 tests/            unit / gpu / parity 測試
-tools/            實驗工具（M5）
 web/              網頁檢視器（M3）
 docs/             architecture.md、data_contracts.md、migration.md、pipeline.md、api.md、steps/
 scripts/check.sh  靜態檢查與測試

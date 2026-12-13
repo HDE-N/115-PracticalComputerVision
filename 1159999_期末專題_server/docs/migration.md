@@ -26,7 +26,7 @@
 | `S10` 的 `gpu_info`；各步驟的 `torch.cuda.is_available()` | `core/gpu.py` | M3 |
 | `S10`、`S12`、`S14`、`dense` 的圖 | `core/plots.py`（S12 與 S14 的比較圖合併，標籤當參數） | M3 |
 | `common/core/plots.py` 的 `board_outline_of_run`、`views.py` 的 `test_views(s9_run)`、`gs_render.py` 的 `render_mode_of` | `steps/_runs.py` | M3 |
-| `tools/sfm_sweep.py`、`tools/train_sweep.py` | `tools/` | M5 |
+| `tools/sfm_sweep.py`、`tools/train_sweep.py` | 實驗步驟 `steps/sfm_sweep.py`、`steps/train_sweep.py`；共用部分 `steps/_sweep.py`；顏色校正、遮罩外框、裁切、K 縮放 `core/compare.py`；對照圖 `core/plots.py` | M5 |
 | `web/index.html` | `web/index.html` | M3 |
 | （沒有；原 REFACTOR_PLAN P3-1、P3-2 的 `registry.py`、`run_pipeline.py`） | `runtime/layout.py`（步驟清單，M4 加主要指標與產出）、`pipeline/runner.py`、`pipeline/record.py`、`gs3d pipeline run / status` | M4 |
 | （沒有；原 REFACTOR_PLAN P3-4 的 `catalog.py`） | `pipeline/catalog.py`、`gs3d catalog` | M4 |
@@ -48,6 +48,19 @@
 | 原資料夾的 run 當上游 | 先 `gs3d runs import`（符號連結）；cleanup / export 讀上游記錄的 align / train run，找不到時提示匯入 |
 | 逐一執行 `python S6/ingest.py` … `python S14/export.py` | `gs3d pipeline run --scene … --source …`（未達門檻即停止，`--resume` 接續；docs/pipeline.md） |
 | 未達門檻要採用：重跑並加 `--force-latest` | 另可事後 `gs3d runs adopt --step <步驟> <run>`（不必重跑） |
+| `python tools/sfm_sweep.py --scene box_001 [--presets …]` | `gs3d run sfm_sweep --scene box_001 [--presets …] [--resume <sweep run>]`（`--resume` 為 M5 新增） |
+| `python tools/train_sweep.py --scene box_001 [--presets …] [--resume …] [--reuse …]` | `gs3d run train_sweep --scene box_001`（參數相同） |
+
+## 2.2 M5 實驗步驟的行為差異（比較方法、比較表的資料列、sweep_state.json 格式不變）
+
+| 項目 | 原資料夾 | 本專案 |
+|------|----------|--------|
+| 各組的執行 | 子行程執行腳本路徑（`S8/sfm.py`、`S9/align.py`、`S10/train.py`） | 子行程 `python -m gs3d_pipeline run sfm \| align \| train` |
+| 找出各組建立的 run | 執行前後的資料夾差異（同時有其他執行時會抓錯） | manifest.json 的 `pid` 等於子行程的 pid |
+| 主要上游 | 每組讀當時的 latest | 第一組執行前解析一次，各組以 `--input-run` 指定同一個 run |
+| sfm_sweep 的接續 | 沒有 | `--resume <sweep run>` |
+| 用語 | 「盒子區域」 | 「物體區域」（md、log、檢查名稱；CSV 欄名不變） |
+| md 標題與欄名 | S8、S9、S10 | sfm、align、train |
 
 ## 2.1 M3 步驟的行為差異（數值、檢查、stats 鍵不變）
 

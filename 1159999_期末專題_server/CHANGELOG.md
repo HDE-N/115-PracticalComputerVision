@@ -4,6 +4,24 @@
 
 ## [未發布]
 
+### 新增（M5：實驗工具，2026-12-13，驗收通過：370 單元、20 parity、12 gpu 測試；box_001 sfm_sweep、train_sweep 短版本完成）
+- 實驗步驟 `gs3d run sfm_sweep`、`gs3d run train_sweep`，移植自原資料夾 `tools/sfm_sweep.py`、`tools/train_sweep.py`。
+  - 比較方法、比較表欄位、`sweep_state.json` 格式不變；原版的 sweep run 可以 `--resume`。
+  - 說明在 `docs/steps/sfm_sweep.md`、`docs/steps/train_sweep.md`；`sweep_state.json` 見 data_contracts 第 12 節。
+  - 各組以子行程執行 `python -m gs3d_pipeline run …`（`--no-latest`），以 manifest.json 的 `pid` 找出該組建立的 run。
+  - 主要上游在第一組執行前解析一次，各組使用同一個 run。
+  - sfm_sweep 新增 `--resume`。
+  - 用語「盒子區域」改成「物體區域」（CSV 欄名不變）；md 標題用本專案的步驟名稱。
+- `core/compare.py`：顏色仿射校正、遮罩外框、`nanmean`、裁切、K 縮放與影像縮小（原 train_sweep）。
+- `core/plots.py`：`draw_sweep_compare`（原 train_sweep 的對照圖）。
+- `runtime/commands.py`：`CommandResult.pid`。
+- `runtime/layout.py`：兩個實驗步驟的 catalog 指標與產出。
+- 測試：`tests/unit/test_core_compare.py`、`tests/unit/test_sweeps.py`（假的子行程）；
+  `tests/parity/test_parity_sweep.py`（接續原版的 sweep run，不啟動子行程；比較表與原版相同，
+  sfm_sweep 含「既有 latest」列，train_sweep 的 GPU 渲染欄位容許差 0.001）。
+- 驗收時修正：ruff 3 項、mypy 2 項（只改寫法與變數名稱，結果不變）；接續訊息改成「沿用已完成的組：a、b」。
+- 驗收方式：使用者決定不再以手動 Ctrl+C 驗收中斷與接續，改由單元測試與 parity 驗證（接續功能保留）。
+
 ### 新增（M4：流程與前端準備，2026-12-13，驗收通過：336 單元、18 parity、12 gpu 測試；box_001 從 ingest 經 adopt 接續到 export 完成）
 - `gs3d pipeline run --scene … [--source …] [--from …] [--to …] [--dry-run]`：依序執行 ingest → export，
   未達門檻、錯誤、Ctrl+C 時停止；`--resume` 接續（略過 run 仍是 latest 的步驟）。說明在 `docs/pipeline.md`。

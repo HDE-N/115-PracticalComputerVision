@@ -28,10 +28,10 @@ workspace/runs/<NN_步驟>/<scene>/
 | ingest | `06_ingest` | —（原始資料） |
 | preprocess | `07_preprocess` | ingest |
 | sfm | `08_sfm` | preprocess |
-| sfm_sweep | `08_sweep` | preprocess（實驗工具） |
+| sfm_sweep | `08_sweep` | preprocess（實驗步驟，M5；內容見第 12 節） |
 | align | `09_align` | sfm |
 | train | `10_train` | align |
-| train_sweep | `10_sweep` | align（實驗工具） |
+| train_sweep | `10_sweep` | align（實驗步驟，M5；內容見第 12 節） |
 | dense | `11_dense` | align |
 | evaluate | `11_eval` | cleanup |
 | cleanup | `12_cleanup` | train |
@@ -273,3 +273,28 @@ workspace/pipelines/<scene>/
   `point_cloud`、`mesh`、`model`（COLMAP 模型資料夾）、`folder`、`web`（.splat、網站）。
 - `adopted`：manifest.json 的 `adopted`，匯入的 run 看 imports.json 的 `adoptions`。
 - `web_model`：`<params.export.web_dir>/assets/<scene>.splat` 與 `.json`；不存在時為 null。
+
+## 12. sweep_state.json（M5：實驗步驟 sfm_sweep、train_sweep）
+
+實驗步驟的 run 資料夾內，記錄各設定組的狀態與對應的 run。每組結束就重寫一次，中斷後以 `--resume <sweep run>` 接續。
+格式與原資料夾 `tools/sfm_sweep.py`、`tools/train_sweep.py` 相同，原版的 sweep run 可以直接接續。
+
+```json
+{
+  "order": ["bilagrid", "bilagrid_aa"],
+  "presets": {
+    "bilagrid": {"status": "done", "s10_run": "run_…", "exit_code": 2, "minutes": 27.0, "source": "this sweep",
+                 "pid": 12345}
+  }
+}
+```
+
+- `order`：本次的設定組順序（`--presets` 或 `params.sfm_sweep.presets` / `params.sweep.presets`）。
+- `status`：`done`（完成，可以比較）、`failed`（子行程錯誤或沒有產出）、`skipped`（硬碟空間不足，另有 `reason`）。
+- sfm_sweep 每組：`s8_run`（sfm run）、`s9_run`（align run）、`s8_exit`、`s9_exit`、`minutes`。
+- train_sweep 每組：`s10_run`（train run）、`exit_code`、`minutes`。
+- `source`：`this sweep`、`resume <sweep run>`、`reuse`（train_sweep 的 `--reuse`）。sfm_sweep 在 M5 才有這個欄位。
+- `pid`（train_sweep）、`s8_pid` / `s9_pid`（sfm_sweep）（M5）：該組子行程的 pid；新建的 run 以 manifest.json 的 `pid`
+  與它比對。原版沒有這些欄位。
+- 鍵名 `s8_run`、`s9_run`、`s10_run` 沿用原版（原版的步驟編號），以便接續原版的 sweep run。
+- 結束碼 `-1` 表示子行程沒有正常啟動或執行時發生例外（同原版）。

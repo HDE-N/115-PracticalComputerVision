@@ -9,7 +9,8 @@
         │
    pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）
         │
-   steps/                     各步驟：讀上游 → 計算 → 檢查 → 寫輸出；base.py（StepDef）、註冊表
+   steps/                     各步驟：讀上游 → 計算 → 檢查 → 寫輸出；base.py（StepDef）、註冊表；
+                              實驗步驟 sfm_sweep、train_sweep（M5：各組以子行程執行 gs3d run）
         │
    adapters/                  外部工具：COLMAP、gsplat、ffmpeg（組指令、-h 檢查參數、解析輸出）
         │
@@ -81,6 +82,17 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
 4. `--resume`：略過紀錄中「run 目前是 latest」的步驟，從第一個不是的步驟接著執行。
 
 細節見 [pipeline.md](pipeline.md)。
+
+## 4.1 實驗步驟（M5）
+
+`gs3d run sfm_sweep | train_sweep` 和一般步驟一樣有自己的 run 資料夾（`08_sweep`、`10_sweep`），不在 `gs3d pipeline run` 的流程中。
+- 每一組設定以子行程執行 `python -m gs3d_pipeline run sfm | align | train --no-latest --set pipeline.<…>.preset=<名稱>`。
+  一組當掉只影響該組，每組結束時 GPU 記憶體由作業系統完全釋放。
+- 各組建立的 run 以 manifest.json 的 `pid` 找出（`runtime/commands.py` 的 `CommandResult.pid`）。
+- 每組結束寫 `sweep_state.json`（data_contracts 第 12 節），中斷後以 `--resume` 接續。
+- train_sweep 的比較在本行程中以 GPU 渲染（`core/render.py`）。
+
+細節見 [steps/sfm_sweep.md](steps/sfm_sweep.md)、[steps/train_sweep.md](steps/train_sweep.md)。
 
 ## 5. 前端銜接（M4）
 

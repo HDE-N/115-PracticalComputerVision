@@ -1,7 +1,23 @@
 # 計劃書：伺服器端程式獨立為 `1159999_期末專題_server`
 
-> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）、M4（流程與前端準備）驗收通過**，
-> 細節見第 5.1–5.4 節。網頁檢視器已由使用者確認可正常開啟（M3）。
+> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）、M4（流程與前端準備）、
+> M5（實驗工具）驗收通過**，細節見第 5.1–5.5 節。網頁檢視器已由使用者確認可正常開啟（M3）。
+> - M5 驗收（2026-12-13，使用者執行），輸出在 `workspace/m5_*.log`：
+>   - `bash scripts/check.sh`：第一次 ruff 3 項（多餘的 `int(round(...))`、可用 `dict.get` 的寫法、測試 `match=` 中未跳脫的 `.`）
+>     與 mypy 2 項（sfm_sweep 的變數 `m` 先後存字串與 dict）未過，修正（只改寫法與名稱，數值不變）後全過：
+>     ruff、mypy（60 個檔案）通過，370 個單元測試通過。
+>   - `pytest -m parity`：20 個通過（新增 2 個：接續原版 sweep run，train_sweep、sfm_sweep 的比較表與原版相同）。
+>     `pytest -m gpu`：12 個通過。
+>   - `gs3d run sfm_sweep --presets default,feat16k`（sweep run_20261213_060303，3.6 分鐘）：兩組都完成 sfm → align；
+>     角點重投影 default 0.517 px、feat16k 0.523 px（+0.006）；既有 latest 0.517 px，雜訊底線 0.001 px；結束碼 0。
+>   - `gs3d run train_sweep --presets bilagrid,bilagrid_aa --set pipeline.trainer.max_steps=3000`：
+>     - run_20261213_060700：Ctrl+C 按在第 1 組（開始 9 秒），結束碼 130。
+>     - `--resume`（run_20261213_060721）：沒有已完成的組，兩組都重跑（各 2.2 分鐘，train 結束碼 2，屬預期）；
+>       物體區域（校正）25.79 / 25.86 dB；×0.25 18.81 / 21.21 dB（+2.39，抗鋸齒在縮小檢視較好，同原版趨勢）；結束碼 0。
+>     - 使用者決定不再以手動中斷驗收（「不用一直測試中斷狀態」），「沿用第 1 組、重跑第 2 組」由單元測試與 parity 驗證。
+>   - sfm、align、train 的 latest 不變；`find ../1159999_期末專題 -newer workspace/m5_start.stamp`：沒有結果。
+>   - 已知：子行程被中斷時，主程式立即結束子行程，子行程的 run（例：train run_20261213_060700）狀態停在 running；
+>     runs list / catalog 依 pid 顯示為 interrupted。使用者認為中斷少見，不改。
 > - M4 驗收（2026-12-13，使用者執行），輸出在 `workspace/m4_*.log`、`workspace/m4_catalog.json`、`workspace/pipelines/box_001/`：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（layout.py import 後多一個空行、test_pipeline 行內註解前的空格）與
 >     1 個單元測試（catalog 的 `measured` 是 pydantic 驗證後的 tuple，與 JSON 輸出的 list 不一致）未過。
@@ -157,9 +173,9 @@
 │   ├── adapters/          colmap.py（指令、-h 參數檢查、GPU 退回 CPU）、gsplat.py（simple_trainer 指令、輸出解析）、ffmpeg.py（M6）
 │   ├── steps/             base.py（StepDef、execute_step）、ingest、preprocess、sfm、align、train、cleanup、evaluate、dense、export
 │   │                      （每個步驟一個 StepDef，介面相同：run(ctx, cfg, args) -> stats）
+│   │                      M5：實驗步驟 sfm_sweep、train_sweep（原 tools/，2026-12-13 使用者同意改放這裡）
 │   ├── pipeline/          registry.py（步驟清單與相依）、runner.py（依序執行、從中間開始、未過門檻即停止）
 │   └── api/               （M4，選用）唯讀查詢 + 送出工作的 HTTP 介面
-├── tools/                 實驗工具：sfm_sweep.py、train_sweep.py（不屬於正式流程）
 ├── web/                   網頁檢視器（index.html，自原資料夾複製）與 assets/
 ├── tests/                 unit/、gpu/、parity/、conftest.py（合成資料的 fixture）
 ├── scripts/               check.sh（靜態檢查與測試）
@@ -177,7 +193,7 @@
 | `common/core/colmap_cli.py` + S8 / dense 中組 COLMAP 指令的部分 | `adapters/colmap.py` | 統一處理 `-h` 檢查與 GPU 失敗時改用 CPU |
 | S10 組 gsplat 指令與解析輸出的部分 | `adapters/gsplat.py` | |
 | `S6/ingest.py` … `S14/export.py`、`S11/dense.py` | `steps/*.py` | 流程邏輯移植，輸出格式相容 |
-| `tools/sfm_sweep.py`、`tools/train_sweep.py` | `tools/` | 改用套件的 API，不再以子行程呼叫腳本路徑 |
+| `tools/sfm_sweep.py`、`tools/train_sweep.py` | `steps/sfm_sweep.py`、`steps/train_sweep.py`（M5） | 實驗步驟 `gs3d run sfm_sweep \| train_sweep`；各組以子行程執行 `python -m gs3d_pipeline run …`，不再呼叫腳本路徑 |
 | `web/index.html` | `web/index.html` | 原樣複製 |
 | （沒有） | `pipeline/`、`api/`、`gs3d catalog`、`status.json` / `events.jsonl` | 原 REFACTOR_PLAN P3 |
 
@@ -558,6 +574,151 @@ architecture 第 4 節；README 的使用方式；migration（原版沒有 run_p
 - `gs3d pipeline run --resume` 不接受 `--from`、`--to`、`--source`、`--set`：接續一律沿用原本的要求，避免同一個流程紀錄混用兩種設定。
 - 流程紀錄的狀態也有 `interrupted` 判斷（狀態是 running，但同一台主機上已經沒有該 pid）。
 - 「開始前檢查」的外部工具檢查（COLMAP、gsplat、CUDA）在單元測試中關掉（`check_tools=False`），測試用假的步驟。
+
+### 5.5 M5 細節（2026-12-13，**使用者同意；驗收通過**，結果見開頭狀態列）
+
+**原則**
+- 移植原資料夾的 `tools/sfm_sweep.py`、`tools/train_sweep.py`。
+  - 比較方法、指標、遮罩、比較表欄位、`sweep_state.json` 格式都不變。
+  - 原版的 sweep run（已匯入 `workspace/runs/08_sweep/`、`10_sweep/`）可以直接 `--resume`。
+- 實驗不是門檻：
+  - 各組照常記錄 sfm / align / train 的檢查結果。
+  - 各組都以 `--no-latest` 執行，這三步的 latest.txt 不變。
+  - 選哪一組由使用者決定。
+- 不改任何步驟的計算、檢查與門檻。設定沿用現有的鍵：
+  - `params.sfm_sweep`、`params.sweep`
+  - `pipeline.colmap.presets`、`pipeline.trainer.presets`
+
+**做法**
+- **位置**：做成兩個實驗步驟 `steps/sfm_sweep.py`、`steps/train_sweep.py`，用 `gs3d run sfm_sweep | train_sweep --scene …` 執行。
+  - layout 已經有這兩步：`08_sweep`、`10_sweep`，標記為 experimental。
+  - 好處：沿用 StepContext 的 run 資料夾、manifest、status / events、檢查與結束碼；`runs list`、catalog 直接列出。
+  - 不放進 `gs3d pipeline run` 的流程。
+  - 第 3 節的目錄圖原本寫成放在根目錄的 `tools/`，同意後一併改成這個位置。
+- **每一組用子行程執行**：
+  - 指令：`python -m gs3d_pipeline run <sfm|align|train> --scene … --no-latest [--input-run …] [使用者的 --set …] --set pipeline.<colmap|trainer>.preset=<名稱>`。
+    使用者的 `--set` 放前面，設定組放最後，同原版。
+  - 同原版：一組當掉只影響該組；每組結束時，GPU 記憶體由作業系統完全釋放。
+  - 不再用腳本路徑呼叫（第 4 節「改用套件的 API」）。
+  - **找出這一組建立的 run**：
+    - 原版比對執行前後資料夾的差異；同時有其他執行時會抓錯。
+    - 改為比對 run 的 manifest `pid`（M4 加入）是否等於子行程的 pid。
+    - `runtime/commands.py` 的 `CommandResult` 加 `pid` 欄位。
+  - 子行程的完整輸出寫到 `logs/<sfm|align|train>_<名稱>.log`。終端機只顯示進度與檢查結果，篩選規則同原版。
+- **防崩潰**（同原版）：
+  - 每組開始前檢查硬碟剩餘空間（`min_free_gb`）。
+  - 每組結束就寫 `sweep_state.json`。
+  - 比較階段某一組出錯，只略過那一組。
+- **Ctrl+C**：子行程一起結束，sweep run 記為中斷（結束碼 130）；之後用 `--resume <sweep run>` 接續。
+- **純計算移到 core**，並補單元測試：
+  - `core/compare.py`：顏色仿射校正 `color_fit`、`mask_bbox`、`nanmean`、`crop_gaussians`，以及多尺度相機的 K 縮放。
+  - 對照圖 `draw_compare` 移到 `core/plots.py`。
+- **train_sweep 的比較階段**：
+  - 用 `core/render.GaussianRenderer`（GPU）。
+  - 用 `steps/_runs.test_views` / `render_mode_of`，和 cleanup、export 相同。
+  - 每組比較完釋放 GPU 快取。
+
+**sfm_sweep**（原 `tools/sfm_sweep.py`）
+- 參數：`--presets a,b`、`--input-run <preprocess run>`、`--set`。
+  - **新增** `--resume <sweep run>`：沿用已完成的組。原版沒有這個參數；加上後和 train_sweep 一致。
+- 每一組：
+  - 先跑 sfm；結束碼 0 或 2 都繼續。
+  - 有 `sparse_txt/images.txt` 才跑 align（`--input-run` 指定該組的 sfm run）。
+- 比較表 `sfm_sweep_summary.md` / `.csv` 同原版：欄位、主要指標（ChArUco 角點重投影 px）、「既有 latest」列、雜訊底線。
+
+**train_sweep**（原 `tools/train_sweep.py`）
+- 參數：`--presets`、`--input-run <align run>`、`--resume <sweep run>`、`--reuse 名稱=<train run>`，同原版。
+- 比較內容同原版：
+  - gsplat 的整張指標。
+  - 物體區域 PSNR：各組以 crop 裁切後、alpha > `opaque_alpha` 的像素取交集；`mask_mode: ref` 只供對照。
+  - 顏色校正、覆蓋率、多尺度（`eval_scales`）；每組用自己訓練時的渲染模式。
+- 產出：`sweep_summary.md` / `.csv`、`compare_<名稱>.jpg`。
+- 用語：原版 md 的「盒子區域」改成「物體區域」，和原 REFACTOR_PLAN P1、M3 一致。CSV 的欄名（`roi_*`）不變。
+- 結束時提示正式執行的指令：`gs3d run train --scene … --set pipeline.trainer.preset=<名稱>`。
+
+**模組**
+
+| 檔案 | 內容 |
+|------|------|
+| `steps/sfm_sweep.py`、`steps/train_sweep.py` | 新增：兩個實驗步驟（StepDef，`add_arguments` 加入 `--presets`、`--resume`、`--reuse`） |
+| `steps/_sweep.py` | 新增，兩者共用：驗證設定組、組子行程指令、以 pid 找 run、讀寫與接續 `sweep_state.json`、檢查硬碟空間 |
+| `core/compare.py` | 新增：`color_fit`、`mask_bbox`、`nanmean`、`crop_gaussians`、`scale_K` |
+| `core/plots.py` | 加入 `draw_compare` |
+| `runtime/commands.py` | `CommandResult` 加 `pid` |
+| `runtime/layout.py` | 兩個實驗步驟的 catalog 指標與產出 |
+| `steps/__init__.py` | 註冊兩個步驟 |
+
+**測試**
+- `tests/unit/test_core_compare.py`：
+  - `color_fit` 能還原已知的仿射轉換；遮罩太小時不校正。
+  - `mask_bbox` 的外擴，以及空遮罩。
+  - `nanmean` 忽略 None；全部是 None 時回傳 None。
+  - crop 的邊界、K 縮放。
+- `tests/unit/test_sweeps.py`：用假的子行程（注入的啟動函式會建立假的 run、stats、checks）測試：
+  - 執行順序；`--set` 的順序。
+  - 以 pid 找 run：同時有其他新的 run 也不會抓錯。
+  - 一組失敗後繼續；全部失敗時結束碼 2。
+  - 硬碟不足時，該組與之後各組記為 skipped。
+  - `--resume`、`--reuse`。
+  - latest 不變；`sweep_state.json` 的格式。
+  - 未知或重複的設定組會報錯。
+  - Ctrl+C 中斷後接續。
+  - 比較表：用固定輸入時，欄位與原版相同。
+  - 沒有 CUDA 時只列 gsplat 指標（警告，不算失敗）。
+- parity：
+  - train_sweep（cuda）：`--resume run_20261212_111742 --presets bilagrid,bilagrid_aa --set params.sweep.ref_preset=bilagrid`，
+    也就是原版當時的參數。`sweep_summary.csv` 全部欄位、md 表格的資料列都要和原版相同。
+    - GPU 渲染的欄位（物體區域 PSNR、Δ、覆蓋率）容許絕對差 0.001（同 cleanup）；md 中這些格容許末位差 1（四捨五入邊界）。
+  - sfm_sweep：`--resume run_20261212_075957 --presets default,feat16k,affine_dsp,guided,hq`。
+    這 5 組與「既有 latest」列在 CSV、md 表格中要和原版相同。
+    - 不列 global：原版這組失敗，接續時會重跑。
+    - 「既有 latest」：測試用 tmp 工作區，匯入原版當時的 sfm / align latest（run_20261203_084228、run_20261203_085708）。
+  - 兩者都不啟動子行程（所有組都沿用），只讀原資料夾，輸出寫到 tmp。
+
+**文件**
+- 新增 `docs/steps/sfm_sweep.md`、`docs/steps/train_sweep.md`。
+- data_contracts 新增一節：`sweep_state.json` 的格式。
+- 同步更新：README 的使用方式、migration、CHANGELOG、architecture、本計劃第 3、4 節。
+
+**使用者驗收**（指令寫完後提供）
+1. `bash scripts/check.sh` 全過；`pytest -m parity`、`pytest -m gpu` 全過。
+2. 實際執行短版本：
+   - `gs3d run sfm_sweep --scene box_001 --presets default,feat16k`（約 4 分鐘）：
+     - 兩組都完成 sfm → align。
+     - 比較表有「既有 latest」列與雜訊底線。
+     - sfm、align 的 latest 不變。
+   - `gs3d run train_sweep --scene box_001 --presets bilagrid,bilagrid_aa --set pipeline.trainer.max_steps=3000`（每組約 3 分鐘）：
+     - 訓練步數縮短只是為了測流程，結果會未達 train 的門檻，這是預期的。
+     - train 的 latest 不變。
+     - 原本還要在第 2 組按 Ctrl+C 再 `--resume`。使用者決定不再以手動中斷驗收（2026-12-13：「不用一直測試中斷狀態」）；
+       接續功能保留（跳電、程式錯誤時用），由單元測試（假的子行程）與 parity（接續原版 sweep run）驗證。
+3. 原資料夾沒有被寫入（`find -newer`）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **放在哪裡**：
+   - 建議：做成實驗步驟，用 `gs3d run sfm_sweep | train_sweep` 執行。
+   - 另一個選項：照第 3 節原本的寫法，放在根目錄 `tools/` 當腳本；要另外處理 import 和指令入口。
+2. **每組怎麼執行**：
+   - 建議：子行程，同原版。
+   - 另一個選項：同一個行程內執行。GPU 記憶體不會完全釋放，一組崩潰會中止整個實驗。
+3. **sfm_sweep 加 `--resume`**：建議加。
+4. **驗收的實際執行**：
+   - 建議：上面的短版本，約 15 分鐘。
+   - 完整重跑原版 8 組訓練要約 4 小時，不建議。
+
+**使用者的決定**（2026-12-13：「同意，四項都照建議，請繼續撰寫」）
+1. 做成實驗步驟：`gs3d run sfm_sweep | train_sweep`。
+2. 每組以子行程執行。
+3. sfm_sweep 加 `--resume`。
+4. 驗收用短版本的實際執行。
+
+**實作時的細節**（寫程式時決定，不影響上面的行為）
+- 子行程指令帶 `--root`、`--workspace`，與目前的執行相同；環境變數加 `PYTHONUNBUFFERED=1`（同原版）。
+- 主要上游（sfm_sweep 的 preprocess run、train_sweep 的 align run）在第一組要執行時解析一次，
+  之後各組都以 `--input-run` 指定同一個 run。原版每組讀當時的 latest，執行中 latest 改變時各組會用到不同的資料。
+- 兩個步驟共用 `--presets`、`--resume`；`--reuse` 只有 train_sweep 支援（sfm_sweep 指定時報錯）。
+- md 比較表的標題與欄名改用本專案的步驟名稱（S8 → sfm、S9 → align、S10 → train），資料列不變。
+- `sweep_state.json` 每組多記 `pid`（子行程），與 run 的 manifest 對照；原版的 sweep run 沒有這個欄位，接續時照樣可讀。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 
