@@ -3,11 +3,11 @@
 ## 1. 分層
 
 ```
-   cli.py ─ api/（M4）        使用者 / 前端入口
+   cli.py                     使用者入口（api/ 保留層級，M4 決定不做 HTTP API）
         │
    diagnostics.py             gs3d doctor（環境檢查）
         │
-   pipeline/                  依序執行多個步驟、接續（M4）
+   pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）
         │
    steps/                     各步驟：讀上游 → 計算 → 檢查 → 寫輸出；base.py（StepDef）、註冊表
         │
@@ -61,17 +61,33 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
 │   ├── latest.txt                   通過門檻的 run 名稱
 │   ├── run_YYYYMMDD_HHMMSS/         一次執行
 │   └── run_…  -> ../../…/output/…   以 `gs3d runs import` 匯入的原資料夾 run（符號連結，唯讀）
-└── imports.json                     匯入紀錄
+├── pipelines/<scene>/               `gs3d pipeline run` 的流程紀錄（M4）
+│   ├── .lock                        執行中的流程
+│   └── run_YYYYMMDD_HHMMSS/         pipeline.json、status.json、events.jsonl、pipeline.log
+└── imports.json                     匯入紀錄（M4 起另有匯入 run 的採用紀錄）
 ```
 
 步驟與輸出資料夾名稱沿用原資料夾的編號（`06_ingest` … `14_export`），定義在 `runtime/layout.py`。
 
-## 4. 前端銜接（M4）
+## 4. 流程（M4）
 
-前端不需要解析 log，只讀以下檔案：
-- `status.json`：每個 run 目前的狀態、階段、進度，原子寫入。
+`gs3d pipeline run`（`pipeline/runner.py`）：
+1. 載入並驗證設定一次；開始前檢查（範圍、`--source`、上游的 latest、外部工具），錯誤一次列完。
+2. 取得場景的流程鎖，建立 `workspace/pipelines/<scene>/run_*/`（`pipeline/record.py`）。
+3. 依 `PIPELINE_ORDER` 對每一步呼叫 `execute_step`（同 `gs3d run`）：
+   - 主要上游在本次流程中有執行時，以 `--input-run` 指定本次產生的 run。
+   - `execute_step` 的 `on_start` 回呼在 run 資料夾建立後馬上記錄到流程紀錄，前端可以立刻找到它。
+   - 結束碼 2 / 1 / 130 時停止；每一步之後釋放 GPU 快取。
+4. `--resume`：略過紀錄中「run 目前是 latest」的步驟，從第一個不是的步驟接著執行。
+
+細節見 [pipeline.md](pipeline.md)。
+
+## 5. 前端銜接（M4）
+
+前端不需要解析 log，只讀以下檔案（說明見 [api.md](api.md)）：
+- `status.json`：每個 run、每個流程目前的狀態、階段、進度，原子寫入。
 - `events.jsonl`：依時間排列的事件，可以從上次讀到的位置往下讀。
 - `manifest.json`：run 的來源與版本。
-- `gs3d catalog --json`：場景、run、網頁模型的總表。
+- `gs3d catalog --json`（`pipeline/catalog.py`）：場景、run、主要指標與產出、網頁模型、流程的總表。
 
 格式見 [data_contracts.md](data_contracts.md)。

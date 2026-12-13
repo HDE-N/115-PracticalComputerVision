@@ -6,10 +6,15 @@
     gs3d config show --scene S [--section params.cleanup] [--set ...]
     gs3d runs list [--scene S] [--step STEP] [--json]
     gs3d runs import --from ../1159999_期末專題/output --scene S [--step STEP ...] [--run RUN ...] [--latest]
+    gs3d runs adopt --scene S --step STEP RUN                      （M4）
     gs3d run STEP --scene S [--input-run RUN] [--force-latest] [--no-latest] [--dry-run] [--set KEY=VALUE ...]
     gs3d run ingest --scene S --source <Pi 下載的 session 資料夾>
+    gs3d pipeline run --scene S [--source DIR] [--from STEP] [--to STEP] [--set ...] [--dry-run]   （M4）
+    gs3d pipeline run --scene S --resume [RUN] [--dry-run]
+    gs3d pipeline status --scene S [--run RUN] [--json]
+    gs3d catalog [--scene S] [--json] [--output FILE]
 
-結束碼：0 通過、2 未達門檻（只有 gs3d run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
+結束碼：0 通過、2 未達門檻（gs3d run、gs3d pipeline run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
 
 程式來源：
@@ -32,12 +37,15 @@ import yaml
 from gs3d_pipeline import __version__
 from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
 from gs3d_pipeline.diagnostics import run_diagnostics
+from gs3d_pipeline.pipeline.catalog import build_catalog, catalog_lines
+from gs3d_pipeline.pipeline.record import active_lock, pipeline_status
+from gs3d_pipeline.pipeline.runner import PipelineOutcome, PipelineRequest, resume_pipeline, run_pipeline
 from gs3d_pipeline.runtime.context import RunOptions
 from gs3d_pipeline.runtime.errors import ConfigError, ExitCode, Gs3dError, InputError
-from gs3d_pipeline.runtime.io import to_builtin
-from gs3d_pipeline.runtime.layout import STEPS, STEPS_BY_NAME
+from gs3d_pipeline.runtime.io import to_builtin, write_json_atomic
+from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, STEPS, STEPS_BY_NAME
 from gs3d_pipeline.runtime.paths import ProjectPaths
-from gs3d_pipeline.runtime.run import import_runs, list_runs
+from gs3d_pipeline.runtime.run import adopt_run, import_runs, list_runs
 from gs3d_pipeline.steps import REGISTRY, get_step
 from gs3d_pipeline.steps.base import execute_step
 
@@ -123,11 +131,22 @@ def cmd_runs_list(args: argparse.Namespace) -> int:
         print("沒有 run")
         return int(ExitCode.OK)
     # 中文字在終端機佔 2 格：標題的寬度少算中文字數，才會和下面的欄位對齊
-    print(f"{'步驟':<12}{'場景':<12}{'run':<26}{'狀態':<7}{'碼':>2}  標記")
+    print(f"{'步驟':<12}{'場景':<12}{'run':<26}{'狀態':<10}{'碼':>2}  標記")
     for r in records:
-        tags = " ".join(t for t, on in (("latest", r.is_latest), ("匯入", r.imported)) if on)
+        tags = " ".join(t for t, on in (("latest", r.is_latest), ("匯入", r.imported), ("採用", r.adopted)) if on)
         code = "" if r.exit_code is None else str(r.exit_code)
-        print(f"{r.step:<14}{r.scene:<14}{r.run:<26}{r.status:<9}{code:>3}  {tags}")
+        print(f"{r.step:<14}{r.scene:<14}{r.run:<26}{r.status:<12}{code:>3}  {tags}")
+    return int(ExitCode.OK)
+
+
+def cmd_runs_adopt(args: argparse.Namespace) -> int:
+    res = adopt_run(_paths(args), args.scene, args.step, args.run)
+    if not res.changed:
+        print(f"{res.step}（{res.scene}）的 latest 本來就是 {res.run}，沒有變更")
+        return int(ExitCode.OK)
+    note = "未通過門檻，使用者採用" if res.status == "failed" else "通過門檻"
+    where = "imports.json（匯入的 run 唯讀）" if res.imported else "該 run 的 manifest.json"
+    print(f"{res.step}（{res.scene}）latest：{res.previous_latest or '（沒有）'} → {res.run}（{note}；紀錄在 {where}）")
     return int(ExitCode.OK)
 
 
@@ -157,9 +176,97 @@ def cmd_run(args: argparse.Namespace) -> int:
                          + "、".join(n for n, s in REGISTRY.items() if s.supports_dry_run) + "）")
     paths = _paths(args)
     cfg = load_config(paths, args.scene, args.set)
+    lock = active_lock(paths, args.scene)
+    if lock is not None:
+        print(f"警告：場景 {args.scene} 有流程正在執行（pid {lock.get('pid')}、開始 {lock.get('started')}）；"
+              "手動執行可能改變流程讀到的 latest", file=sys.stderr)
     options = RunOptions(input_run=args.input_run, force_latest=args.force_latest, no_latest=args.no_latest,
                          overrides=tuple(args.set), dry_run=args.dry_run)
     return int(execute_step(step, paths, args.scene, options, cfg, args, args.verbose))
+
+
+# ---------------------------------------------------------------- pipeline（M4）
+def _print_plan(outcome: PipelineOutcome) -> None:
+    for line in outcome.plan.lines():
+        print(line)
+    if outcome.plan.problems:
+        print("\n開始前檢查未通過（沒有建立任何 run）：")
+        for p in outcome.plan.problems:
+            print(f"  - {p}")
+
+
+def cmd_pipeline_run(args: argparse.Namespace) -> int:
+    paths = _paths(args)
+    if args.resume is not None:
+        given = [n for n, v in (("--from", args.from_step), ("--to", args.to_step), ("--source", args.source),
+                                ("--set", args.set)) if v]
+        if given:
+            raise InputError(f"--resume 沿用原本流程的範圍與設定，不能再指定 {'、'.join(given)}")
+        outcome = resume_pipeline(paths, args.scene, args.resume, verbose=args.verbose, dry_run=args.dry_run)
+    else:
+        request = PipelineRequest(scene=args.scene, from_step=args.from_step or PIPELINE_ORDER[0],
+                                  to_step=args.to_step or PIPELINE_ORDER[-1], source=args.source,
+                                  overrides=tuple(args.set), verbose=args.verbose)
+        outcome = run_pipeline(paths, request, dry_run=args.dry_run)
+    # 實際執行時計劃與結果已由流程的 log 印出；只有 dry-run 與開始前檢查失敗時在這裡印
+    if outcome.state == "dry_run" or not outcome.plan.ok:
+        _print_plan(outcome)
+    if outcome.state == "dry_run":
+        print("\ndry-run：開始前檢查通過，沒有建立任何 run")
+    return int(outcome.code)
+
+
+def _status_lines(st: dict[str, Any]) -> list[str]:
+    d = st["pipeline"]
+    out = [f"流程 {d['run']}（{d['scene']}）：{d['state']}"
+           + ("" if d.get("exit_code") is None else f"，結束碼 {d['exit_code']}")
+           + (f"，停在 {d['stopped_at']}" if d.get("stopped_at") else ""),
+           f"  紀錄：{st['path']}；範圍 {d['request'].get('from')} → {d['request'].get('to')}；"
+           f"共執行 {len(d.get('attempts', []))} 次；開始 {d.get('created')}，結束 {d.get('finished') or '—'}",
+           f"  {'步驟':<9}{'run':<26}{'狀態':<11}{'碼':>2}  秒"]
+    for s in d["steps"]:
+        r = d["results"].get(s)
+        if r is None:
+            out.append(f"  {s:<11}{'—':<26}{'未執行':<10}")
+            continue
+        code = "" if r.get("exit_code") is None else str(r["exit_code"])
+        sec = "" if r.get("seconds") is None else f"{r['seconds']:.0f}"
+        out.append(f"  {s:<11}{r.get('run') or '—':<26}{r.get('status', ''):<13}{code:>3}  {sec}")
+    cur, status = st.get("current"), st.get("status") or {}
+    if d["state"] == "running" and status.get("current_step"):
+        line = f"  目前：{status['current_step']} {status.get('current_run') or ''}"
+        if isinstance(cur, dict):
+            prog = cur.get("progress")
+            line += f"（{cur.get('stage') or ''}" + (f" {prog * 100:.0f}%" if prog is not None else "")
+            line += f"{'：' + cur['message'] if cur.get('message') else ''}）"
+        out.append(line)
+    if st.get("lock"):
+        out.append(f"  執行中的流程鎖：pid {st['lock'].get('pid')}、開始 {st['lock'].get('started')}")
+    return out
+
+
+def cmd_pipeline_status(args: argparse.Namespace) -> int:
+    st = pipeline_status(_paths(args), args.scene, args.run)
+    if args.json:
+        _print_json(st)
+    else:
+        print("\n".join(_status_lines(st)))
+    return int(ExitCode.OK)
+
+
+# ---------------------------------------------------------------- catalog（M4）
+def cmd_catalog(args: argparse.Namespace) -> int:
+    paths = _paths(args)
+    cat = build_catalog(paths, args.scene)
+    if args.output:
+        out = Path(args.output)
+        write_json_atomic(out, cat)
+        print(f"已寫入 {out}（{len(cat['scenes'])} 個場景）")
+    elif args.json:
+        _print_json(cat)
+    else:
+        print("\n".join(catalog_lines(cat)).rstrip())
+    return int(ExitCode.OK)
 
 
 # ---------------------------------------------------------------- parser
@@ -207,6 +314,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="append", help="只匯入這些 run 名稱（可重複；預設全部）")
     p.add_argument("--latest", action="store_true", help="工作區還沒有 latest.txt 的步驟，沿用原資料夾的 latest")
     p.set_defaults(func=cmd_runs_import)
+    p = pr.add_parser("adopt", help="把已結束的 run 設為 latest（看過數據後採用未達門檻的 run）")
+    p.add_argument("--scene", required=True)
+    p.add_argument("--step", required=True, choices=STEP_NAMES)
+    p.add_argument("run", help="run 名稱，例：run_20261213_010351")
+    p.set_defaults(func=cmd_runs_adopt)
 
     p = sub.add_parser("run", help="執行一個步驟")
     p.add_argument("step", choices=STEP_NAMES, metavar="STEP", help="步驟：" + "、".join(STEP_NAMES))
@@ -222,6 +334,30 @@ def build_parser() -> argparse.ArgumentParser:
         if st is not None and st.add_arguments is not None:
             st.add_arguments(p)                  # M2 起：步驟專用參數（名稱不可和共用參數重複）
     p.set_defaults(func=cmd_run)
+
+    pp = sub.add_parser("pipeline", help="依序執行流程（M4）").add_subparsers(dest="pipeline_command", required=True,
+                                                                       metavar="子指令")
+    p = pp.add_parser("run", help="依序執行 " + " → ".join(PIPELINE_ORDER) + "，未達門檻即停止")
+    p.add_argument("--scene", required=True)
+    p.add_argument("--source", help="ingest 的來源：Pi 下載的 session 資料夾（範圍包含 ingest 時必填）")
+    p.add_argument("--from", dest="from_step", choices=PIPELINE_ORDER, help="從這一步開始（前面的步驟讀 latest）")
+    p.add_argument("--to", dest="to_step", choices=PIPELINE_ORDER, help="執行到這一步為止")
+    p.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN",
+                   help="接續該場景最新的流程（或指定的流程 run），略過 run 仍是 latest 的步驟")
+    p.add_argument("--dry-run", action="store_true", help="只做開始前檢查並列出計劃，不建立任何 run")
+    _add_set(p)
+    p.set_defaults(func=cmd_pipeline_run)
+    p = pp.add_parser("status", help="流程目前的狀態")
+    p.add_argument("--scene", required=True)
+    p.add_argument("--run", help="流程的 run 名稱（預設最新的）")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_pipeline_status)
+
+    p = sub.add_parser("catalog", help="場景、run、主要指標與產出、網頁模型、流程的總表（給前端，M4）")
+    p.add_argument("--scene", help="只列這個場景（預設全部）")
+    p.add_argument("--json", action="store_true", help="輸出 JSON（docs/data_contracts.md 第 11 節）")
+    p.add_argument("--output", type=Path, help="把 JSON 寫到這個檔案（原子寫入）")
+    p.set_defaults(func=cmd_catalog)
     return ap
 
 

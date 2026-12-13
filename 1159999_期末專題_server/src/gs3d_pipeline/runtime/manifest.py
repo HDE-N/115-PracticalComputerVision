@@ -1,14 +1,16 @@
 """manifest.json：run 的來源、程式版本、環境、上游與最終狀態。
 
 格式見 docs/data_contracts.md 第 2 節。建立 run 時寫一次（status = running），結束時更新。
+M4：加 pid（判斷 interrupted）與 adopted（gs3d runs adopt）。
 
 程式來源：
-  ① Python 標準函式庫 platform、socket、subprocess（git rev-parse / git status）
+  ① Python 標準函式庫 os、platform、socket、subprocess（git rev-parse / git status）
   ③ 自行撰寫（原資料夾沒有 manifest）
 """
 
 from __future__ import annotations
 
+import os
 import platform
 import socket
 import subprocess
@@ -67,6 +69,8 @@ def new_manifest(*, step: str, scene: str, run_dir: Path, root: Path, options: d
         "config": config,
         "tools": {},
         "error": None,
+        "pid": os.getpid(),                      # M4：判斷 interrupted（行程被強制結束）
+        "adopted": None,                         # M4：gs3d runs adopt 的紀錄
     }
 
 

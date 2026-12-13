@@ -6,16 +6,21 @@
 匯入（本專案新增）：
   - 原資料夾 output/ 的 run 以符號連結放進工作區，視為唯讀。
   - 用途：新的步驟以原版的上游結果為輸入，逐步比對。
+M4：
+  - 採用（adopt_run）：使用者看過數據後，把未達門檻的 run 設為 latest，並記錄下來。
+  - interrupted：manifest 是 running，但同一台主機上已經沒有該 pid（行程被強制結束）。
 
 程式來源：
-  ① Python 標準函式庫 pathlib、re、datetime
+  ① Python 標準函式庫 pathlib、re、datetime、os.kill（訊號 0 檢查行程是否存在）、socket
   ② create_run_dir、set_latest、resolve_run 的規則移植自原資料夾 common/core/io_utils.py
-  ③ 自行撰寫（匯入、列出、唯讀檢查、原子寫入 latest）
+  ③ 自行撰寫（匯入、列出、唯讀檢查、原子寫入 latest、採用、interrupted 判斷）
 """
 
 from __future__ import annotations
 
+import os
 import re
+import socket
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -121,9 +126,10 @@ class RunRecord:
     path: str
     imported: bool
     is_latest: bool
-    status: str              # passed | failed | error | running | dry_run | unknown
+    status: str              # passed | failed | error | running | interrupted | dry_run | unknown
     exit_code: int | None
     created: str | None
+    adopted: bool = False    # M4：gs3d runs adopt 採用過
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -136,11 +142,34 @@ def _created_from_name(name: str) -> str | None:
     return datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").isoformat(timespec="seconds")
 
 
+def process_gone(pid: object, hostname: object) -> bool:
+    """行程確定已不存在：同一台主機、pid 查不到。其他主機或資訊不足時回傳 False（無法判斷）。"""
+    if not isinstance(pid, int) or pid <= 0 or hostname != socket.gethostname():
+        return False
+    try:
+        os.kill(pid, 0)                          # 訊號 0：只檢查行程是否存在，不送出訊號
+    except ProcessLookupError:
+        return True
+    except PermissionError:                      # 存在但屬於其他帳號
+        return False
+    return False
+
+
+def manifest_state(man: dict[str, Any]) -> str:
+    """manifest.json 的狀態；running 但行程已不存在時為 interrupted（只在讀取時判斷，不寫回）。"""
+    status = str(man.get("status", "unknown"))
+    env = man.get("environment")
+    host = env.get("hostname") if isinstance(env, dict) else None
+    if status == "running" and process_gone(man.get("pid"), host):
+        return "interrupted"
+    return status
+
+
 def run_status(run_dir: Path) -> tuple[str, int | None, str | None]:
     """(狀態, 結束碼, 建立時間)：有 manifest.json 時以它為準；原資料夾的 run（版本 0）由 checks.json 推斷。"""
     man = read_json_or(run_dir / "manifest.json", None)
     if isinstance(man, dict):
-        return str(man.get("status", "unknown")), man.get("exit_code"), man.get("created")
+        return manifest_state(man), man.get("exit_code"), man.get("created")
     checks = read_json_or(run_dir / "checks.json", None)
     created = _created_from_name(run_dir.name)
     if not isinstance(checks, dict):
@@ -153,6 +182,7 @@ def run_status(run_dir: Path) -> tuple[str, int | None, str | None]:
 def list_runs(paths: ProjectPaths, scene: str | None = None, step: str | None = None) -> list[RunRecord]:
     out: list[RunRecord] = []
     infos: tuple[StepInfo, ...] = (step_info(step),) if step else STEPS
+    adopted_imports = imported_adoptions(paths)
     for info in infos:
         base = paths.runs_dir / info.dir_name
         if not base.is_dir():
@@ -164,9 +194,73 @@ def list_runs(paths: ProjectPaths, scene: str | None = None, step: str | None = 
             latest = read_latest(sdir)
             for rd in sorted(p for p in sdir.iterdir() if RUN_NAME_RE.match(p.name) and p.is_dir()):
                 status, code, created = run_status(rd)
-                out.append(RunRecord(info.name, sdir.name, rd.name, rd.as_posix(), is_imported(rd),
-                                     rd.name == latest, status, code, created))
+                imported = is_imported(rd)
+                adopted = ((info.name, sdir.name, rd.name) in adopted_imports if imported
+                           else is_adopted(rd))
+                out.append(RunRecord(info.name, sdir.name, rd.name, rd.as_posix(), imported,
+                                     rd.name == latest, status, code, created, adopted))
     return out
+
+
+# ---------------------------------------------------------------- 採用（M4）
+ADOPTABLE = frozenset({"passed", "failed"})
+
+
+@dataclass(frozen=True)
+class AdoptResult:
+    step: str
+    scene: str
+    run: str
+    status: str              # 該 run 的狀態（passed / failed）
+    previous_latest: str | None
+    changed: bool            # False：本來就是 latest
+    imported: bool
+
+
+def is_adopted(run_dir: Path) -> bool:
+    man = read_json_or(Path(run_dir) / "manifest.json", None)
+    return isinstance(man, dict) and bool(man.get("adopted"))
+
+
+def imported_adoptions(paths: ProjectPaths) -> set[tuple[str, str, str]]:
+    """imports.json 中匯入 run 的採用紀錄：{(步驟, 場景, run)}。"""
+    rec = read_json_or(paths.imports_file, None)
+    if not isinstance(rec, dict):
+        return set()
+    return {(str(a.get("step")), str(a.get("scene")), str(a.get("run")))
+            for a in rec.get("adoptions", []) if isinstance(a, dict)}
+
+
+def adopt_run(paths: ProjectPaths, scene: str, step: str, run: str) -> AdoptResult:
+    """把已結束的 run 設為 latest（使用者看過數據後採用；docs/pipeline.md 第 5 節）。
+
+    只接受 passed / failed；本專案的 run 在 manifest.json 記錄 adopted，匯入的 run 記在 imports.json。
+    """
+    sdir = step_dir(paths.runs_dir, step, scene)
+    if str(run) == "latest":
+        raise InputError("adopt 要指定 run 名稱（latest 本來就是 latest）")
+    rd = resolve_run(sdir, run)
+    if rd.parent.resolve() != sdir.resolve():
+        raise InputError(f"{rd} 不在 {sdir} 底下；adopt 只能採用該步驟、該場景的 run")
+    status, _, _ = run_status(rd)
+    if status not in ADOPTABLE:
+        raise RunStateError(f"{step} 的 {rd.name} 狀態是 {status}，不能採用（只接受已結束的 passed / failed）")
+    previous = read_latest(sdir)
+    imported = is_imported(rd)
+    if previous == rd.name:
+        return AdoptResult(step, scene, rd.name, status, previous, False, imported)
+    set_latest(sdir, rd)
+    record = {"time": now_iso(), "previous_latest": previous}
+    if imported:
+        rec: dict[str, Any] = read_json(paths.imports_file) if paths.imports_file.exists() else {"imports": []}
+        rec.setdefault("adoptions", []).append({"step": step, "scene": scene, "run": rd.name, **record})
+        write_json_atomic(paths.imports_file, rec)
+    else:
+        man = read_json_or(rd / "manifest.json", None)
+        if isinstance(man, dict):
+            man["adopted"] = record
+            write_json_atomic(rd / "manifest.json", man)
+    return AdoptResult(step, scene, rd.name, status, previous, True, imported)
 
 
 # ---------------------------------------------------------------- 匯入

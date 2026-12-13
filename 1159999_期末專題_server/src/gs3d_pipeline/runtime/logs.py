@@ -6,7 +6,7 @@
 程式來源：
   ① Python 標準函式庫 logging
   ② setup_logger 的格式移植自原資料夾 common/core/io_utils.py
-  ③ 自行撰寫（verbose 等級、關閉檔案 handler）
+  ③ 自行撰寫（verbose 等級、關閉檔案 handler、M4 可指定 logger 名稱與檔名）
 """
 
 from __future__ import annotations
@@ -26,16 +26,20 @@ def get_logger(name: str | None = None) -> logging.Logger:
     return logging.getLogger(LOGGER_NAME if not name else f"{LOGGER_NAME}.{name}")
 
 
-def setup_logger(run_dir: Path | None = None, verbose: int = 0) -> logging.Logger:
-    """重設 gs3d logger 的 handler；run_dir 不是 None 時另寫 run_dir/run.log。"""
-    logger = get_logger()
+def setup_logger(run_dir: Path | None = None, verbose: int = 0, *, name: str = LOGGER_NAME,
+                 filename: str = "run.log") -> logging.Logger:
+    """重設 logger 的 handler；run_dir 不是 None 時另寫 run_dir/<filename>（附加）。
+
+    name 預設為步驟用的 gs3d；流程（M4）用另一個名稱，兩者的 handler 互不影響。
+    """
+    logger = logging.getLogger(name)
     logger.setLevel(logging.DEBUG if verbose > 0 else logging.INFO)
     close_logger(logger)
     sh = logging.StreamHandler(sys.stdout)
     sh.setFormatter(logging.Formatter(CONSOLE_FORMAT, CONSOLE_DATEFMT))
     logger.addHandler(sh)
     if run_dir is not None:
-        fh = logging.FileHandler(Path(run_dir) / "run.log", encoding="utf-8")
+        fh = logging.FileHandler(Path(run_dir) / filename, encoding="utf-8")
         fh.setFormatter(logging.Formatter(FILE_FORMAT))
         logger.addHandler(fh)
     logger.propagate = False

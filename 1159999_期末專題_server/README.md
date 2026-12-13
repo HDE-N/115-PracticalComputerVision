@@ -18,7 +18,7 @@
 | M1 | 核心模組（幾何、COLMAP 模型、PLY / .splat、kNN、量測…）＋單元測試 | **驗收通過（2026-12-12）** |
 | M2 | 前段步驟：ingest、preprocess、sfm、align | **驗收通過（2026-12-12）** |
 | M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | **驗收通過（2026-12-13）** |
-| M4 | 一行執行整個流程、前端銜接（status / events / catalog） | — |
+| M4 | 一行執行整個流程、前端銜接（status / events / catalog） | **驗收通過（2026-12-13）** |
 | M5 | 實驗工具（SfM / 訓練設定比較） | — |
 | M6 | 錄影 / 大型資料集 | — |
 
@@ -52,7 +52,14 @@ gs3d config show  --scene box_001 --section params.cleanup   # 顯示合併後�
 gs3d runs list    --scene box_001                  # 列出工作區中的 run（--json 給程式讀）
 gs3d runs import  --from ../1159999_期末專題/output --scene box_001 --latest   # 匯入原資料夾的 run（唯讀連結）
 gs3d run <步驟> --scene box_001                     # 執行一個步驟（M2 起）
+gs3d runs adopt   --scene box_001 --step train <run>   # 看過數據後採用未達門檻的 run（設為 latest；M4）
+gs3d pipeline run --scene box_001 --source <session 資料夾>   # 依序執行 ingest → export，未達門檻即停止（M4）
+gs3d pipeline run --scene box_001 --resume         # 接續中斷或停止的流程
+gs3d pipeline status --scene box_001               # 流程目前的狀態
+gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網頁模型的總表（給前端）
 ```
+
+流程的細節（範圍、停止、接續、採用）見 [docs/pipeline.md](docs/pipeline.md)。
 
 所有步驟共用的參數：
 
@@ -74,9 +81,9 @@ src/gs3d_pipeline 套件：core / config / runtime / adapters / steps / pipeline
 tests/            unit / gpu / parity 測試
 tools/            實驗工具（M5）
 web/              網頁檢視器（M3）
-docs/             architecture.md、data_contracts.md、migration.md、steps/
+docs/             architecture.md、data_contracts.md、migration.md、pipeline.md、api.md、steps/
 scripts/check.sh  靜態檢查與測試
-workspace/        （不上傳）data/raw、runs/
+workspace/        （不上傳）data/raw、runs/、pipelines/
 ```
 
 新場景：複製 `configs/scenes/_template_tabletop.yaml`，改檔名與 `name`，再修改 `crop` 與 `measured`。
@@ -88,4 +95,6 @@ workspace/        （不上傳）data/raw、runs/
 - [docs/architecture.md](docs/architecture.md)：架構與執行流程
 - [docs/data_contracts.md](docs/data_contracts.md)：run 資料夾的檔案格式
 - [docs/migration.md](docs/migration.md)：與原資料夾的對照
+- [docs/pipeline.md](docs/pipeline.md)：`gs3d pipeline`（流程執行、接續、採用）
+- [docs/api.md](docs/api.md)：前端要讀的檔案
 - [CHANGELOG.md](CHANGELOG.md)、[NOTICE.md](NOTICE.md)（第三方套件與方法）
