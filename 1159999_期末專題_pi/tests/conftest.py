@@ -51,6 +51,8 @@ class FakeCamera:
         self.reconnects = 0
         self.opened_size = (256, 192)
         self.stopped = False
+        self.t_offset = 0.0              # 影格時間戳的偏移（秒）：測試拍照的時間差
+        self.disconnect_events: list[str] = []
 
     # -- 控制項
     def set_controls(self, controls: dict[str, Any]) -> list[str]:
@@ -77,7 +79,9 @@ class FakeCamera:
         return Frame(t, time.time(), buf.tobytes(), True)
 
     def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
-        base = max(t_mono, time.monotonic())
+        # 時間戳以觸發時間為準（真的相機各自在執行緒收影格，兩台同時到；假相機是依序產生，
+        # 若用產生當下的時間，後產生的那台會因為前一台模糊運算的時間而晚很多）
+        base = t_mono + self.t_offset
         return [self._frame(base + (k + 1) * 1e-3) for k in range(n)]
 
     def latest(self) -> Frame | None:

@@ -1,0 +1,204 @@
+"""photo.py：同步挑影格（對照原版）、拍照 session 的檔案格式、待重拍、接續、SHA256SUMS。
+
+程式來源：① pytest、Python 標準函式庫 importlib、random ③ 自行撰寫
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conftest import FakeCamera
+from pi_rig.cameras import Frame
+from pi_rig.config import wanted_controls
+from pi_rig.photo import (
+    SUMS_NAME,
+    CaptureError,
+    PhotoSession,
+    check_scene_name,
+    pick_synchronized,
+    sha256_file,
+)
+
+ORIG_PI_COMMON = Path(__file__).resolve().parents[2] / "1159999_期末專題" / "common" / "pi_common.py"
+
+
+def _load_original() -> Any:
+    """以檔案路徑唯讀載入原資料夾的 pi_common.py（不寫 .pyc，不改原資料夾）。"""
+    if not ORIG_PI_COMMON.is_file():
+        pytest.skip(f"找不到原資料夾 {ORIG_PI_COMMON}")
+    spec = importlib.util.spec_from_file_location("orig_pi_common", ORIG_PI_COMMON)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    old = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = old
+    return mod
+
+
+def test_pick_synchronized_matches_original() -> None:
+    orig = _load_original()
+    rng = random.Random(0)
+    for _ in range(500):
+        n_cams = rng.choice([2, 2, 3])
+        cands = {cid: [Frame(rng.uniform(0, 0.2), 0.0, b"", True) for _ in range(rng.randint(1, 4))]
+                 for cid in range(n_cams)}
+        mine, s1 = pick_synchronized(cands)
+        ref, s2 = orig.pick_synchronized(cands)
+        assert s1 == s2
+        assert {k: id(v) for k, v in mine.items()} == {k: id(v) for k, v in ref.items()}
+
+
+def test_pick_synchronized_example() -> None:
+    def f(t: float) -> Frame:
+        return Frame(t, 0.0, b"", True)
+
+    frames, skew = pick_synchronized({0: [f(1.000), f(1.033)], 1: [f(1.030), f(1.063)]})
+    assert frames[0].t_mono == 1.033 and frames[1].t_mono == 1.030
+    assert skew == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("name", ["box_001", "A", "desk-2", "x" * 64])
+def test_scene_name_ok(name: str) -> None:
+    assert check_scene_name(name) == name
+
+
+@pytest.mark.parametrize("name", ["", "_tmpl", "-a", "a/b", "..", "中文", "a b", "x" * 65])
+def test_scene_name_rejected(name: str) -> None:
+    with pytest.raises(CaptureError):
+        check_scene_name(name)
+
+
+# ---------------------------------------------------------------- session
+def _apply(cfg: dict[str, Any], cams: list[FakeCamera], profile: str = "object") -> None:
+    for c in cams:
+        c.set_controls(wanted_controls(cfg, profile, c.cam_id))
+
+
+def _start(cfg: dict[str, Any], cams: list[FakeCamera], thr: list[int] | None = None,
+           scene: str = "box_test") -> PhotoSession:
+    _apply(cfg, cams)
+    seq = iter(thr or [])
+    return PhotoSession.start(cfg, cams, "object", scene, throttled=lambda: next(seq, 0), temp=lambda: 45.0)
+
+
+def test_session_files(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams)
+    d = s.session_dir
+    assert d.parent.parent == Path(cfg["storage"]["root"]).resolve() / "photo" and d.parent.name == "box_test"
+    for _ in range(3):
+        r = s.capture()
+        assert r["ok"] and not r["retake"] and r["skew_ms"] < 20, r
+    summary = s.end()
+    assert summary["groups_total"] == 3 and summary["groups_ok_this_run"] == 3
+    assert s.end() == {}                                   # 重複結束不再寫
+
+    # session.json：伺服器 ingest 讀取的欄位
+    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    assert sj["mode"] == "scene" and sj["scene"] == "box_test" and sj["session"] == d.name
+    assert sj["profile"] == "object" and sj["stream"]["width"] == 2048
+    assert [c["id"] for c in sj["cameras"]] == [0, 1]
+    assert sj["controls"]["cam0"]["readback"]["focus_absolute"] == 130 and not sj["controls"]["cam0"]["mismatch"]
+
+    # group.json：大小一致、欄位同 S5
+    for g in ("group_00001", "group_00002", "group_00003"):
+        gj = json.loads((d / g / "group.json").read_text(encoding="utf-8"))
+        assert gj["group"] == g and gj["retake"] is False and gj["retake_reasons"] == []
+        assert gj["focus_readback"] == {"cam0": 130, "cam1": 140}
+        assert gj["throttled"] == 0 and gj["temp_c"] == 45.0
+        for fr in gj["frames"]:
+            assert (d / g / fr["file"]).stat().st_size == fr["bytes"] and fr["raw_mjpeg"] is True
+        assert [fr["cam"] for fr in gj["frames"]] == [0, 1]
+
+    # SHA256SUMS：列出所有檔案（不含本身與 notes.txt），雜湊正確
+    lines = (d / SUMS_NAME).read_text(encoding="utf-8").splitlines()
+    listed = {ln.split("  ", 1)[1]: ln.split("  ", 1)[0] for ln in lines}
+    expect = {p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() and p.name != SUMS_NAME}
+    assert set(listed) == expect and "session_summary.json" in listed
+    assert all(sha256_file(d / k) == v for k, v in listed.items())
+
+
+def test_retake_reasons(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams)
+    fake_cams[1].t_offset = 0.05                            # 50 ms 時間差
+    r = s.capture()
+    assert r["retake"] and any("時間差" in x for x in r["reasons"])
+    fake_cams[1].t_offset = 0.0
+    fake_cams[0].controls["focus_absolute"] = 131           # 對焦被改
+    r = s.capture()
+    assert r["retake"] and any("對焦" in x and "cam0 讀回 131" in x for x in r["reasons"])
+    assert s.info()["groups_retake"] == 2 and s.info()["groups_ok"] == 0
+    gj = json.loads((s.session_dir / "group_00002" / "group.json").read_text(encoding="utf-8"))
+    assert gj["retake"] is True and gj["focus_wanted"] == {"cam0": 130, "cam1": 140}
+
+
+def test_undervoltage_stops(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams, thr=[0x1, 0x0, 0x1, 0x1, 0x1])
+    assert "電壓不足" in s.capture()["reasons"]
+    assert not s.capture()["reasons"]                      # 中斷連續
+    s.capture()
+    s.capture()
+    r = s.capture()
+    assert r["stopped"] and "連續 3 組" in r["stopped"]
+    with pytest.raises(CaptureError, match="已停止拍攝"):
+        s.capture()
+    assert s.end()["stopped_reason"].startswith("連續 3 組")
+
+
+def test_missing_frames_not_saved(cfg: dict[str, Any], fake_cams: list[FakeCamera],
+                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _start(cfg, fake_cams)
+    monkeypatch.setattr(fake_cams[1], "frames_after", lambda t, n, timeout: [])
+    with pytest.raises(CaptureError, match=r"相機 \[1\] 沒有影格"):
+        s.capture()
+    assert s.group_idx == 0 and not list(s.session_dir.glob("group_*"))
+
+
+def test_resume(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams)
+    s.capture()
+    s.capture()
+    s.end()
+    r = PhotoSession.resume(cfg, fake_cams, "object", "box_test", s.session, temp=lambda: None)
+    assert r.group_idx == 2 and list(s.session_dir.glob("session_resume_*.json"))
+    assert r.capture()["group"] == "group_00003"
+    assert r.end()["groups_total"] == 3
+    first = json.loads((s.session_dir / "session.json").read_text(encoding="utf-8"))
+    assert first["session"] == s.session                    # 第一次的紀錄保留
+
+
+def test_resume_rejected(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams)
+    s.end()
+    with pytest.raises(CaptureError, match="設定檔"):
+        PhotoSession.resume(cfg, fake_cams, "room", "box_test", s.session)
+    cfg["profiles"]["object"]["cameras"][0]["focus_absolute"] = 200       # 之後又改了對焦
+    with pytest.raises(CaptureError, match="cam0 130 → 200"):
+        PhotoSession.resume(cfg, fake_cams, "object", "box_test", s.session)
+    with pytest.raises(CaptureError, match="沒有"):
+        PhotoSession.resume(cfg, fake_cams, "object", "box_test", "20000101_000000")
+    with pytest.raises(CaptureError, match="不合規則"):
+        PhotoSession.resume(cfg, fake_cams, "object", "box_test", "../x")
+
+
+def test_start_requires_storage(cfg: dict[str, Any], fake_cams: list[FakeCamera], tmp_path: Path) -> None:
+    cfg["storage"]["root"] = str(tmp_path / "missing")
+    with pytest.raises(CaptureError, match="儲存檢查不通過"):
+        _start(cfg, fake_cams)
+    assert not (tmp_path / "missing").exists()
+
+
+def test_capture_after_end(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    s = _start(cfg, fake_cams)
+    s.end()
+    with pytest.raises(CaptureError, match="已結束"):
+        s.capture()

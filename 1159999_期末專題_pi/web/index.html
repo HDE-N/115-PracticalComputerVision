@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <!--
-  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）。
-  程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html）
+  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）。
+  程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
+           拍照的提示音同原資料夾 S5/capture_rig.py 的 tone()）
 -->
 <html lang="zh-Hant">
 <head>
@@ -38,6 +39,20 @@
   #messages { font-family: ui-monospace, monospace; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; }
   canvas { width: 100%; height: 110px; background: #1e1f22; border-radius: 4px; }
   .muted { color: #9aa0a6; font-size: 12px; }
+  input[type=text], textarea { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
+  #btnShot { font-size: 18px; padding: 10px 28px; background: #2f9e44; }
+  #btnShot:disabled { background: #555; }
+  .thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .thumbs img { width: 256px; max-width: 48%; border-radius: 4px; background: #000; }
+  #filesPanel { margin: 0 12px 12px; }
+  #fileList tr.sel td { background: #34383f; }
+  #fileList button { padding: 2px 8px; font-size: 12px; margin-right: 4px; }
+  .group { display: inline-block; vertical-align: top; margin: 4px; padding: 6px; background: #1e1f22; border-radius: 6px; font-size: 12px; }
+  .group img { width: 160px; display: block; margin-top: 3px; border-radius: 3px; }
+  .group.retake { outline: 2px solid #f2cc60; }
+  a { color: #8cc4ff; }
+  #rsync { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+  #notes { width: 100%; height: 60px; }
 </style>
 </head>
 <body>
@@ -61,6 +76,19 @@
       </div>
     </div>
     <p class="muted">黃色框：計算清晰度的中央區域。自動調整時，把 ChArUco 板或有紋理的物體放在拍攝距離、兩台畫面的框內，掃描期間不要移動。</p>
+    <div class="panel">
+      <h2>拍照</h2>
+      <div class="row">
+        <label style="width:auto">場景</label>
+        <input type="text" id="scene" placeholder="例：desk_001" maxlength="64">
+        <button id="btnPhotoStart">開始拍照</button>
+        <button id="btnPhotoEnd" class="danger">結束拍照</button>
+      </div>
+      <p class="muted">場景名稱：英數字、_、-（要和伺服器 configs/scenes/&lt;場景&gt;.yaml 同名）。拍照 session 開著時不能自動調整或改對焦與 gain。</p>
+      <div class="row"><button id="btnShot" disabled>拍攝（空白鍵）</button> <span id="photoInfo" class="muted">沒有開著的 session</span></div>
+      <div id="photoMsg"></div>
+      <div class="thumbs" id="photoThumbs"></div>
+    </div>
     <div class="panel">
       <h2>訊息</h2>
       <div id="messages"></div>
@@ -89,6 +117,12 @@
     </div>
   </section>
 </main>
+<div class="panel" id="filesPanel">
+  <h2>檔案（照片）</h2>
+  <div class="row"><button id="btnFiles">重新整理列表</button> <span class="muted" id="filesRoot"></span></div>
+  <table id="fileList"></table>
+  <div id="detail"></div>
+</div>
 <script>
 "use strict";
 const TAB = Math.random().toString(36).slice(2, 10);   // 本分頁的代號：串流被其他分頁接手時用來判斷
@@ -107,12 +141,31 @@ function openStream() {
 window.addEventListener("pagehide", () => { stream.src = ""; });
 $("btnReclaim").onclick = openStream;
 
+async function postQuiet(url, body) {
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                body: JSON.stringify(body || {})});
+    return await r.json().catch(() => ({ok: false, error: "回應不是 JSON"}));
+  } catch (e) {
+    return {ok: false, error: "無法連線到 Pi"};
+  }
+}
 async function post(url, body) {
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
-                              body: JSON.stringify(body || {})});
-  const j = await r.json().catch(() => ({ok: false, error: "回應不是 JSON"}));
+  const j = await postQuiet(url, body);
   if (!j.ok) alert(j.error || "失敗");
   return j;
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+}
+// 提示音（同原資料夾 S5/capture_rig.py）：成功短高音、警告中音、失敗低音
+let ac = null;
+function tone(f, ms) {
+  try {
+    ac = ac || new AudioContext();
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = f; o.connect(g); g.connect(ac.destination); o.start(); setTimeout(() => o.stop(), ms);
+  } catch (e) { /* 瀏覽器不支援時略過 */ }
 }
 
 function cls(el, c) { el.classList.remove("ok", "warn", "bad"); if (c) el.classList.add(c); }
@@ -238,13 +291,140 @@ function render(s) {
       setIfIdle(k + "N" + c.id, c.controls[name]);
     }
   }
-  const busy = !!s.busy;
-  for (const id of ["btnTune", "btnSave", "btnProfile"]) $(id).disabled = busy;
-  document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy; });
+  const busy = !!s.busy, open = !!s.photo;
+  $("btnSave").disabled = busy;
+  for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // 拍照 session 開著時鎖定相機設定
+  document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy || open; });
 
   renderTune(s.tune);
+  renderPhoto(s.photo);
   $("messages").textContent = s.messages.slice().reverse().join("\n");
 }
+
+// ---------------------------------------------------------------- 拍照
+let shooting = false;
+function renderPhoto(p) {
+  $("btnPhotoStart").disabled = !!p;
+  $("btnPhotoEnd").disabled = !p;
+  $("btnShot").disabled = !p || shooting || !!(p && p.stopped);
+  if (!p) { $("photoInfo").textContent = "沒有開著的 session"; return; }
+  $("photoInfo").innerHTML = `<b>${esc(p.path)}</b>：${p.groups} 組（本次正常 ${p.groups_ok}、待重拍 ` +
+    `<span class="${p.groups_retake ? "warn" : ""}">${p.groups_retake}</span>），${p.runtime_min} 分` +
+    (p.stopped ? `<br><span class="bad">已停止：${esc(p.stopped)}</span>` : "");
+}
+function showShot(r) {
+  const m = $("photoMsg");
+  if (!r.ok) { m.className = "bad"; m.textContent = "失敗：" + r.error; tone(220, 600); return; }
+  if (r.reasons.length) {
+    m.className = "warn"; m.textContent = `${r.group}：${r.reasons.join("；")}（待重拍，請在同一位置再拍一次）`; tone(330, 500);
+  } else {
+    m.className = "ok"; m.textContent = `${r.group} 完成，時間差 ${r.skew_ms} ms，溫度 ${fmt(r.temp_c)}°C`; tone(880, 120);
+  }
+  if (r.stopped) m.textContent += `；已停止：${r.stopped}`;
+  $("photoThumbs").innerHTML = r.files.map((f) =>
+    `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
+    `<img src="/files/thumb?scale=8&path=${encodeURIComponent(f)}" alt="${esc(f)}"></a>`).join("");
+}
+async function shoot() {
+  if (shooting || !lastStatus || !lastStatus.photo) return;
+  shooting = true; $("btnShot").disabled = true;
+  try {
+    const r = await postQuiet("/api/photo/capture");
+    showShot(r);
+    if (r.ok && lastStatus.photo) lastStatus.photo.stopped = r.stopped;
+  } finally {
+    shooting = false;
+    renderPhoto(lastStatus && lastStatus.photo);
+  }
+}
+$("btnShot").onclick = shoot;
+document.addEventListener("keydown", (e) => {
+  const tag = (document.activeElement && document.activeElement.tagName) || "";
+  if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") { e.preventDefault(); shoot(); }
+});
+$("btnPhotoStart").onclick = async () => {
+  const scene = $("scene").value.trim();
+  if (!scene) { alert("請輸入場景名稱"); return; }
+  const j = await post("/api/photo/start", {scene});
+  if (j.ok) { $("photoMsg").textContent = ""; $("photoThumbs").innerHTML = ""; $("scene").blur(); loadFiles(); }
+};
+$("btnPhotoEnd").onclick = async () => {
+  const p = lastStatus && lastStatus.photo;
+  if (!p || !confirm(`結束 ${p.path}（${p.groups} 組）？會寫入 session_summary.json 與 SHA256SUMS。`)) return;
+  const j = await post("/api/photo/end");
+  if (j.ok) { loadFiles(); }
+};
+
+// ---------------------------------------------------------------- 檔案
+let selected = null;   // [scene, session]
+function mb(b) { return (b / 1e6).toFixed(1) + " MB"; }
+async function loadFiles() {
+  const j = await (await fetch("/api/files", {cache: "no-store"})).json().catch(() => ({ok: false}));
+  if (!j.ok) { $("fileList").innerHTML = `<tr><td class="bad">${esc(j.error || "讀取失敗")}</td></tr>`; return; }
+  $("filesRoot").textContent = `資料根目錄 ${j.root}/photo`;
+  const rows = j.sessions.map((s) => {
+    const sel = selected && selected[0] === s.scene && selected[1] === s.session;
+    const state = s.open ? '<span class="warn">拍攝中</span>' : (s.ended ? "已結束" : '<span class="warn">未正常結束</span>');
+    return `<tr class="${sel ? "sel" : ""}"><td>${esc(s.scene)}</td><td>${esc(s.session)}</td><td>${esc(s.profile)}</td>` +
+      `<td>${s.groups}</td><td class="${s.retake ? "warn" : ""}">${s.retake}</td><td>${mb(s.bytes)}</td>` +
+      `<td>${state}</td><td>${esc(s.notes)}</td><td>` +
+      `<button data-act="open" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">內容</button>` +
+      (s.open ? "" : `<button data-act="resume" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">接續拍攝</button>` +
+                     `<button class="danger" data-act="delete" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">刪除</button>`) +
+      `</td></tr>`;
+  }).join("");
+  $("fileList").innerHTML = `<tr><th>場景</th><th>session</th><th>設定檔</th><th>組數</th><th>待重拍</th><th>大小</th>` +
+    `<th>狀態</th><th>備註</th><th></th></tr>` + (rows || `<tr><td colspan="9" class="muted">沒有照片 session</td></tr>`);
+  $("fileList").querySelectorAll("button[data-act]").forEach((b) => {
+    b.onclick = () => fileAction(b.dataset.act, b.dataset.scene, b.dataset.session);
+  });
+}
+async function fileAction(act, scene, session) {
+  if (act === "open") { selected = [scene, session]; loadFiles(); loadDetail(); return; }
+  if (act === "resume") {
+    if (!confirm(`接續拍攝 photo/${scene}/${session}？組號接著編。`)) return;
+    const j = await post("/api/photo/resume", {scene, session});
+    if (j.ok) { $("scene").value = scene; loadFiles(); }
+    return;
+  }
+  if (act === "delete") {
+    if (!confirm(`刪除整個 photo/${scene}/${session}（所有照片與紀錄）？刪除後無法復原。`)) return;
+    const typed = prompt(`再確認一次：請輸入 session 名稱 ${session}`);
+    if (typed === null) return;
+    const j = await post("/api/files/delete", {scene, session, confirm: typed.trim()});
+    if (j.ok) {
+      if (selected && selected[0] === scene && selected[1] === session) { selected = null; $("detail").innerHTML = ""; }
+      loadFiles();
+    }
+  }
+}
+function fileLink(f) {
+  return `<a href="/files/download?path=${encodeURIComponent(f)}">${esc(f.split("/").pop())}</a>`;
+}
+async function loadDetail() {
+  if (!selected) return;
+  const q = `scene=${encodeURIComponent(selected[0])}&session=${encodeURIComponent(selected[1])}`;
+  const d = await (await fetch("/api/files/session?" + q, {cache: "no-store"})).json().catch(() => ({ok: false}));
+  if (!d.ok) { $("detail").innerHTML = `<p class="bad">${esc(d.error || "讀取失敗")}</p>`; return; }
+  const groups = d.groups.map((g) =>
+    `<div class="group ${g.retake ? "retake" : ""}"><b>${esc(g.group)}</b> ${g.skew_ms ?? "—"} ms` +
+    (g.retake ? `<div class="warn">${esc(g.reasons.join("；"))}</div>` : "") +
+    g.images.map((f) => `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
+      `<img loading="lazy" src="/files/thumb?scale=8&path=${encodeURIComponent(f)}"></a>`).join("") +
+    `<div>${g.files.map(fileLink).join(" ")}</div></div>`).join("");
+  $("detail").innerHTML = `<h2>${esc(d.path)}（${d.groups.length} 組，${mb(d.bytes)}）${d.open ? '<span class="warn">拍攝中</span>' : ""}</h2>` +
+    `<div class="muted">傳到伺服器（在伺服器執行，把 &lt;伺服器資料夾&gt; 換成實際位置）：</div>` +
+    `<div class="row"><input id="rsync" readonly value="${esc(d.rsync)}"><button id="btnCopy">複製</button></div>` +
+    `<div class="muted">檔案：${d.files.map(fileLink).join("、")}</div>` +
+    `<div class="muted">備註（notes.txt）：</div><textarea id="notes">${esc(d.notes)}</textarea>` +
+    `<div class="row"><button id="btnNotes">儲存備註</button></div>` + groups;
+  $("btnCopy").onclick = () => { $("rsync").select(); navigator.clipboard?.writeText($("rsync").value).catch(() => {}); };
+  $("btnNotes").onclick = async () => {
+    const j = await post("/api/files/notes", {scene: selected[0], session: selected[1], text: $("notes").value});
+    if (j.ok) loadFiles();
+  };
+}
+$("btnFiles").onclick = () => { loadFiles(); loadDetail(); };
 
 async function poll() {
   try {
@@ -273,6 +453,7 @@ $("btnSave").onclick = async () => {
 
 openStream();
 poll();
+loadFiles();
 </script>
 </body>
 </html>

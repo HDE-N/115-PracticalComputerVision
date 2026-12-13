@@ -6,7 +6,7 @@
 | 階段 | 內容 | 狀態 |
 |------|------|------|
 | P0 | 骨架、單一串流、狀態列、相機設定、自動調整 | 驗收通過（2026-12-13，Pi 4 實機） |
-| P1 | 拍照、檔案管理 | — |
+| P1 | 拍照、檔案管理 | 程式完成，待驗收（2026-12-13） |
 | P2 | 標定、重新標定、寫入 rig.yaml | — |
 | P3 | 片段錄影（每段最多 1 分鐘） | — |
 
@@ -44,11 +44,45 @@ python -m pi_rig --profile object --port 8000
 
 也可以在網頁上手動調整每台的對焦與 gain，再按「儲存」。
 
+### 拍照
+
+1. 「拍照」區輸入場景名稱（英數字、`_`、`-`；要和伺服器的 `configs/scenes/<場景>.yaml` 同名），按「開始拍照」。
+   - 會先做儲存檢查，不通過就不開始。
+   - 存檔位置：`<storage.root>/photo/<場景>/<YYYYMMDD_HHMMSS>/`。
+2. 按「拍攝」或空白鍵，兩台同步拍一組。每組都會檢查以下項目，不符合就標記「待重拍」，照片照樣保存，伺服器匯入後會剔除：
+   - 時間差 > 20 ms；
+   - 電壓不足；
+   - 對焦讀回與設定不同。
+3. 按「結束拍照」：寫入 `session_summary.json` 與 `SHA256SUMS`（伺服器匯入時逐檔比對）。
+   - 程式結束（Ctrl+C）時，開著的 session 會自動結束。
+   - 已結束的 session 可以在「檔案」區「接續拍攝」，組號接著編。
+
+**拍照 session 開著時，不能自動調整、換設定檔或改對焦與 gain**：同一個 session 的對焦必須一致。
+
+連續 3 組電壓不足時，這個 session 停止拍攝；請結束 session、檢查供電後再開新的。
+
+格式和原資料夾 S5 相同（`session.json`、`group_xxxxx/{cam0.jpg, cam1.jpg, group.json}`、`session_summary.json`），伺服器 `gs3d run ingest` 直接讀取。
+
+### 檔案
+
+- **列表**：照片 session，以及每個 session 的組數、待重拍數、大小、備註、是否已結束。
+- **內容**：每組的時間差、待重拍原因、兩台縮圖；點縮圖看大圖。
+- **下載**：單一檔案（原檔）。
+- **備註**：寫入 session 的 `notes.txt`。
+- **刪除**：整個 session，要二次確認；開著的 session 不能刪。
+- **傳到伺服器**：網頁顯示 rsync 指令，把 `<伺服器資料夾>` 換成伺服器上的位置後，在伺服器執行，例：
+  ```bash
+  rsync -av --progress user4@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<場景>/<session>/ <伺服器資料夾>/<場景>/<session>/
+  gs3d run ingest --scene <場景> --source <伺服器資料夾>/<場景>/<session>
+  ```
+
+所有檔案操作都限制在 `<storage.root>/photo/` 之內。
+
 ## 設定檔
 
 | 檔案 | 內容 |
 |------|------|
-| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數 |
+| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止） |
 
 `storage.root` 要在 SSD 上；確認方式見 CLAUDE.md 第 3 節。
 
@@ -71,5 +105,6 @@ python -m pytest
 | `pi_rig/config.py` | 原資料夾 `common/pi_common.py`（wanted_controls、write_profile_camera_controls） |
 | `pi_rig/tuning.py` | 原資料夾 `common/pi_common.py`（software_autofocus）；gain 的規則來自原資料夾 `S1/README.md` 第 4 步 |
 | `pi_rig/system.py` | 原資料夾 `common/pi_common.py`（get_throttled、read_temp_c、read_mem_used_mb） |
-| `pi_rig/stream.py`、`storage.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`） |
+| `pi_rig/photo.py` | 原資料夾 `common/pi_common.py`（pick_synchronized；只改 lambda 的變數綁定，測試對照原版結果相同）與 `S5/capture_rig.py`（拍一組、待重拍判斷、session 檔案格式） |
+| `pi_rig/stream.py`、`storage.py`、`files.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`；拍照的提示音同 `S5/capture_rig.py`） |
 | 外部 | OpenCV（V4L2 擷取、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |

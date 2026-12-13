@@ -4,6 +4,23 @@
 
 ## [未發布]
 
+### 新增（P1：拍照、檔案管理，2026-12-13，程式完成，待驗收）
+- 拍照 session：在網頁開始、拍攝、結束、接續。
+  - 格式同原資料夾 S5，伺服器 ingest 直接讀取；結束時另寫 `SHA256SUMS`。
+  - 同步挑影格與待重拍的判斷移植自 S5。
+  - session 開著時鎖定相機設定。
+- 檔案管理：照片 session 的列表、內容與縮圖、下載單一檔案、備註、刪除整個 session（二次確認）、rsync 指令。
+- `pi.yaml` 新增 `capture`、`power` 兩段，數值複製自原資料夾。
+- 測試：
+  - `test_photo.py`：`pick_synchronized` 對照原版（唯讀載入原資料夾，不寫 .pyc）、session 檔案格式、待重拍、電壓停止、接續。
+  - `test_files.py`：列表、內容、路徑限制、縮圖、備註、刪除。
+  - `test_app.py`：拍照與檔案的完整網址流程、程式結束時自動結束 session。
+- 伺服器檢查（2026-12-13）：
+  - 第一次：ruff 1 個（SIM105），pytest 4 個失敗。
+    - 修正 API 回應的 `ok` 被 session 資訊的 `ok`（正常組數）蓋掉：改名為 `groups_ok` / `groups_retake`，`ok` 放最後。
+    - 假相機的時間戳改以觸發時間為準：依序產生影格時，模糊運算讓第二台晚了約 190 ms。
+  - 重跑：ruff 全過、pytest 76 通過。
+
 ### 新增（P0：骨架、串流、自動調整，2026-12-13，驗收通過）
 - 專案建立：CLAUDE.md（規則、Pi 硬體事實、SSD 確認方式）、PLAN.md（計劃書，使用者 2026-12-13 同意）、README.md。
 - `python -m pi_rig`：一個行程持有相機，Flask 網頁。

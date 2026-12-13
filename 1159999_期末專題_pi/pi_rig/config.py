@@ -26,6 +26,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "camera": {"ring_size": 6, "reconnect_after_s": 2.0, "first_frame_timeout_s": 5.0,
                "settle_before_controls_s": 0.5},
     "storage": {"root": "/mnt/ssd/3dgs_capture", "allow_sd_card": False, "min_free_gb": 5},
+    "capture": {"frames_after_trigger": 3, "timeout_s": 2.0, "max_skew_ms": 20, "focus_check": True},
+    "power": {"check_throttled": True, "stop_after_undervoltage": 3},
     "web": {"host": "0.0.0.0", "port": 8000, "preview_fps": 10, "preview_reduce": 4, "preview_jpeg_quality": 75},
     "tuning": {
         "gain_values": [0, 16, 32, 48, 64, 96, 128], "brightness_min": 100, "brightness_max": 150,

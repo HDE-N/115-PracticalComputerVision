@@ -55,6 +55,16 @@ storage:                               # 資料存放位置（SSD），見 CLAUD
   allow_sd_card: false                 # true：允許 root 在 SD 卡的根檔案系統上（只供測試）
   min_free_gb: 5                       # 剩餘空間低於此值時拒絕開始拍攝 / 錄影
 
+capture:                               # 拍照（PLAN.md 第 6.2 節；數值複製自原資料夾 config/pi.yaml）
+  frames_after_trigger: 3              # 觸發後每台至少再收幾張，從中挑時間差最小的組合
+  timeout_s: 2.0                       # 等待影格的逾時
+  max_skew_ms: 20                      # 同組時間差上限；超過標記「待重拍」
+  focus_check: true                    # 每組讀回對焦值，與設定不同時標記「待重拍」
+
+power:
+  check_throttled: true                # 每組讀取 vcgencmd get_throttled
+  stop_after_undervoltage: 3           # 連續幾組電壓不足就停止這個 session 的拍攝
+
 web:                                   # 筆電以瀏覽器連到 http://<Pi 的 IP>:8000
   host: 0.0.0.0
   port: 8000
