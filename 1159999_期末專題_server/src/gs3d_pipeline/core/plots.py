@@ -1,4 +1,4 @@
-"""檢查圖（ingest、preprocess、sfm、align、train、cleanup 共用）。
+"""檢查圖（ingest、preprocess、sfm、align、train、cleanup、export、dense）。
 
 相機顏色與「板子外框的世界座標」原本各步驟各寫一次，原資料夾 P1 時統一。
 俯視 / 側視圖本身各步驟的畫法不同（背景色、點的畫法、標示），合併會改變檢查圖，所以各自一個函式。
@@ -11,8 +11,12 @@
      common/core/plots.py 的 CAM_COLORS、board_outline_world；
      S6/ingest.py 的 draw_contact_sheets、S7/preprocess.py 的 draw_sheet（改名 draw_rejected_sheets）、
      S8/sfm.py 的 draw_camera_path、S9/align.py 的 draw_check（改名 draw_align_check）；
-     board_outline_of_run（讀 align run 的 alignment.json）屬於 run 資料夾結構，M3 移到步驟；
-     core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、core/colmap_model.py（Model）
+     board_outline_of_run（讀 align run 的 alignment.json）屬於 run 資料夾結構，M3 移到 steps/_runs.py；
+     M3（2026-12-12）：S10/train.py 的 draw_val_compare、draw_gaussians；S12/cleanup.py 的 draw_views；
+     S12/cleanup.py 與 S14/export.py 的 draw_compare（只差標籤，合併成 draw_render_compare）；
+     S11/dense.py 的 compose_rows、to_bgr8；
+     core/images.py（imread）、core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、
+     core/colmap_model.py（Model）
   ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版
 """
 
@@ -231,3 +235,199 @@ def draw_align_check(model: Model, corners_w: np.ndarray, outline_w: np.ndarray,
     side = make((0, 1), True, "side view: x right, y up (table = y 0)")
     out: np.ndarray = np.hstack([top, np.full((panel, 6, 3), 90, np.uint8), side])
     return out
+
+
+# ---------------------------------------------------------------- 共用：縮放與標籤
+def _fit_width(img: np.ndarray, tile_w: int) -> np.ndarray:
+    import cv2
+
+    h = int(np.rint(img.shape[0] * tile_w / img.shape[1]))          # 原版 int(round(·))
+    out: np.ndarray = cv2.resize(img, (tile_w, h), interpolation=cv2.INTER_AREA)  # [引用] OpenCV
+    return out
+
+
+def _label(img: np.ndarray, text: str, org: tuple[int, int], scale: float, thick: int) -> None:
+    """黑框白字（任何背景都看得到）。"""
+    import cv2
+
+    for color, width in (((0, 0, 0), thick + 2), ((255, 255, 255), thick)):
+        cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, width, cv2.LINE_AA)  # [引用] OpenCV
+
+
+def to_bgr8(rgb01: np.ndarray) -> np.ndarray:
+    """RGB 0–1 浮點 → BGR uint8（OpenCV 寫檔用）。"""
+    out: np.ndarray = (np.clip(rgb01, 0, 1)[..., ::-1] * 255).astype(np.uint8)
+    return out
+
+
+# ---------------------------------------------------------------- train：測試視角對照、高斯分布
+def draw_val_compare(pngs: Sequence[Path], n_max: int = 6, tile_w: int = 1000) -> tuple[np.ndarray | None, int]:
+    """gsplat renders/val_step*_i.png（左實拍、右渲染）平均取 n_max 張，縮小後排成 2 欄。
+
+    回傳（影像, 用了幾張）；沒有 png 時（None, 0）。
+    """
+    from gs3d_pipeline.core.images import imread
+
+    if not pngs:
+        return None, 0
+    pick = [pngs[i] for i in np.linspace(0, len(pngs) - 1, min(n_max, len(pngs))).round().astype(int)]
+    tiles = []
+    for p in pick:
+        src = imread(p)
+        if src is None:
+            raise OSError(f"無法讀取影像：{p}")
+        img = _fit_width(src, tile_w)
+        for x, text in ((10, f"GT  ({p.stem.split('_')[-1]})"), (tile_w // 2 + 10, "render")):
+            _label(img, text, (x, 30), 0.8, 2)
+        tiles.append(img)
+    h = max(t.shape[0] for t in tiles)
+    tiles = [np.pad(t, ((0, h - t.shape[0]), (0, 0), (0, 0)), constant_values=255) for t in tiles]
+    if len(tiles) % 2:
+        tiles.append(np.full_like(tiles[0], 255))
+    rows = [np.hstack([tiles[i], np.full((h, 8, 3), 255, np.uint8), tiles[i + 1]]) for i in range(0, len(tiles), 2)]
+    out = np.vstack([np.vstack([r, np.full((8, r.shape[1], 3), 255, np.uint8)]) for r in rows])
+    return out, len(pick)
+
+
+def _views_frame(lo: np.ndarray, hi: np.ndarray, panel: int) -> Any:
+    """俯視 / 側視共用：回傳 make(a, b, flip_v) → (scale, uv(q))。"""
+
+    def make(a: int, b: int, flip_v: bool) -> tuple[float, Any]:
+        sc = (panel - 60) / max(hi[a] - lo[a], hi[b] - lo[b], 1e-9)
+
+        def uv(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            u = 30 + (q[..., a] - lo[a]) * sc
+            v = (q[..., b] - lo[b]) * sc
+            v = panel - 30 - v if flip_v else 30 + v
+            return np.round(u).astype(int), np.round(v).astype(int)
+
+        return sc, uv
+
+    return make
+
+
+def draw_gaussians(means: np.ndarray, rgb: np.ndarray, outline_w: np.ndarray | None,
+                   crop: Mapping[str, Any] | None, panel: int = 800) -> np.ndarray:
+    """train：左俯視（x 右、z 下）、右側視（x 右、y 上），白底。點依顏色著色，範圍 = 裁切框與板子外擴 30%。"""
+    import cv2
+
+    refs = [np.percentile(means, [2, 98], axis=0)]
+    if crop:
+        refs.append(np.array([crop["min"], crop["max"]], float))
+    if outline_w is not None:
+        refs.append(np.array([outline_w.min(0), outline_w.max(0)]))
+    ref = np.vstack(refs)
+    lo, hi = ref.min(0), ref.max(0)
+    pad = 0.3 * float((hi - lo).max())
+    lo, hi = lo - pad, hi + pad
+    bgr = (np.clip(rgb, 0, 1)[:, ::-1] * 255).astype(np.uint8)
+    frame = _views_frame(lo, hi, panel)
+
+    def make(a: int, b: int, flip_v: bool, order_key: np.ndarray, title: str) -> np.ndarray:
+        sc, uv = frame(a, b, flip_v)
+        img = np.full((panel, panel, 3), 255, np.uint8)
+        o = np.argsort(order_key)                         # 後畫的蓋住先畫的
+        u, v = uv(means[o])
+        ok = (u >= 0) & (u < panel) & (v >= 0) & (v < panel)
+        img[v[ok], u[ok]] = bgr[o][ok]
+        if crop:
+            p0, p1 = uv(np.asarray(crop["min"], float)), uv(np.asarray(crop["max"], float))
+            cv2.rectangle(img, (int(p0[0]), int(p0[1])), (int(p1[0]), int(p1[1])), (220, 120, 0), 1)  # [引用] OpenCV
+        if outline_w is not None:
+            uu, vv = uv(np.vstack([outline_w, outline_w[:1]]))
+            cv2.polylines(img, [np.stack([uu, vv], 1).astype(np.int32)], False, (0, 170, 0), 1)  # [引用] OpenCV
+        bar = int(np.rint(0.1 * sc))
+        cv2.line(img, (30, panel - 12), (30 + bar, panel - 12), (0, 0, 0), 2)
+        cv2.putText(img, "10 cm", (36 + bar, panel - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(img, title, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+        return img
+
+    top = make(0, 2, False, means[:, 1], "top: x right, z down (green = board, blue = crop)")
+    side = make(0, 1, True, means[:, 2], "side: x right, y up (table = y 0)")
+    out: np.ndarray = np.hstack([top, np.full((panel, 6, 3), 90, np.uint8), side])
+    return out
+
+
+# ---------------------------------------------------------------- cleanup：清理後分布
+def draw_views(means: np.ndarray, rgb: np.ndarray, cut: np.ndarray, outline_w: np.ndarray | None,
+               crop: Mapping[str, Any] | None, panel: int = 800) -> np.ndarray:
+    """cleanup：深色背景（白色物體才看得到）的俯視（x 右、z 下）/ 側視（x 右、y 上）；紅 = 被裁切框切到的高斯。"""
+    import cv2
+
+    if crop:
+        lo, hi = np.asarray(crop["min"], float), np.asarray(crop["max"], float)
+    else:
+        lo, hi = np.percentile(means, 1, axis=0), np.percentile(means, 99, axis=0)
+    pad = 0.1 * float((hi - lo).max())
+    lo, hi = lo - pad, hi + pad
+    bgr = (np.clip(rgb, 0, 1)[:, ::-1] * 255).astype(np.uint8)
+    bgr[cut] = (0, 0, 255)
+    frame = _views_frame(lo, hi, panel)
+
+    def make(a: int, b: int, flip_v: bool, order_key: np.ndarray, title: str) -> np.ndarray:
+        sc, uv = frame(a, b, flip_v)
+        img = np.full((panel, panel, 3), 40, np.uint8)
+        o = np.argsort(order_key)
+        u, v = uv(means[o])
+        ok = (u >= 0) & (u < panel) & (v >= 0) & (v < panel)
+        img[v[ok], u[ok]] = bgr[o][ok]
+        if crop:
+            p0, p1 = uv(np.asarray(crop["min"], float)), uv(np.asarray(crop["max"], float))
+            cv2.rectangle(img, (int(p0[0]), int(p0[1])), (int(p1[0]), int(p1[1])), (255, 170, 60), 1)  # [引用] OpenCV
+        if outline_w is not None:
+            uu, vv = uv(np.vstack([outline_w, outline_w[:1]]))
+            cv2.polylines(img, [np.stack([uu, vv], 1).astype(np.int32)], False, (0, 200, 0), 1)  # [引用] OpenCV
+        bar = int(np.rint(0.1 * sc))
+        cv2.line(img, (30, panel - 12), (30 + bar, panel - 12), (255, 255, 255), 2)
+        cv2.putText(img, "10 cm", (36 + bar, panel - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1,
+                    cv2.LINE_AA)
+        cv2.putText(img, title, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        return img
+
+    top = make(0, 2, False, means[:, 1], "top: x right, z down (blue = crop, green = board, red = cut by crop)")
+    side = make(0, 1, True, means[:, 2], "side: x right, y up (table = y 0)")
+    out: np.ndarray = np.hstack([top, np.full((panel, 6, 3), 120, np.uint8), side])
+    return out
+
+
+# ---------------------------------------------------------------- cleanup / export：渲染對照
+CLEANUP_COMPARE_LABELS = ("before", "after cleanup")
+EXPORT_COMPARE_LABELS = ("cleaned.ply (SH 3)", ".splat (SH 0, 8-bit)")
+
+
+def draw_render_compare(rows: Sequence[tuple[str, np.ndarray, np.ndarray, np.ndarray]],
+                        labels: tuple[str, str], tile_w: int = 600) -> np.ndarray:
+    """每列「GT | a | b」（RGB 0–1）。cleanup 與 export 的 draw_compare 只差標籤文字，合併成一個函式。"""
+    out = []
+    for name, gt, a, b in rows:
+        tiles = []
+        for img, label in ((gt, f"GT {name}"), (a, labels[0]), (b, labels[1])):
+            t = _fit_width(to_bgr8(img), tile_w)
+            _label(t, label, (10, 28), 0.7, 2)
+            tiles.append(t)
+        sep = np.full((tiles[0].shape[0], 6, 3), 255, np.uint8)
+        out.append(np.hstack([tiles[0], sep, tiles[1], sep, tiles[2]]))
+        out.append(np.full((6, out[-1].shape[1], 3), 255, np.uint8))
+    res: np.ndarray = np.vstack(out)
+    return res
+
+
+# ---------------------------------------------------------------- dense：多列影像
+def compose_rows(rows: Sequence[Sequence[tuple[np.ndarray, str]]], tile_w: int = 640) -> np.ndarray:
+    """每列若干張（BGR uint8, 標籤），縮到同寬後橫排；各列寬度不同時右側補白。"""
+    out = []
+    for row in rows:
+        tiles = []
+        for img, lab in row:
+            t = _fit_width(img, tile_w)
+            _label(t, lab, (8, 24), 0.6, 2)
+            tiles.append(t)
+        sep = np.full((tiles[0].shape[0], 6, 3), 255, np.uint8)
+        line = tiles[0]
+        for t in tiles[1:]:
+            line = np.hstack([line, sep, t])
+        out += [line, np.full((6, line.shape[1], 3), 255, np.uint8)]
+    width = max(r.shape[1] for r in out)
+    out = [np.pad(r, ((0, 0), (0, width - r.shape[1]), (0, 0)), constant_values=255) for r in out]
+    res: np.ndarray = np.vstack(out)
+    return res

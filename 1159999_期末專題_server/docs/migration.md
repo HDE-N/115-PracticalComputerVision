@@ -20,8 +20,12 @@
 | `S8` 的資料庫讀取、外參檢查、sequential 配對清單 | `core/colmap_db.py`、`core/rig.py` | M2 |
 | `S9` 的角點三角化、模型轉換 | `core/alignment.py` | M2 |
 | `S6`–`S9` 的圖（縮圖總覽、剔除影像、相機軌跡、對齊檢查） | `core/plots.py` | M2 |
-| `S10/train.py` | `steps/train.py` + `adapters/gsplat.py` | M3 |
-| `S12/cleanup.py`、`S11/evaluate.py`、`S14/export.py`、`S11/dense.py` | `steps/cleanup.py`、`evaluate.py`、`export.py`、`dense.py` | M3 |
+| `S10/train.py` | `steps/train.py` + `adapters/gsplat.py`（`TrainPlan`：不執行就能列出訓練指令） | M3（指令與原版逐字相同；工作區 PSNR 22.44 dB，原版 22.55） |
+| `S12/cleanup.py`、`S11/evaluate.py`、`S14/export.py`、`S11/dense.py` | `steps/cleanup.py`、`evaluate.py`、`export.py`、`dense.py` | M3（parity 相同；工作區 cleanup → export 通過門檻） |
+| `S11/dense.py` 的 COLMAP 指令 | `adapters/colmap.py`（`DenseCommands`） | M3 |
+| `S10` 的 `gpu_info`；各步驟的 `torch.cuda.is_available()` | `core/gpu.py` | M3 |
+| `S10`、`S12`、`S14`、`dense` 的圖 | `core/plots.py`（S12 與 S14 的比較圖合併，標籤當參數） | M3 |
+| `common/core/plots.py` 的 `board_outline_of_run`、`views.py` 的 `test_views(s9_run)`、`gs_render.py` 的 `render_mode_of` | `steps/_runs.py` | M3 |
 | `tools/sfm_sweep.py`、`tools/train_sweep.py` | `tools/` | M5 |
 | `web/index.html` | `web/index.html` | M3 |
 | （沒有）`run_pipeline.py` | `pipeline/`、`gs3d pipeline run` | M4 |
@@ -37,6 +41,18 @@
 | 設定檔中拼錯的鍵：被忽略 | 執行前報錯，列出鍵的路徑與來源檔案 |
 | `output/<NN_步驟>/<scene>/` | `workspace/runs/<NN_步驟>/<scene>/` |
 | `data/raw/` | `workspace/data/raw/` |
+| `python S10/train.py`（沒有 dry-run） | `gs3d run train --dry-run`：只組指令並以 `simple_trainer.py <策略> --help` 檢查參數名稱，不訓練、不需要 GPU |
+| `python S11/dense.py --reuse-dense <run>` | `gs3d run dense --reuse-dense <run>`；另有 `--dry-run`（以 `-h` 檢查 COLMAP 參數名稱） |
+| 原資料夾的 run 當上游 | 先 `gs3d runs import`（符號連結）；cleanup / export 讀上游記錄的 align / train run，找不到時提示匯入 |
+
+## 2.1 M3 步驟的行為差異（數值、檢查、stats 鍵不變）
+
+| 項目 | 原資料夾 | 本專案 |
+|------|----------|--------|
+| gsplat 參數名稱 | 不檢查 | 訓練與 dry-run 前都以 `--help` 檢查，不符就停止（2026-12-12 使用者決定） |
+| 執行 gsplat 的 Python | PATH 上的 `python` | 執行 gs3d 的同一個 Python（`pipeline.python: null`） |
+| stats.json 的 `dataset_dir`（train）、`dataset` / `workspace`（dense） | 相對於原資料夾根目錄（`output/…`） | 相對於工作區 |
+| 訓練與稠密重建的進度 | 只印在終端機（dense 用 `print`） | 寫進 run.log 與 status.json（`ctx.progress`） |
 
 ## 3. 設定檔的差異
 

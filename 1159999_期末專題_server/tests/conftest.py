@@ -4,7 +4,7 @@
   測試只寫入 tmp_path，不碰本專案的 workspace/。
 - fake_output：模擬原資料夾 output/ 的結構（給 runs import 測試）。
 - fake_colmap：假的 COLMAP 執行檔（只回應 `-h`，列出 COLMAP_OPTIONS），給 adapters/colmap.py 與 sfm --dry-run
-  的測試（M2）。
+  的測試（M2）；M3 加上 dense 的參數名稱（dense --dry-run）。
 - cuda：需要 CUDA GPU 的測試（tests/gpu/），沒有 GPU 時跳過。
 - parity_output、PARITY_RUNS：與原資料夾 box_001 結果對照的測試（tests/parity/），只讀原資料夾的 output/。
   子資料夾不另放 conftest.py：測試以 `from conftest import …` 取用共用常數，同名模組會互相覆蓋。
@@ -109,7 +109,7 @@ def fake_output(tmp_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------- 假的 COLMAP（M2）
-# 本專題 sfm 用到的全部 COLMAP 參數名稱（configs/pipeline.yaml 的預設與各設定組）
+# 本專題 sfm、dense 用到的全部 COLMAP 參數名稱（configs/pipeline.yaml 的預設與各設定組）
 COLMAP_OPTIONS = [
     "database_path", "image_path", "image_list_path", "output_path", "input_path", "output_type",
     "ImageReader.single_camera", "ImageReader.camera_model", "ImageReader.camera_params",
@@ -121,6 +121,9 @@ COLMAP_OPTIONS = [
     "GlobalMapper.gp_use_gpu", "GlobalMapper.ba_ceres_use_gpu", "GlobalMapper.ba_refine_focal_length",
     "GlobalMapper.ba_refine_principal_point", "GlobalMapper.ba_refine_extra_params",
     "GlobalMapper.refine_sensor_from_rig",
+    # M3：dense（image_undistorter 的參數同上；patch_match_stereo、stereo_fusion、poisson / delaunay_mesher）
+    "workspace_path", "workspace_format", "input_type", "PatchMatchStereo.geom_consistency",
+    "PatchMatchStereo.max_image_size", "PatchMatchStereo.gpu_index",
 ]
 FAKE_COLMAP_SCRIPT = """#!{python}
 # 測試用的假 COLMAP：`colmap <指令> -h` 印出版本與 options.txt 中的參數名稱；其他呼叫一律失敗（結束碼 1）
@@ -170,6 +173,8 @@ PARITY_RUNS = {
     "cleanup": "12_cleanup/box_001/run_20261212_110637",
     "evaluate": "11_eval/box_001/run_20261212_111256",
     "export": "14_export/box_001/run_20261212_111303",
+    "dense_ws": "11_dense/box_001/run_20261212_061123",         # M3：COLMAP 工作區（dense/），--reuse-dense 沿用
+    "dense": "11_dense/box_001/run_20261212_111318",            # M3：沿用上面工作區的分析結果
 }
 
 

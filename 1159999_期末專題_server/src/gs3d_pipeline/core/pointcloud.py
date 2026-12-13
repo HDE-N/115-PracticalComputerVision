@@ -12,7 +12,8 @@
 程式來源：
   ① NumPy；PyTorch（scatter_reduce、GPU 運算）
      - PLY 格式：Paul Bourke, "PLY - Polygon File Format"（標頭 element / property / list 的定義）
-  ② 移植自原資料夾 common/core/pointcloud.py（2026-12-12，計算不變；只補型別，不再轉出 nn_dist_gpu）
+  ② 移植自原資料夾 common/core/pointcloud.py（2026-12-12，計算不變；只補型別，不再轉出 nn_dist_gpu）；
+     M3：S11/dense.py 的 dist_summary、fmt_dist
   ③ 自行撰寫（原資料夾 S11 dense.py 撰寫）：PLY 讀寫、裁切、網格法向量與表面取樣、點投影
 """
 
@@ -247,3 +248,18 @@ def headlight_shade(pts: np.ndarray, normals: np.ndarray, R: np.ndarray, t: np.n
     d /= np.linalg.norm(d, axis=1, keepdims=True) + 1e-15
     s = base * (0.25 + 0.75 * np.abs(np.sum(normals * d, 1)))
     return np.repeat(s[:, None], 3, 1).astype(np.float32)
+
+
+# ---------------------------------------------------------------- 距離統計
+def dist_summary(d: np.ndarray) -> dict[str, Any]:
+    """距離（公尺）的摘要：{"n", "median_mm", "p90_mm", "mean_mm"}；忽略 NaN / Inf，沒有有效值時 {"n": 0}。"""
+    d = d[np.isfinite(d)]
+    if len(d) == 0:
+        return {"n": 0}
+    return {"n": len(d), "median_mm": float(np.median(d) * 1000), "p90_mm": float(np.percentile(d, 90) * 1000),
+            "mean_mm": float(d.mean() * 1000)}
+
+
+def fmt_dist(s: Mapping[str, Any]) -> str:
+    """dist_summary 的一行文字（log / summary 用）。"""
+    return "—" if not s.get("n") else f"中位數 {s['median_mm']:.2f} mm、90% {s['p90_mm']:.2f} mm（{s['n']:,} 點）"

@@ -34,7 +34,7 @@ from typing import Any
 
 from gs3d_pipeline.runtime.checks import CheckList
 from gs3d_pipeline.runtime.commands import CommandResult, run_command
-from gs3d_pipeline.runtime.errors import ExitCode, Gs3dError, RunStateError
+from gs3d_pipeline.runtime.errors import ExitCode, Gs3dError, InputError, RunStateError
 from gs3d_pipeline.runtime.events import EventLog
 from gs3d_pipeline.runtime.io import write_json_atomic, write_yaml_atomic
 from gs3d_pipeline.runtime.layout import step_dir, step_info
@@ -113,13 +113,26 @@ class StepContext:
         return dict(p.get(self.step, {})) if isinstance(p, Mapping) else {}
 
     # ---------------------------------------------------------------- 上游
-    def upstream(self, step: str | None = None, *, primary: bool = True, scene: str | None = None) -> Path:
-        """上游 run 資料夾。step 省略時用 layout 定義的主要上游；primary=True 才套用 --input-run。"""
+    def upstream(self, step: str | None = None, *, primary: bool = True, scene: str | None = None,
+                 ref: str | Path | None = None) -> Path:
+        """上游 run 資料夾。step 省略時用 layout 定義的主要上游。
+
+        - ref 指定時用該 run（M3：例如 cleanup 讀 train 記錄的 align run），不套用 --input-run；
+        - 否則 primary=True 才套用 --input-run，其餘用 latest.txt。
+        找不到 ref 指定的 run 時，錯誤訊息提示以 `gs3d runs import` 匯入原資料夾的 run。
+        """
         up = step or step_info(self.step).upstream
         if up is None:
             raise RunStateError(f"{self.step} 沒有上游步驟")
-        ref = self.options.input_run if primary else None
-        p = resolve_run(step_dir(self.paths.runs_dir, up, scene or self.scene), ref)
+        sdir = step_dir(self.paths.runs_dir, up, scene or self.scene)
+        if ref is not None:
+            try:
+                p = resolve_run(sdir, ref)
+            except InputError as e:
+                raise InputError(f"{e}；{up} 的 run {Path(str(ref)).name} 由上游記錄，"
+                                 f"若是原資料夾的 run，請先以 `gs3d runs import` 匯入") from e
+        else:
+            p = resolve_run(sdir, self.options.input_run if primary else None)
         imported = is_imported(p)
         self.manifest["upstream"][up] = {"run": p.name, "path": p.as_posix(), "imported": imported}
         write_manifest(self.run_dir, self.manifest)

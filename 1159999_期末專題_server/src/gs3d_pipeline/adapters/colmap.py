@@ -8,7 +8,8 @@
 
 程式來源：
   ① COLMAP 4.2.1（github.com/colmap/colmap，BSD）：feature_extractor、rig_configurator、exhaustive_matcher、
-     matches_importer、vocab_tree_matcher、mapper、global_mapper、image_undistorter、model_converter 的命令列參數
+     matches_importer、vocab_tree_matcher、mapper、global_mapper、image_undistorter、model_converter、
+     patch_match_stereo、stereo_fusion、poisson_mesher、delaunay_mesher 的命令列參數
      （名稱以 COLMAP 4.2.1 的 -h 確認，見 configs/pipeline.yaml 的註解）；
      Python 標準函式庫 subprocess（執行 -h）、re、difflib（get_close_matches 找相近名稱）、shutil.which
   ② 移植自原資料夾（2026-12-12，指令與參數順序不變）：
@@ -16,7 +17,10 @@
      S8/sfm.py 的 MAPPER_COMMANDS、MATCHER_COMMANDS、extra_for、GPU_LOG_RE、ANSI_RE、GPU_FALLBACK_RE、
      main() 中的 cmd()、fe_args、mapper_args、by_kind、參數檢查清單（plan）、配對與轉檔指令、mapper 記錄解析
      config/schema.py（ColmapConfig）
-  ③ 自行撰寫：SfmSettings / SfmCommands（把原本 main() 中的閉包整理成可測試的類別）、find_colmap
+     M3（2026-12-12）：S11/dense.py 的 MESHERS、plan、cmd、progress_printer 的進度格式
+     （image_undistorter、patch_match_stereo、stereo_fusion、poisson_mesher、delaunay_mesher 的參數）
+  ③ 自行撰寫：SfmSettings / SfmCommands（把原本 main() 中的閉包整理成可測試的類別）、find_colmap、
+     DenseCommands（同上，dense 的指令）
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gs3d_pipeline.config.schema import ColmapConfig
+from gs3d_pipeline.config.schema import ColmapConfig, DenseToolConfig
 
 OPT_RE = re.compile(r"--([A-Za-z_][\w.]*)")
 SKIP_OPTS = {"log_target"}            # 全域參數，原版 S8 已實測可用（各指令的 -h 不一定列出）
@@ -326,3 +330,79 @@ class SfmCommands:
         out += [("model_converter", self.to_text(best)), ("image_undistorter", self.undistort(best)),
                 ("model_converter", self.undistorted_to_text())]
         return out
+
+
+# ---------------------------------------------------------------- dense（稠密重建）
+MESHERS = ("poisson", "delaunay")
+# COLMAP 進度行：patch_match_stereo「Processing view 12 / 120」、stereo_fusion「Fusing image [12/120]」
+PATCH_MATCH_PROGRESS_RE = re.compile(r"Processing view (\d+)\s*/\s*(\d+)")
+FUSION_PROGRESS_RE = re.compile(r"Fusing image \[(\d+)\s*/\s*(\d+)\]")
+
+
+def parse_count(rx: re.Pattern[str], line: str) -> tuple[int, int] | None:
+    """進度行 →（i, n）；不是進度行時 None。"""
+    m = rx.search(line)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+class DenseCommands:
+    """dense 的 COLMAP 指令（參數順序同原版 S11/dense.py 的 plan 與 cmd）。
+
+    - 不加 colmap.extra_args（同原版：extra_args 只用在 sfm 的指令）。
+    - dataset：align 的 dataset/（images/、sparse/0/）；workspace：dense/ 工作區。
+    - fused_crop：poisson_input: crop 時的輸入。
+    """
+
+    def __init__(self, colmap: Path, dp: DenseToolConfig, dataset: Path, workspace: Path, fused_crop: Path,
+                 meshers: Sequence[str]) -> None:
+        unknown = [m for m in meshers if m not in MESHERS]
+        if unknown:
+            raise ValueError(f"pipeline.dense.meshers 只支援 {list(MESHERS)}：{unknown}")
+        self.colmap = Path(colmap)
+        self.dp = dp
+        self.dataset = Path(dataset)
+        self.ws = Path(workspace)
+        self.fused = self.ws / "fused.ply"
+        self.fused_crop = Path(fused_crop)
+        self.meshers = list(meshers)
+
+    def cmd(self, sub: str, *args: object) -> list[str]:
+        return [str(self.colmap), sub, *(str(a) for a in args), "--log_target", "stderr"]
+
+    def plan(self) -> dict[str, list[object]]:
+        """{指令: 參數}（不含 bin、指令名稱與 --log_target）；同時是 -h 檢查的清單（路徑都是實際值）。"""
+        dp = self.dp
+        poisson_in = self.fused_crop if dp.poisson_input == "crop" else self.fused
+        plan: dict[str, list[object]] = {
+            # [引用] COLMAP image_undistorter：建立 dense 工作區（影像已去畸變，這裡只整理成 MVS 的資料夾結構）
+            "image_undistorter": ["--image_path", self.dataset / "images",
+                                  "--input_path", self.dataset / "sparse" / "0",
+                                  "--output_path", self.ws, "--output_type", "COLMAP", *dp.undistorter_args],
+            # [引用] COLMAP patch_match_stereo：PatchMatch MVS 深度圖與法向量圖（Schönberger et al., ECCV 2016；CUDA）
+            "patch_match_stereo": ["--workspace_path", self.ws, "--workspace_format", "COLMAP", *dp.patch_match_args],
+            # [引用] COLMAP stereo_fusion：深度圖融合成稠密點雲 fused.ply
+            "stereo_fusion": ["--workspace_path", self.ws, "--workspace_format", "COLMAP",
+                              "--input_type", dp.fusion_input_type, "--output_path", self.fused, *dp.fusion_args],
+        }
+        if "poisson" in self.meshers:
+            # [引用] COLMAP poisson_mesher：Screened Poisson 表面重建（Kazhdan & Hoppe, ACM TOG 2013）
+            plan["poisson_mesher"] = ["--input_path", poisson_in, "--output_path", self.ws / "meshed-poisson.ply",
+                                      *dp.poisson_args]
+        if "delaunay" in self.meshers:
+            # [引用] COLMAP delaunay_mesher：以稠密點的可見性做 Delaunay 網格（需要 CGAL）
+            plan["delaunay_mesher"] = ["--input_path", self.ws, "--input_type", "dense", "--output_path",
+                                       self.ws / "meshed-delaunay.ply", *dp.delaunay_args]
+        return plan
+
+    def drop_mesher(self, name: str) -> None:
+        """-h 檢查不符的選用網格：之後不再產生指令。"""
+        if name in self.meshers:
+            self.meshers.remove(name)
+
+    def command(self, sub: str) -> list[str]:
+        return self.cmd(sub, *self.plan()[sub])
+
+    def planned(self) -> list[tuple[str, list[str]]]:
+        """執行順序的全部指令（log 名稱, 指令）：工作區 → 深度圖 → 融合 → 網格（依 meshers 的順序）。"""
+        subs = ["image_undistorter", "patch_match_stereo", "stereo_fusion", *(f"{m}_mesher" for m in self.meshers)]
+        return [(s, self.command(s)) for s in subs]

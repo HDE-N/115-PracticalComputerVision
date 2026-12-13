@@ -1,6 +1,21 @@
 # 計劃書：伺服器端程式獨立為 `1159999_期末專題_server`
 
-> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）驗收通過**，細節見第 5.1、5.2 節。下一步 M3（後段步驟），開始前先提計劃。
+> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）驗收通過**，細節見第 5.1–5.3 節。
+> - M3 驗收（2026-12-13，使用者執行），輸出在 `workspace/m3_*.log`：
+>   - `bash scripts/check.sh`：第一次 ruff 2 項（多餘的 `int(len(...))`、沒用到的解包變數）與 mypy 10 項
+>     （dense 的變數 `c` 先後存指令清單與 dict、`nn` 缺型別註記）未過，修正（只改名稱與型別註記，數值不變）後全過：
+>     ruff、mypy（53 個檔案）通過，308 個單元測試通過。
+>   - `pytest -m parity`：17 個通過（新增 6 個：train 指令與原版逐字相同、gsplat `--help` 參數名稱、cleanup、evaluate、
+>     export、dense `--reuse-dense` 與原版相同）。`pytest -m gpu`：12 個通過。
+>   - 工作區實際執行（接 M2 的 align run_20261212_232612）：
+>     - train --dry-run：14 個 gsplat 參數名稱全部存在。
+>     - train（bilagrid_aa，`--force-latest`）：PSNR 22.44 dB（原版 22.55）、SSIM 0.897、LPIPS 0.175、3,116,088 顆、27.2 分鐘；
+>       PSNR 與時間兩項未過門檻（同原版，門檻不變）。
+>     - cleanup：1,439,016 顆；不透明區域 24.96 → 24.82 dB（下降 0.14，≤ 0.3）；kNN 抽樣與暴力法差 0。
+>     - evaluate：213.2 × 141.4 × 105.3 mm，最大誤差 1.54%。
+>     - export：.splat 46.0 MB，讀回檢查全過，web/assets 與 site/ 已產生。
+>     - dense --dry-run：5 個 COLMAP 指令的參數名稱全部存在。
+>   - `find ../1159999_期末專題 -newer workspace/m3_start.stamp`：沒有結果（原資料夾沒有被寫入）。
 > - M2 驗收（2026-12-12，使用者執行），輸出在 `workspace/m2_*.log`：
 >   - `bash scripts/check.sh`：第一次 ruff 3 項（`itertools.pairwise`、`Path.samefile`）與 mypy 12 項
 >     （preprocess 的變數 `g` 先後存 dict 與字串、align 的 `det_rows` 型別）未過，修正（只改寫法與型別註記，數值不變）後全過：
@@ -285,6 +300,75 @@ M0–M3 期間原資料夾照常可用。M3 驗收完之後，box_001 改以本�
    這樣工作區的原始資料不和原資料夾的 `data/` 共用檔案，可以避免誤改。hardlink 也可以，原版 S6 本身就是硬連結。
 2. `--dry-run` 仍建立 run 資料夾，保留指令與 `-h` 記錄；`gs3d runs list` 中顯示為 `dry_run`。
 3. 要新增的文件：`docs/steps/{ingest,preprocess,sfm,align}.md`（CONTRIBUTING 第 7 節要求）。
+
+### 5.3 M3 細節（2026-12-12，**使用者同意**）
+
+**原則**（同 M2）
+- 計算、判斷、門檻、檢查名稱、CSV 欄位、stats 鍵照原樣移植。
+- 分工：
+  - 純計算與畫圖放 `core/`（畫圖函式回傳影像）。
+  - 外部程式（gsplat 訓練腳本、COLMAP 稠密重建）的指令組成、`-h` 檢查、輸出檔解析放 `adapters/`。
+  - 讀上游、寫輸出、登記檢查放 `steps/`。
+- 原版「讀 run 資料夾」的函式（M1 時延後的 `board_outline_of_run`、`test_views(s9_run)`、`render_mode_of(s10_run)`）
+  在 `steps/_runs.py`（步驟共用的小工具）以 core 的純函式實作。
+
+**模組對照**
+
+| 原資料夾 | 本專案 | 內容 |
+|------|------|------|
+| `S10/train.py` 的 `gpu_info`、`S12` / `S14` / `dense` 的 `torch.cuda.is_available()` | `core/gpu.py` | `gpu_info()`、`cuda_available()`（延遲 import torch；`gs3d doctor` 也改用它） |
+| `S10/train.py` 的 `git_commit`、`prepare_downscaled`、`step_of`、指令樣板替換、設定組換算、tqdm 進度與 `Scene scale` 等記錄解析、checkpoint 轉 PLY | `adapters/gsplat.py` | `TrainPlan`：不執行就能列出完整指令（同 sfm 的 `SfmCommands`）；gsplat 輸出檔的位置與 JSON 欄位 |
+| `S11/dense.py` 的 COLMAP 指令（`plan`、`cmd`）與進度行 | `adapters/colmap.py` 加 `DenseCommands` | 沿用 M2 的 `check_plan`（`-h` 檢查） |
+| `S10` 的 `draw_val_compare`、`draw_gaussians`；`S12` 的 `draw_views`、`draw_compare`；`S14` 的 `draw_compare`；`dense` 的 `compose_rows`、`to_bgr8` | `core/plots.py` | 畫法不變、改成回傳影像。S12 與 S14 的 `draw_compare` 只差標籤文字，合併成一個函式（標籤當參數） |
+| `dense` 的 `dist_summary`、`fmt_dist` | `core/pointcloud.py` | |
+| `S11/evaluate.py` 的 `trace_runs`、`step_metrics`、`fmt`、`write_summary`、`adopted_note` | `steps/evaluate.py` | 追溯 run 在步驟；`summary.md` 的文字組成拆成純函式（可單獨測試） |
+| `S10/train.py`、`S12/cleanup.py`、`S11/evaluate.py`、`S14/export.py`（含 `build_site`、`check_site`）、`S11/dense.py` 的 `main` | `steps/train.py`、`cleanup.py`、`evaluate.py`、`export.py`、`dense.py` | 在 `steps/__init__.py` 註冊 |
+| `web/index.html` | `web/index.html` | 原樣複製（`web/assets/` 是產出，不上傳 git） |
+
+**runtime 的小改動**
+- `ctx.upstream(step, ref=…)`：指定某一步的某個 run（cleanup 讀 train 記錄的 align run、export 讀 cleanup 記錄的 align / train run）。
+  - 和主要上游一樣記進 manifest.json 的 `upstream`。
+  - 找不到時的錯誤訊息提示 `gs3d runs import`。
+- `ctx.progress()` 接上 gsplat 的 tqdm 進度與 COLMAP 的「Processing view i / n」。
+  - status.json 會有訓練與稠密重建的進度（M4 前端用）。
+  - 終端機仍每 `progress_every_s` 秒印一行（同原版；dense 原本用 `print`，改成 log）。
+
+**--dry-run**
+- train：組出 gsplat 指令寫到 `commands.txt`，檢查 `simple_trainer.py` 與資料夾存在，不訓練、不需要 GPU。
+- dense：組出全部 COLMAP 指令並以 `-h` 檢查參數名稱（同 sfm）。
+- cleanup / evaluate / export 不需要（沒有外部指令）。
+
+**stats.json 的路徑**（data_contracts 第 8 節）
+- 原版 train 的 `dataset_dir`、dense 的 `dataset` / `workspace` 是相對於原資料夾根目錄，本專案改成相對於工作區（`ws_rel`）。
+- export 的 `web_assets` / `site`：`web/` 在專案根目錄，記錄相對於專案根目錄的路徑。
+- 下游只讀 `ply`、`input_run`、`align_run`、`test_every`、`psnr`、`rasterize_mode` 等，原版匯入的 run 可以直接當上游。
+
+**測試**
+
+| 類別 | 內容 |
+|------|------|
+| `tests/unit/`（合成資料、不需要 GPU） | <ul><li>`adapters/gsplat`：各設定組的指令（baseline、mcmc、bilagrid_aa、long 的 `--steps-scaler`）、data_factor、記錄解析、檔名的步數。</li><li>`adapters/colmap` 的 `DenseCommands`：指令與 meshers 選擇。</li><li>train 端到端：假的 `simple_trainer.py`（測試寫的小腳本，照 gsplat 的檔名寫出 PLY、stats JSON、cfg.yml、renders），GPU 檢查以 monkeypatch 通過。驗證 point_cloud.ply、檢查、stats 鍵、checkpoint 只留最後一個、沒有 PLY 時由 checkpoint 轉出。</li><li>cleanup：合成高斯（盒子 + 散落的離群點 + 框外的點），CPU kNN，沒有 GPU 時跳過渲染比較（警告）。</li><li>evaluate：合成的 run 鏈（各步的 stats / checks）+ 合成盒子的 cleaned.ply，驗證尺寸、目標達成表、summary.md、追溯中斷時的警告。</li><li>export：合成 cleaned.ply → .splat 讀回驗證、web/assets 與 site/（`web_dir` 指到 tmp），門檻未過時不更新 web/。</li><li>dense：`--reuse-dense` 用合成的 fused.ply 與網格（不執行 COLMAP），驗證裁切、量測、板子平面；`--dry-run` 用 M2 的假 COLMAP。</li></ul> |
+| `tests/parity/`（`-m parity`，只寫 `tmp_path`；需要 GPU 的另加 `gpu`） | <ul><li>**train 指令**：以原版 run_20261212_092212 的路徑組出指令，與它 stats.json 的 `command` 逐字相同；並以實際的 gsplat `--help` 確認參數名稱（不需要 GPU）。</li><li>**cleanup**（gpu）：匯入原版 train 092212 與 align 085708 後執行。cleaned.ply、filter_steps.csv 的顆數與原版 run_20261212_110637 **位元組相同 / 數值相同**；渲染 PSNR 差 < 0.001 dB（同 M1 的容許值）。</li><li>**evaluate**：匯入原版整條 run 鏈（ingest … cleanup，含 latest）後執行。物體尺寸、顆數、目標達成表與原版 run_20261212_111256 相同（浮點容許 1e-9 相對差，同 M1）。</li><li>**export**（gpu）：.splat 與原版 run_20261212_111303 **位元組相同**；讀回誤差、網頁設定（除了時間與 run 名稱）、site/index.html 相同；渲染比較差 < 0.001 dB。</li><li>**dense**：匯入原版 run_20261212_061123（稠密工作區），以 `--reuse-dense` 加上原版 run_20261212_111318 的 `--set params.evaluate.table_y_m=0.0` 執行。fused_crop.ply、兩個網格位元組相同，量測、板子平面相同；3DGS ↔ 稠密點距離（gpu）相同。</li></ul> |
+
+**使用者驗收**（指令在寫完時提供）
+1. `bash scripts/check.sh` 全過；`pytest -m parity`、`pytest -m gpu` 全過。
+2. 在工作區接著 M2 的 align run 實際跑一次：`train --dry-run → train → cleanup → evaluate → export → dense --dry-run`。
+   - train：`bilagrid_aa`，整張 PSNR 與原版 22.55 dB 相差 ±1 dB 內（同設定重跑本來就差約 1 dB）。
+     原版這組設定本來就未過 PSNR 28 dB 與 20 分鐘兩項門檻（結束碼 2）；新版應該也是 2，門檻不改。
+   - cleanup / evaluate / export：以上面的 train 為輸入，只看門檻與合理性（數值會隨訓練的隨機性改變）。
+   - 網頁：`cd web && python -m http.server 8080` 能開啟新的模型。
+3. 原資料夾沒有被寫入（`find -newer`）。
+
+**使用者的決定**（2026-12-12：「同意，四項都照建議，請繼續撰寫」）
+1. **train 的 gsplat 參數名稱檢查**：原版沒有。建議 dry-run 與正式訓練前都執行 `simple_trainer.py <策略> --help`，
+   比對指令中的 `--參數` 名稱，不符就停止（同 COLMAP 的 `-h` 檢查，符合 CLAUDE.md 第 1 節第 8 點）。
+   代價是每次多約 5–10 秒（載入 torch）。
+2. **驗收訓練未過門檻時怎麼接下去**：建議 `gs3d run train --scene box_001 --force-latest`。
+   原版 box_001 的 train latest 也是「未達門檻、使用者採用」；不加的話 cleanup 要用 `--input-run` 指定。
+3. **dense 的驗收範圍**：建議只做 `--dry-run` 與 parity（`--reuse-dense`）。
+   完整的 COLMAP 稠密重建約 65 分鐘（patch match 58 分鐘），而 dense 不在正式流程中；之後需要時再實際跑一次。
+4. **web/assets 的位置**：建議維持 `configs/params.yaml` 目前的設定，放在專案根目錄的 `web/assets/`（已在 .gitignore 排除），
+   同原版的使用方式。另一個選項是改放工作區（`workspace/web/`），所有產出都在工作區，但網頁要另外複製 index.html。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

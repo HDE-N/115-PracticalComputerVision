@@ -137,6 +137,11 @@ config: {pipeline: {...}, params: {...}, scene: {...}, board: {...}, rig: {...}}
   原資料夾根目錄 = 匯入 run 的實際位置 `<根目錄>/output/<NN_步驟>/<scene>/<run>` 往上三層。
 - 上游是匯入的 run 時，步驟**不建立指向原資料夾檔案的硬連結**，一律複製，例：align 的 `dataset/images/`。
   這樣原資料夾的檔案連結數不會被改動。
+- M3 的步驟：
+  - train 的 `dataset_dir`、dense 的 `dataset` / `workspace`：相對於工作區（原版相對於原資料夾根目錄；下游不讀這些鍵）。
+  - export 的 `web_assets`、`site`：`web/` 在專案根目錄，記錄相對於專案根目錄的路徑。
+- 指定其他步驟的某個 run（例：cleanup 讀 train 記錄的 align run）用 `ctx.upstream(step, ref=<run 名稱>)`，
+  和主要上游一樣記在 manifest.json 的 `upstream`。上游是匯入的 run 時，它記錄的 run 也要已匯入。
 
 ## 9. CSV
 
