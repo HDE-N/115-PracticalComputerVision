@@ -1,11 +1,13 @@
-"""共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本。
+"""共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本、合成的標定照片。
 
 假相機產生棋盤格影像：
 - 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
 - 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
+ImageCamera：拍照時依序送出指定的 JPEG（合成的 ChArUco 照片，標定測試用）。
 
 程式來源：
   ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
+  ② synth_calib（合成標定照片）
   ③ 自行撰寫
 """
 
@@ -102,6 +104,21 @@ class FakeCamera:
         pass
 
 
+class ImageCamera(FakeCamera):
+    """拍照時依序送出 images 的 JPEG（每次 frames_after 換下一張，用完後重複最後一張）。"""
+
+    def __init__(self, cam_id: int, images: list[bytes]):
+        super().__init__(cam_id)
+        self.images = images
+        self.shots = 0
+
+    def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
+        data = self.images[min(self.shots, len(self.images) - 1)]
+        self.shots += 1
+        base = t_mono + self.t_offset
+        return [Frame(base + (k + 1) * 1e-3, time.time(), data, True) for k in range(n)]
+
+
 @pytest.fixture
 def fake_cams() -> list[FakeCamera]:
     """cam0：對焦目標 437、基準亮度 60（預期 gain 48）；cam1：對焦目標 612、基準亮度 90（預期 gain 16）。"""
@@ -111,11 +128,21 @@ def fake_cams() -> list[FakeCamera]:
 
 @pytest.fixture
 def pi_yaml(tmp_path: Path) -> Path:
-    """config/pi.yaml 的副本（寫入測試用）。"""
+    """config/ 的副本（pi.yaml 與標定用的 board.yaml、calib.yaml、rig.yaml；寫入測試用）。"""
     dst = tmp_path / "config" / "pi.yaml"
     dst.parent.mkdir()
     shutil.copy2(DEFAULT_CONFIG, dst)
+    for name in ("board.yaml", "calib.yaml", "rig.yaml"):
+        shutil.copy2(DEFAULT_CONFIG.parent / name, dst.parent / name)
     return dst
+
+
+@pytest.fixture(scope="session")
+def synth() -> Any:
+    """合成的標定照片（16 組 + 1 張近距離；整個測試只產生一次）。"""
+    from synth_calib import make_synth  # 用到時才產生（約數秒）
+
+    return make_synth()
 
 
 @pytest.fixture

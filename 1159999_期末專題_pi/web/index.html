@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <!--
-  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）。
+  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）；標定（P2）。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
-           拍照的提示音同原資料夾 S5/capture_rig.py 的 tone()）
+           拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
 <html lang="zh-Hant">
 <head>
@@ -29,10 +29,11 @@
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   td, th { padding: 3px 6px; border-bottom: 1px solid #3a3d44; text-align: left; }
   .cam { border-top: 1px solid #3a3d44; padding-top: 8px; margin-top: 8px; }
-  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; font-size: 13px; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; font-size: 13px; flex-wrap: wrap; }
   .row label { width: 52px; }
   .row input[type=range] { flex: 1; }
   .row input[type=number] { width: 64px; background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; }
+  .row input#calBaseline { width: 90px; }
   select { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
   progress { width: 100%; }
   ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
@@ -40,19 +41,21 @@
   canvas { width: 100%; height: 110px; background: #1e1f22; border-radius: 4px; }
   .muted { color: #9aa0a6; font-size: 12px; }
   input[type=text], textarea { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
-  #btnShot { font-size: 18px; padding: 10px 28px; background: #2f9e44; }
-  #btnShot:disabled { background: #555; }
+  #btnShot, #btnCalShot { font-size: 18px; padding: 10px 28px; background: #2f9e44; }
+  #btnShot:disabled, #btnCalShot:disabled { background: #555; }
   .thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
   .thumbs img { width: 256px; max-width: 48%; border-radius: 4px; background: #000; }
   #filesPanel { margin: 0 12px 12px; }
   #fileList tr.sel td { background: #34383f; }
-  #fileList button { padding: 2px 8px; font-size: 12px; margin-right: 4px; }
+  #fileList button, #calGroups button { padding: 2px 8px; font-size: 12px; margin-right: 4px; }
   .group { display: inline-block; vertical-align: top; margin: 4px; padding: 6px; background: #1e1f22; border-radius: 6px; font-size: 12px; }
   .group img { width: 160px; display: block; margin-top: 3px; border-radius: 3px; }
   .group.retake { outline: 2px solid #f2cc60; }
   a { color: #8cc4ff; }
-  #rsync { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+  #rsync, .cmd { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
   #notes { width: 100%; height: 60px; }
+  .cov { width: 320px; max-width: 48%; border-radius: 4px; }
+  #calGroups tr.excluded td { color: #777; }
 </style>
 </head>
 <body>
@@ -64,6 +67,7 @@
   <span class="chip" id="chipCpu">CPU —</span>
   <span class="chip" id="chipStream">串流連線 —</span>
   <span class="chip" id="chipStorage">儲存 —</span>
+  <span class="chip" id="chipRig">標定 —</span>
   <span class="chip" id="chipBusy">閒置</span>
 </header>
 <main>
@@ -78,16 +82,40 @@
     <p class="muted">黃色框：計算清晰度的中央區域。自動調整時，把 ChArUco 板或有紋理的物體放在拍攝距離、兩台畫面的框內，掃描期間不要移動。</p>
     <div class="panel">
       <h2>拍照</h2>
+      <div id="photoRig" class="muted"></div>
       <div class="row">
         <label style="width:auto">場景</label>
         <input type="text" id="scene" placeholder="例：desk_001" maxlength="64">
         <button id="btnPhotoStart">開始拍照</button>
         <button id="btnPhotoEnd" class="danger">結束拍照</button>
       </div>
-      <p class="muted">場景名稱：英數字、_、-（要和伺服器 configs/scenes/&lt;場景&gt;.yaml 同名）。拍照 session 開著時不能自動調整或改對焦與 gain。</p>
+      <p class="muted">場景名稱：英數字、_、-（要和伺服器 configs/scenes/&lt;場景&gt;.yaml 同名）。拍照或標定 session 開著時不能自動調整或改對焦與 gain。</p>
       <div class="row"><button id="btnShot" disabled>拍攝（空白鍵）</button> <span id="photoInfo" class="muted">沒有開著的 session</span></div>
       <div id="photoMsg"></div>
       <div class="thumbs" id="photoThumbs"></div>
+    </div>
+    <div class="panel">
+      <h2>標定（ChArUco，目前的設定檔）</h2>
+      <div id="calRig" class="muted"></div>
+      <div class="row">
+        <button id="btnCalStart">開始標定</button>
+        <button id="btnCalEnd" class="danger">結束標定</button>
+        <button id="btnCalRestart" class="danger">重新標定（刪除這次的照片與結果）</button>
+      </div>
+      <p class="muted">拍 20–30 組：距離 0.4–0.9 m；畫面四角、邊緣、中央都要有；板子要傾斜；至少一半的組兩台都拍到板子；按下時板子要靜止。
+        角點不足的組照樣保存，計算時自行判斷是否採用。</p>
+      <div class="row"><button id="btnCalShot" disabled>拍攝（空白鍵）</button> <span id="calInfo" class="muted">沒有開著的標定 session</span></div>
+      <div id="calMsg"></div>
+      <div class="thumbs" id="calThumbs"></div>
+      <div class="row">
+        <label style="width:auto">游標卡尺實測的相機間距</label>
+        <input type="number" id="calBaseline" step="0.1" min="1"> mm
+        <button id="btnCalRun">執行標定</button>
+        <button id="btnCalSave" class="danger">寫入 rig.yaml</button>
+      </div>
+      <progress id="calProg" value="0" max="1"></progress>
+      <div id="calText" class="muted"></div>
+      <div id="calResult"></div>
     </div>
     <div class="panel">
       <h2>訊息</h2>
@@ -118,7 +146,7 @@
   </section>
 </main>
 <div class="panel" id="filesPanel">
-  <h2>檔案（照片）</h2>
+  <h2>檔案（照片、標定）</h2>
   <div class="row"><button id="btnFiles">重新整理列表</button> <span class="muted" id="filesRoot"></span></div>
   <table id="fileList"></table>
   <div id="detail"></div>
@@ -128,6 +156,7 @@
 const TAB = Math.random().toString(36).slice(2, 10);   // 本分頁的代號：串流被其他分頁接手時用來判斷
 const $ = (id) => document.getElementById(id);
 const stream = $("stream");
+const KIND_TEXT = {photo: "照片", calib: "標定"};
 let lastStatus = null;
 let camsBuilt = false;
 let mismatch = 0;
@@ -252,6 +281,14 @@ function renderTune(t) {
   }
 }
 
+const RIG_CLASS = {ok: "ok", mismatch: "warn", none: "warn", error: "bad"};
+function renderRig(rig) {
+  const c = RIG_CLASS[rig.state] || null;
+  $("chipRig").textContent = `標定 ${rig.text}`;
+  cls($("chipRig"), c);
+  for (const id of ["photoRig", "calRig"]) { $(id).textContent = `目前設定檔的標定：${rig.text}`; cls($(id), c); }
+}
+
 function render(s) {
   lastStatus = s;
   const sys = s.system;
@@ -267,6 +304,7 @@ function render(s) {
   cls($("chipStorage"), s.storage.ok ? "ok" : "bad");
   $("chipBusy").textContent = s.busy ? `進行中：${s.busy}` : "閒置";
   cls($("chipBusy"), s.busy ? "warn" : null);
+  renderRig(s.rig);
 
   // 連續兩次看到別的分頁代號才顯示（剛開頁面時，串流請求可能比狀態請求晚到）
   mismatch = (s.stream.tab && s.stream.tab !== TAB) ? mismatch + 1 : 0;
@@ -291,53 +329,66 @@ function render(s) {
       setIfIdle(k + "N" + c.id, c.controls[name]);
     }
   }
-  const busy = !!s.busy, open = !!s.photo;
+  const busy = !!s.busy, open = !!s.photo || !!s.calib.session;
   $("btnSave").disabled = busy;
-  for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // 拍照 session 開著時鎖定相機設定
+  for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著時鎖定相機設定
   document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy || open; });
 
   renderTune(s.tune);
   renderPhoto(s.photo);
+  renderCalib(s.calib);
   $("messages").textContent = s.messages.slice().reverse().join("\n");
 }
 
-// ---------------------------------------------------------------- 拍照
+// ---------------------------------------------------------------- 拍照與標定拍攝（空白鍵拍目前開著的 session）
 let shooting = false;
 function renderPhoto(p) {
-  $("btnPhotoStart").disabled = !!p;
+  const calibOpen = !!(lastStatus && lastStatus.calib.session);
+  $("btnPhotoStart").disabled = !!p || calibOpen;
   $("btnPhotoEnd").disabled = !p;
   $("btnShot").disabled = !p || shooting || !!(p && p.stopped);
-  if (!p) { $("photoInfo").textContent = "沒有開著的 session"; return; }
+  if (!p) { $("photoInfo").textContent = calibOpen ? "標定 session 開著" : "沒有開著的 session"; return; }
   $("photoInfo").innerHTML = `<b>${esc(p.path)}</b>：${p.groups} 組（本次正常 ${p.groups_ok}、待重拍 ` +
     `<span class="${p.groups_retake ? "warn" : ""}">${p.groups_retake}</span>），${p.runtime_min} 分` +
     (p.stopped ? `<br><span class="bad">已停止：${esc(p.stopped)}</span>` : "");
 }
-function showShot(r) {
-  const m = $("photoMsg");
+function showShot(r, kind) {
+  const m = $(kind === "photo" ? "photoMsg" : "calMsg");
+  const th = $(kind === "photo" ? "photoThumbs" : "calThumbs");
   if (!r.ok) { m.className = "bad"; m.textContent = "失敗：" + r.error; tone(220, 600); return; }
+  const corners = r.corners ? "，角點 " + Object.entries(r.corners).map(([k, v]) => `${k} ${v}`).join("、") : "";
   if (r.reasons.length) {
-    m.className = "warn"; m.textContent = `${r.group}：${r.reasons.join("；")}（待重拍，請在同一位置再拍一次）`; tone(330, 500);
+    m.className = "warn";
+    m.textContent = `${r.group}：${r.reasons.join("；")}` +
+      (r.retake ? "（待重拍，請在同一位置再拍一次）" : "（照片已保存）");
+    tone(330, 500);
   } else {
-    m.className = "ok"; m.textContent = `${r.group} 完成，時間差 ${r.skew_ms} ms，溫度 ${fmt(r.temp_c)}°C`; tone(880, 120);
+    m.className = "ok"; m.textContent = `${r.group} 完成，時間差 ${r.skew_ms} ms${corners}，溫度 ${fmt(r.temp_c)}°C`;
+    tone(880, 120);
   }
   if (r.stopped) m.textContent += `；已停止：${r.stopped}`;
-  $("photoThumbs").innerHTML = r.files.map((f) =>
+  th.innerHTML = r.files.map((f) =>
     `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
     `<img src="/files/thumb?scale=8&path=${encodeURIComponent(f)}" alt="${esc(f)}"></a>`).join("");
 }
 async function shoot() {
-  if (shooting || !lastStatus || !lastStatus.photo) return;
-  shooting = true; $("btnShot").disabled = true;
+  if (shooting || !lastStatus) return;
+  const kind = lastStatus.photo ? "photo" : (lastStatus.calib.session ? "calib" : null);
+  if (!kind || (kind === "calib" && lastStatus.calib.running)) return;
+  shooting = true; $("btnShot").disabled = true; $("btnCalShot").disabled = true;
   try {
-    const r = await postQuiet("/api/photo/capture");
-    showShot(r);
-    if (r.ok && lastStatus.photo) lastStatus.photo.stopped = r.stopped;
+    const r = await postQuiet(`/api/${kind}/capture`);
+    showShot(r, kind);
+    const sess = kind === "photo" ? lastStatus.photo : lastStatus.calib.session;
+    if (r.ok && sess) sess.stopped = r.stopped;
   } finally {
     shooting = false;
     renderPhoto(lastStatus && lastStatus.photo);
+    if (lastStatus) renderCalib(lastStatus.calib);
   }
 }
 $("btnShot").onclick = shoot;
+$("btnCalShot").onclick = shoot;
 document.addEventListener("keydown", (e) => {
   const tag = (document.activeElement && document.activeElement.tagName) || "";
   if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") { e.preventDefault(); shoot(); }
@@ -355,45 +406,169 @@ $("btnPhotoEnd").onclick = async () => {
   if (j.ok) { loadFiles(); }
 };
 
+// ---------------------------------------------------------------- 標定
+let calKey = null;
+function renderCalib(c) {
+  const p = c.session;
+  const photoOpen = !!(lastStatus && lastStatus.photo);
+  $("btnCalStart").disabled = !!p || photoOpen;
+  $("btnCalEnd").disabled = !p || c.running;
+  $("btnCalRestart").disabled = !p || c.running;
+  $("btnCalShot").disabled = !p || shooting || c.running || !!(p && p.stopped);
+  $("btnCalRun").disabled = !p || c.running;
+  $("btnCalSave").disabled = !c.result || !c.result.passed || c.running || c.saved;
+  const bl = $("calBaseline");
+  if (!bl.dataset.init && c.baseline_mm !== null && c.baseline_mm !== undefined) { bl.value = c.baseline_mm; bl.dataset.init = "1"; }
+  if (!p) {
+    $("calInfo").textContent = photoOpen ? "拍照 session 開著" : "沒有開著的標定 session";
+  } else {
+    $("calInfo").innerHTML = `<b>${esc(p.path)}</b>：${p.groups} 組，${p.runtime_min} 分` +
+      (p.stopped ? `<br><span class="bad">已停止：${esc(p.stopped)}</span>` : "");
+  }
+  $("calProg").max = c.total || 1;
+  $("calProg").value = c.running ? (c.done || 0) : 0;
+  $("calText").textContent = c.running ? `計算中：${c.text}` :
+    (c.error ? `失敗：${c.error}` : (c.result ? `${c.result.run}：${c.result.passed ? "通過" : "未通過"}` +
+      (c.saved ? `；已寫入 rig.yaml${c.backup ? `（舊檔備份 ${c.backup}）` : ""}` : "") : ""));
+  cls($("calText"), c.error ? "bad" : null);
+  const key = `${c.version}:${c.result ? c.result.run : ""}:${c.saved}:${p ? p.session : ""}`;
+  if (key !== calKey) { calKey = key; loadCalSummary(); }
+}
+function errCls(v, lim) { return v === null || v === undefined ? "" : (v > 2 * lim ? "bad" : v > lim ? "warn" : "ok"); }
+async function loadCalSummary() {
+  const box = $("calResult");
+  const j = await (await fetch("/api/calib/summary", {cache: "no-store"})).json().catch(() => ({ok: false}));
+  if (!j.ok) { box.innerHTML = `<p class="bad">${esc(j.error || "讀取失敗")}</p>`; return; }
+  const s = j.summary;
+  if (!s) { box.innerHTML = ""; return; }
+  const li = s.params.intrinsic.max_rms_px, le = s.params.extrinsic.max_rms_px;
+  const cams = Object.keys(s.intrinsic);
+  const v = encodeURIComponent(s.run);
+  let h = `<h2 class="${s.passed ? "ok" : "bad"}">${esc(s.run)}：${s.passed ? "通過門檻" : "未通過"}（${s.n_groups} 組，${s.seconds} 秒）</h2>`;
+  if (s.problems.length) h += `<ul class="bad">${s.problems.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  if (s.warnings.length) h += `<ul class="warn">${s.warnings.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  h += `<table><tr><th>相機</th><th>RMS（門檻 ${li} px）</th><th>採用 / 可用</th><th>涵蓋率</th><th>fx</th><th>fy</th><th>cx</th><th>cy</th></tr>`;
+  for (const k of cams) {
+    const ic = s.intrinsic[k];
+    const K = ic.K || [[null, null, null], [null, null, null]];
+    h += `<tr><td>cam${k}</td><td class="${errCls(ic.rms_px, li)}">${fmt(ic.rms_px, 3)}</td>` +
+      `<td>${ic.n_used ?? "—"} / ${ic.n_valid}</td><td>${ic.coverage === undefined ? "—" : Math.round(ic.coverage * 100) + "%"}</td>` +
+      `<td>${fmt(K[0][0], 1)}</td><td>${fmt(K[1][1], 1)}</td><td>${fmt(K[0][2], 1)}</td><td>${fmt(K[1][2], 1)}</td></tr>`;
+  }
+  h += "</table>";
+  const e = s.extrinsic, b = s.baseline;
+  if (e) {
+    h += `<div class="row">外參 RMS <b class="${errCls(e.rms_px, le)}">${fmt(e.rms_px, 3)}</b> px（門檻 ${le}），` +
+      `採用 ${e.n_used ?? "—"} / ${e.n_pairs_valid} 組` +
+      (b ? `；基線 ${fmt(b.calibrated_mm, 1)} mm，實測 ${b.measured_mm ?? "—"} mm，誤差 ` +
+           `<b class="${b.err_pct === null ? "" : (b.err_pct > s.params.max_baseline_err_pct ? "bad" : "ok")}">${b.err_pct ?? "—"}%</b>` +
+           `（門檻 ${s.params.max_baseline_err_pct}%）` : "") + `</div>`;
+  }
+  h += `<div class="row">` + cams.map((k) =>
+    `<div>cam${k} 角點分布（紅色格子 = 沒有角點，請補拍）<br>` +
+    `<img class="cov" src="/calib/image?kind=coverage&cam=${k}&v=${v}"></div>`).join("") + `</div>`;
+  h += `<table id="calGroups"><tr><th>組</th>` + cams.map((k) => `<th>cam${k} 角點 / 誤差</th>`).join("") +
+    `<th>兩台共同角點 / 誤差</th><th>問題</th><th></th></tr>`;
+  for (const g of Object.values(s.groups)) {
+    const st = g.stereo || {};
+    h += `<tr class="${g.excluded ? "excluded" : ""}"><td>${esc(g.group)}</td>` +
+      cams.map((k) => { const x = g.cams[k] || {}; return `<td class="${x.used ? errCls(x.error_px, li) : ""}" title="${esc(x.reason || "")}">` +
+        `${x.n_corners ?? "—"} / ${fmt(x.error_px, 3)}${x.used ? "" : "（未採用）"}</td>`; }).join("") +
+      `<td class="${st.used ? errCls(st.error_px, le) : ""}" title="${esc(st.reason || "")}">${st.n_common ?? "—"} / ${fmt(st.error_px, 3)}` +
+      `${st.used === false ? "（未採用）" : ""}</td>` +
+      `<td class="${g.suggest_retake ? "warn" : ""}">${g.excluded ? "已排除" : esc(g.issues.join("；"))}${g.suggest_retake ? "（建議重拍）" : ""}</td>` +
+      `<td><button data-group="${esc(g.group)}" data-ex="${g.excluded ? "0" : "1"}">${g.excluded ? "取消排除" : "排除"}</button>` +
+      cams.map((k) => `<a href="/calib/image?kind=group&group=${encodeURIComponent(g.group)}&cam=${k}" target="_blank">cam${k}</a>`).join(" ") +
+      `</td></tr>`;
+  }
+  h += "</table>";
+  if (j.status.saved) {
+    h += `<div class="muted">已寫入 Pi 的 config/rig.yaml。拿回伺服器的倉庫（在伺服器執行，把目的地換成實際位置），授權 commit 後，` +
+      `Pi 再執行 git checkout -- config/ 與 git pull：</div>` +
+      j.scp.map((c) => `<input class="cmd" readonly value="${esc(c)}">`).join("");
+  }
+  box.innerHTML = h;
+  box.querySelectorAll("button[data-group]").forEach((btn) => {
+    btn.onclick = async () => {
+      const ex = btn.dataset.ex === "1";
+      await post("/api/calib/exclude", {group: btn.dataset.group, exclude: ex});
+    };
+    btn.disabled = !(lastStatus && lastStatus.calib.session) || (lastStatus && lastStatus.calib.running);
+  });
+}
+$("btnCalStart").onclick = async () => {
+  const prof = lastStatus ? lastStatus.profile : "?";
+  if (!confirm(`開始標定設定檔 ${prof}？標定和目前的對焦值綁定，標定後不要再改對焦、解析度與相機位置。`)) return;
+  const j = await post("/api/calib/start");
+  if (j.ok) { $("calMsg").textContent = ""; $("calThumbs").innerHTML = ""; loadFiles(); }
+};
+$("btnCalEnd").onclick = async () => {
+  const p = lastStatus && lastStatus.calib.session;
+  if (!p || !confirm(`結束 ${p.path}（${p.groups} 組）？會寫入 session_summary.json 與 SHA256SUMS。`)) return;
+  const j = await post("/api/calib/end");
+  if (j.ok) loadFiles();
+};
+$("btnCalRestart").onclick = async () => {
+  const p = lastStatus && lastStatus.calib.session;
+  if (!p) return;
+  if (!confirm(`重新標定：刪除 ${p.path} 的所有照片（${p.groups} 組）與計算結果，再開新的標定 session？` +
+               `\n已寫入的 rig.yaml 不受影響。刪除後無法復原。`)) return;
+  const typed = prompt(`再確認一次：請輸入 session 名稱 ${p.session}`);
+  if (typed === null) return;
+  const j = await post("/api/calib/restart", {confirm: typed.trim()});
+  if (j.ok) { $("calMsg").textContent = ""; $("calThumbs").innerHTML = ""; loadFiles(); }
+};
+$("btnCalRun").onclick = () => post("/api/calib/run", {baseline_mm: $("calBaseline").value});
+$("btnCalSave").onclick = async () => {
+  const c = lastStatus && lastStatus.calib;
+  if (!c || !c.result) return;
+  if (!confirm(`把 ${c.result.run} 寫入 config/rig.yaml 的 profiles.${lastStatus.profile}？舊檔會先備份到 config/rig_history/。`)) return;
+  if (!confirm("再確認一次：伺服器之後會以這份標定處理對焦相同的資料。")) return;
+  const j = await post("/api/calib/save");
+  if (j.ok) alert(`已寫入 ${j.rig_yaml}` + (j.backup ? `\n舊檔備份：${j.backup}` : ""));
+};
+
 // ---------------------------------------------------------------- 檔案
-let selected = null;   // [scene, session]
+let selected = null;   // [kind, scene, session]
 function mb(b) { return (b / 1e6).toFixed(1) + " MB"; }
 async function loadFiles() {
   const j = await (await fetch("/api/files", {cache: "no-store"})).json().catch(() => ({ok: false}));
   if (!j.ok) { $("fileList").innerHTML = `<tr><td class="bad">${esc(j.error || "讀取失敗")}</td></tr>`; return; }
-  $("filesRoot").textContent = `資料根目錄 ${j.root}/photo`;
+  $("filesRoot").textContent = `資料根目錄 ${j.root}（photo/、calib/）`;
   const rows = j.sessions.map((s) => {
-    const sel = selected && selected[0] === s.scene && selected[1] === s.session;
+    const sel = selected && selected[0] === s.kind && selected[1] === s.scene && selected[2] === s.session;
     const state = s.open ? '<span class="warn">拍攝中</span>' : (s.ended ? "已結束" : '<span class="warn">未正常結束</span>');
-    return `<tr class="${sel ? "sel" : ""}"><td>${esc(s.scene)}</td><td>${esc(s.session)}</td><td>${esc(s.profile)}</td>` +
-      `<td>${s.groups}</td><td class="${s.retake ? "warn" : ""}">${s.retake}</td><td>${mb(s.bytes)}</td>` +
+    const data = `data-kind="${esc(s.kind)}" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}"`;
+    return `<tr class="${sel ? "sel" : ""}"><td>${KIND_TEXT[s.kind] || esc(s.kind)}</td><td>${esc(s.scene)}</td><td>${esc(s.session)}</td>` +
+      `<td>${esc(s.profile)}</td><td>${s.groups}</td><td class="${s.retake ? "warn" : ""}">${s.retake}</td><td>${mb(s.bytes)}</td>` +
       `<td>${state}</td><td>${esc(s.notes)}</td><td>` +
-      `<button data-act="open" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">內容</button>` +
-      (s.open ? "" : `<button data-act="resume" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">接續拍攝</button>` +
-                     `<button class="danger" data-act="delete" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}">刪除</button>`) +
+      `<button data-act="open" ${data}>內容</button>` +
+      (s.open ? "" : `<button data-act="resume" ${data}>接續拍攝</button>` +
+                     `<button class="danger" data-act="delete" ${data}>刪除</button>`) +
       `</td></tr>`;
   }).join("");
-  $("fileList").innerHTML = `<tr><th>場景</th><th>session</th><th>設定檔</th><th>組數</th><th>待重拍</th><th>大小</th>` +
-    `<th>狀態</th><th>備註</th><th></th></tr>` + (rows || `<tr><td colspan="9" class="muted">沒有照片 session</td></tr>`);
+  $("fileList").innerHTML = `<tr><th>種類</th><th>場景 / 設定檔</th><th>session</th><th>設定檔</th><th>組數</th><th>待重拍</th><th>大小</th>` +
+    `<th>狀態</th><th>備註</th><th></th></tr>` + (rows || `<tr><td colspan="10" class="muted">沒有 session</td></tr>`);
   $("fileList").querySelectorAll("button[data-act]").forEach((b) => {
-    b.onclick = () => fileAction(b.dataset.act, b.dataset.scene, b.dataset.session);
+    b.onclick = () => fileAction(b.dataset.act, b.dataset.kind, b.dataset.scene, b.dataset.session);
   });
 }
-async function fileAction(act, scene, session) {
-  if (act === "open") { selected = [scene, session]; loadFiles(); loadDetail(); return; }
+async function fileAction(act, kind, scene, session) {
+  const rel = `${kind}/${scene}/${session}`;
+  if (act === "open") { selected = [kind, scene, session]; loadFiles(); loadDetail(); return; }
   if (act === "resume") {
-    if (!confirm(`接續拍攝 photo/${scene}/${session}？組號接著編。`)) return;
-    const j = await post("/api/photo/resume", {scene, session});
-    if (j.ok) { $("scene").value = scene; loadFiles(); }
+    if (!confirm(`接續拍攝 ${rel}？組號接著編。`)) return;
+    const j = await post(`/api/${kind}/resume`, {scene, session});
+    if (j.ok) { if (kind === "photo") $("scene").value = scene; loadFiles(); }
     return;
   }
   if (act === "delete") {
-    if (!confirm(`刪除整個 photo/${scene}/${session}（所有照片與紀錄）？刪除後無法復原。`)) return;
+    if (!confirm(`刪除整個 ${rel}（所有照片與紀錄）？刪除後無法復原。`)) return;
     const typed = prompt(`再確認一次：請輸入 session 名稱 ${session}`);
     if (typed === null) return;
-    const j = await post("/api/files/delete", {scene, session, confirm: typed.trim()});
+    const j = await post("/api/files/delete", {kind, scene, session, confirm: typed.trim()});
     if (j.ok) {
-      if (selected && selected[0] === scene && selected[1] === session) { selected = null; $("detail").innerHTML = ""; }
+      if (selected && selected.join("/") === rel) { selected = null; $("detail").innerHTML = ""; }
       loadFiles();
     }
   }
@@ -403,12 +578,14 @@ function fileLink(f) {
 }
 async function loadDetail() {
   if (!selected) return;
-  const q = `scene=${encodeURIComponent(selected[0])}&session=${encodeURIComponent(selected[1])}`;
+  const [kind, scene, session] = selected;
+  const q = `kind=${encodeURIComponent(kind)}&scene=${encodeURIComponent(scene)}&session=${encodeURIComponent(session)}`;
   const d = await (await fetch("/api/files/session?" + q, {cache: "no-store"})).json().catch(() => ({ok: false}));
   if (!d.ok) { $("detail").innerHTML = `<p class="bad">${esc(d.error || "讀取失敗")}</p>`; return; }
   const groups = d.groups.map((g) =>
     `<div class="group ${g.retake ? "retake" : ""}"><b>${esc(g.group)}</b> ${g.skew_ms ?? "—"} ms` +
-    (g.retake ? `<div class="warn">${esc(g.reasons.join("；"))}</div>` : "") +
+    (g.corners ? `<div>角點 ${esc(Object.entries(g.corners).map(([k, v]) => `${k} ${v}`).join("、"))}</div>` : "") +
+    (g.reasons.length ? `<div class="warn">${esc(g.reasons.join("；"))}</div>` : "") +
     g.images.map((f) => `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
       `<img loading="lazy" src="/files/thumb?scale=8&path=${encodeURIComponent(f)}"></a>`).join("") +
     `<div>${g.files.map(fileLink).join(" ")}</div></div>`).join("");
@@ -416,11 +593,13 @@ async function loadDetail() {
     `<div class="muted">傳到伺服器（在伺服器執行，把 &lt;伺服器資料夾&gt; 換成實際位置）：</div>` +
     `<div class="row"><input id="rsync" readonly value="${esc(d.rsync)}"><button id="btnCopy">複製</button></div>` +
     `<div class="muted">檔案：${d.files.map(fileLink).join("、")}</div>` +
+    (d.results.length ? `<div class="muted">標定結果：${d.results.map((f) =>
+      `<a href="/files/download?path=${encodeURIComponent(f)}">${esc(f.split("/").slice(4).join("/"))}</a>`).join("、")}</div>` : "") +
     `<div class="muted">備註（notes.txt）：</div><textarea id="notes">${esc(d.notes)}</textarea>` +
     `<div class="row"><button id="btnNotes">儲存備註</button></div>` + groups;
   $("btnCopy").onclick = () => { $("rsync").select(); navigator.clipboard?.writeText($("rsync").value).catch(() => {}); };
   $("btnNotes").onclick = async () => {
-    const j = await post("/api/files/notes", {scene: selected[0], session: selected[1], text: $("notes").value});
+    const j = await post("/api/files/notes", {kind, scene, session, text: $("notes").value});
     if (j.ok) loadFiles();
   };
 }

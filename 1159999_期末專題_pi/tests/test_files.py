@@ -1,4 +1,4 @@
-"""files.py：照片 session 的列表、內容、路徑限制、縮圖、備註、刪除。
+"""files.py：照片與標定 session 的列表、內容、路徑限制、縮圖、備註、刪除。
 
 程式來源：① pytest、OpenCV ③ 自行撰寫
 """
@@ -45,7 +45,9 @@ def test_list_and_detail(cfg: dict[str, Any], session: PhotoSession) -> None:
     s = out[0]
     assert s["groups"] == 2 and s["retake"] == 0 and s["ended"] and not s["open"] and s["bytes"] > 0
     assert s["profile"] == "object"
-    assert files.list_sessions(root, ("box_test", session.session))[0]["open"] is True
+    assert files.list_sessions(root, ("photo", "box_test", session.session))[0]["open"] is True
+    assert files.list_sessions(root, ("calib", "box_test", session.session))[0]["open"] is False
+    assert s["kind"] == "photo"
 
     d = files.session_detail(root, "box_test", session.session)
     assert d["path"] == f"photo/box_test/{session.session}" and len(d["groups"]) == 2
@@ -107,7 +109,7 @@ def test_delete(cfg: dict[str, Any], session: PhotoSession, fake_cams: list[Fake
     with pytest.raises(ValueError, match="確認"):
         files.delete_session(root, "box_test", name, "wrong")
     with pytest.raises(CaptureError, match="正在拍攝"):
-        files.delete_session(root, "box_test", name, name, open_key=("box_test", name))
+        files.delete_session(root, "box_test", name, name, open_key=("photo", "box_test", name))
     with pytest.raises(CaptureError):
         files.delete_session(root, "..", name, name)
     assert session.session_dir.is_dir()
@@ -121,3 +123,53 @@ def test_rsync_command(tmp_path: Path) -> None:
     cmd = files.rsync_command("user4", "192.168.1.20", tmp_path, "box_test", "20261213_101500")
     assert cmd == (f"rsync -av --progress user4@192.168.1.20:{tmp_path.resolve().as_posix()}"
                    f"/photo/box_test/20261213_101500/ <伺服器資料夾>/box_test/20261213_101500/")
+    cmd = files.rsync_command("user4", "pi", tmp_path, "object", "20261213_101500", kind="calib")
+    assert "/calib/object/20261213_101500/ <伺服器資料夾>/object/20261213_101500/" in cmd
+    with pytest.raises(CaptureError):
+        files.rsync_command("user4", "pi", tmp_path, "object", "20261213_101500", kind="video")
+
+
+# ---------------------------------------------------------------- 標定 session（P2）
+@pytest.fixture
+def calib_session(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> PhotoSession:
+    """標定 session（calib/object/<時間>），拍 1 組、有計算結果的檔案、已結束。"""
+    for c in fake_cams:
+        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+    s = PhotoSession.start(cfg, fake_cams, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: 40.0)
+    s.capture()
+    run = s.session_dir / "calib" / "run_20261213_120000"
+    run.mkdir(parents=True)
+    (run / "summary.json").write_text("{}", encoding="utf-8")
+    s.end()
+    return s
+
+
+def test_calib_sessions(cfg: dict[str, Any], session: PhotoSession, calib_session: PhotoSession) -> None:
+    root = _root(cfg)
+    (root / "calib_object" / "20261202_172847").mkdir(parents=True)     # 原資料夾 S5 的舊標定位置：不列出
+    out = files.list_sessions(root)
+    assert sorted((s["kind"], s["scene"]) for s in out) == [("calib", "object"), ("photo", "box_test")]
+    c = next(s for s in out if s["kind"] == "calib")
+    assert c["session"] == calib_session.session and c["groups"] == 1 and c["retake"] == 0
+    assert next(s for s in files.list_sessions(root, ("calib", "object", calib_session.session))
+                if s["kind"] == "calib")["open"] is True
+
+    d = files.session_detail(root, "object", calib_session.session, kind="calib")
+    assert d["path"] == f"calib/object/{calib_session.session}" and d["kind"] == "calib"
+    assert d["session_json"]["mode"] == "calib" and d["session_json"]["scene"] == "calib_object"
+    assert d["groups"][0]["corners"] is None                    # 沒有計數器（fake_cams 不是 ChArUco）
+    assert d["results"] == [f"{d['path']}/calib/run_20261213_120000/summary.json"]
+    assert files.resolve_file(root, d["results"][0]).name == "summary.json"
+    assert files.resolve_file(root, d["groups"][0]["images"][0]).suffix == ".jpg"
+    with pytest.raises(FileNotFoundError):
+        files.session_detail(root, "object", calib_session.session)            # 種類預設 photo：找不到
+    with pytest.raises(CaptureError):
+        files.session_detail(root, "object", calib_session.session, kind="video")
+
+    assert files.write_notes(root, "object", calib_session.session, "標定", kind="calib") > 0
+    with pytest.raises(CaptureError, match="正在拍攝"):
+        files.delete_session(root, "object", calib_session.session, calib_session.session,
+                             open_key=("calib", "object", calib_session.session), kind="calib")
+    files.delete_session(root, "object", calib_session.session, calib_session.session, kind="calib")
+    assert not (root / "calib" / "object").exists() and (root / "calib").is_dir()
+    assert [s["kind"] for s in files.list_sessions(root)] == ["photo"]

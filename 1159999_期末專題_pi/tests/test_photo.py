@@ -1,4 +1,4 @@
-"""photo.py：同步挑影格（對照原版）、拍照 session 的檔案格式、待重拍、接續、SHA256SUMS。
+"""photo.py：同步挑影格（對照原版）、拍照 session 的檔案格式、待重拍、接續、SHA256SUMS；標定 session（P2）。
 
 程式來源：① pytest、Python 標準函式庫 importlib、random ③ 自行撰寫
 """
@@ -14,9 +14,10 @@ from typing import Any
 
 import pytest
 
-from conftest import FakeCamera
+from conftest import FakeCamera, ImageCamera
+from pi_rig.calib import BoardCounter
 from pi_rig.cameras import Frame
-from pi_rig.config import wanted_controls
+from pi_rig.config import load_yaml, wanted_controls
 from pi_rig.photo import (
     SUMS_NAME,
     CaptureError,
@@ -25,6 +26,7 @@ from pi_rig.photo import (
     pick_synchronized,
     sha256_file,
 )
+from synth_calib import BOARD_YAML
 
 ORIG_PI_COMMON = Path(__file__).resolve().parents[2] / "1159999_期末專題" / "common" / "pi_common.py"
 
@@ -202,3 +204,54 @@ def test_capture_after_end(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> 
     s.end()
     with pytest.raises(CaptureError, match="已結束"):
         s.capture()
+
+
+# ---------------------------------------------------------------- 標定 session（P2）
+def test_calib_session_counts_corners(cfg: dict[str, Any], synth: Any) -> None:
+    """標定：calib/<profile>/<session>、mode calib、每組數角點；角點不足只列原因，不標記待重拍（同 S5）。"""
+    counter = BoardCounter(load_yaml(BOARD_YAML))
+    cams = [ImageCamera(0, [synth.near, b"not a jpeg"]), ImageCamera(1, [synth.near, b"not a jpeg"])]
+    _apply(cfg, cams)
+    s = PhotoSession.start(cfg, cams, "object", "ignored", kind="calib", counter=counter, min_corners=6,
+                           throttled=lambda: 0, temp=lambda: 40.0)
+    d = s.session_dir
+    assert d.parent.parent == Path(cfg["storage"]["root"]).resolve() / "calib" and d.parent.name == "object"
+    assert s.rel == f"calib/object/{s.session}" and s.info()["kind"] == "calib"
+    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    assert sj["mode"] == "calib" and sj["scene"] == "calib_object" and sj["profile"] == "object"
+
+    r = s.capture()                                       # 板子在畫面中
+    assert r["corners"]["cam0"] >= 6 and r["corners"]["cam1"] >= 6 and not r["reasons"]
+    assert r["files"] == [f"{s.rel}/group_00001/cam0.jpg", f"{s.rel}/group_00001/cam1.jpg"]
+    r = s.capture()                                       # 解不開的影像：角點 0
+    assert r["corners"] == {"cam0": 0, "cam1": 0} and r["retake"] is False
+    assert any("ChArUco 角點不足" in x for x in r["reasons"])
+    gj = json.loads((d / "group_00002" / "group.json").read_text(encoding="utf-8"))
+    assert gj["charuco_corners"] == {"cam0": 0, "cam1": 0} and gj["retake"] is False and gj["retake_reasons"]
+    assert s.info()["groups"] == 2 and s.info()["groups_ok"] == 1 and s.info()["groups_retake"] == 0
+    s.end()
+
+    # 接續：同一個設定檔的標定 session；用拍照的種類找不到
+    r2 = PhotoSession.resume(cfg, cams, "object", "", s.session, kind="calib", counter=counter)
+    assert r2.group_idx == 2 and r2.capture()["group"] == "group_00003"
+    r2.end()
+    with pytest.raises(CaptureError, match="沒有 photo/object"):
+        PhotoSession.resume(cfg, cams, "object", "object", s.session)
+
+
+def test_calib_session_needs_profile(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    with pytest.raises(CaptureError, match="沒有套用設定檔"):
+        PhotoSession.start(cfg, fake_cams, None, "", kind="calib")
+    with pytest.raises(CaptureError, match="種類"):
+        PhotoSession.start(cfg, fake_cams, "object", "box", kind="video")
+
+
+def test_resume_rejects_other_mode(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
+    """標定 session 的資料夾被搬到 photo/ 之下時，不能當成拍照 session 接續（mode 不同）。"""
+    s = PhotoSession.start(cfg, fake_cams, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: None)
+    s.end()
+    dst = Path(cfg["storage"]["root"]) / "photo" / "object" / s.session
+    dst.parent.mkdir(parents=True)
+    s.session_dir.rename(dst)
+    with pytest.raises(CaptureError, match="mode"):
+        PhotoSession.resume(cfg, fake_cams, "object", "object", s.session)

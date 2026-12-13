@@ -4,7 +4,32 @@
 
 ## [未發布]
 
-### 新增（P1：拍照、檔案管理，2026-12-13，程式完成，待驗收）
+### 新增（P2：標定、重新標定，2026-12-13，撰寫中）
+- 網頁「標定」區：
+  - 拍 ChArUco，每組顯示角點數；
+  - 背景執行標定（移植原資料夾 `pi_calib.py`，計算方式不變）；
+  - 每組誤差、排除、重新標定；
+  - 寫入 `config/rig.yaml`，先備份到 `config/rig_history/`。
+- 狀態列顯示標定狀態：對焦與標定時是否一致。
+- `config/board.yaml`、`config/calib.yaml`、`config/rig.yaml` 複製自原資料夾，數值不變。
+- `pi.yaml` 新增 `board_yaml`、`rig_measured_baseline_mm`（341.0）。
+- 程式：
+  - `calib.py`：移植 `pi_calib.py` 與 `pi_common.BoardCounter`；`write_rig_yaml` 加備份；新增 `rig_state`（對焦對照）。
+  - `photo.py`：同一個類別處理拍照與標定（`kind`）；標定每組數角點，不標記待重拍（同 S5）。
+  - `files.py`：列表與操作擴充到 `calib/<設定檔>/<session>`；開著的 session 以 (種類, 資料夾, session) 識別。
+  - `app.py`：標定網址、背景計算、排除後自動重算、重新標定、寫入 rig.yaml、scp 指令；接續標定 `POST /api/calib/resume`。
+  - `web/index.html`：「標定」區、狀態列與拍照區的標定狀態、檔案區顯示種類。
+- 測試：
+  - `synth_calib.py`：合成 ChArUco 照片（已知 K、畸變、兩台相對位置，16 組，其中 1 組故意配錯）。
+  - `test_calib.py`：對照原版 `run_calibration`（summary 數值與輸出檔相同）、`rig_profile_from_summary`（只差 `source.tool`）、
+    `BoardCounter`；合成資料的 fx / fy、基線誤差 < 0.5%；配錯的組第 1 輪剔除；排除；基線不符；寫入 rig.yaml 的備份與驗證；標定狀態。
+  - `test_photo.py`、`test_files.py`、`test_app.py`：標定 session、檔案區的種類、標定的完整網址流程、重新標定。
+- 伺服器檢查（2026-12-13）：
+  - 第一次：pytest 93 通過；ruff 1 個（I001：conftest 中 import 後的註解前空 3 格，改成 2 格）。
+  - 重跑 ruff：全過。
+- Pi 實機標定（PLAN.md 第 7.6 節）：等使用者可以標定時再做。
+
+### 新增（P1：拍照、檔案管理，2026-12-13，驗收通過）
 - 拍照 session：在網頁開始、拍攝、結束、接續。
   - 格式同原資料夾 S5，伺服器 ingest 直接讀取；結束時另寫 `SHA256SUMS`。
   - 同步挑影格與待重拍的判斷移植自 S5。
@@ -20,6 +45,9 @@
     - 修正 API 回應的 `ok` 被 session 資訊的 `ok`（正常組數）蓋掉：改名為 `groups_ok` / `groups_retake`，`ok` 放最後。
     - 假相機的時間戳改以觸發時間為準：依序產生影格時，模糊運算讓第二台晚了約 190 ms。
   - 重跑：ruff 全過、pytest 76 通過。
+- Pi 4 實機驗收（2026-12-13）：
+  - 拍照（5 組、session 開著時鎖定相機設定）與檔案管理（列表、縮圖、下載、備註、刪除）正常。
+  - 伺服器 ingest 由使用者決定延後到第一次實際傳輸。
 
 ### 新增（P0：骨架、串流、自動調整，2026-12-13，驗收通過）
 - 專案建立：CLAUDE.md（規則、Pi 硬體事實、SSD 確認方式）、PLAN.md（計劃書，使用者 2026-12-13 同意）、README.md。
