@@ -4,6 +4,29 @@
 
 ## [未發布]
 
+### 新增（P3：片段錄影，2026-12-13，伺服器檢查通過，待 Pi 實機驗收）
+- 網頁「錄影」區：開始 / 停止，顯示片段、fps、掉幀、剩餘空間與可錄分鐘數、溫度、電壓、警告。
+- 錄影格式（PLAN.md 第 8.3 節）：`video/<場景>/<session>/seg_xxxx/{cam<i>.mjpeg, cam<i>.csv, segment.json, SHA256SUMS}`。
+  - 原始 MJPEG 相接；CSV 欄位 `frame,t_ns,t_read_ns,offset,bytes`。
+  - 片段邊界依影格時間戳切換，兩台在同一個邊界切換。
+  - 時鐘：開始時判斷 V4L2 緩衝時間（`CAP_PROP_POS_MSEC`）是否可用，不可用時用 monotonic。
+- 錄影中：預覽 5 fps；每秒檢查剩餘空間、溫度、電壓、相機重新連線（重新連線後重新套用控制項並讀回）；每 5 秒 fsync。
+- 檔案區：種類加「錄影」；片段表、片段第一張 / 最後一張縮圖、刪除單一片段（二次確認）。
+- `pi.yaml` 新增 `record` 段。
+- 程式：
+  - `recorder.py`（新）：`Recorder`、每台的寫入執行緒、片段檔案、時鐘判斷、掉幀計算、讀取片段影格。
+  - `cameras.py`：`Frame` 加 `t_buf`（V4L2 緩衝時間）；`Camera` 加 `subscribe` / `unsubscribe`、`recent`。
+  - `stream.py`：串流 fps 可以是函式（錄影中 5 fps）。
+  - `photo.py`：種類加 `video`（檔案區用）；拍照 session 只接受 photo / calib。
+  - `files.py`、`app.py`、`web/index.html`：錄影的網址、狀態、檔案區。
+- 測試：`test_recorder.py`（新）；`test_files.py`、`test_app.py`、`test_stream.py` 加錄影的測試。
+- 伺服器檢查（2026-12-13）：
+  - 第一次：ruff 9 個（RUF046：`int(round(x))` 的 `int` 多餘，`round` 已回傳整數；拿掉 `int`，結果不變）；
+    pytest 111 通過、1 失敗（`test_segments_index_and_files`：測試在 6.0 秒按停止，屬於第 4 段，
+    程式依規則建立了空的第 4 段；測試的停止時間改成 5.5 秒，程式不改）。
+  - 重跑：ruff 全過、pytest 112 通過。
+- Pi 實機驗收（PLAN.md 第 8.7 節）：待做。
+
 ### 新增（P2：標定、重新標定，2026-12-13，撰寫中）
 - 網頁「標定」區：
   - 拍 ChArUco，每組顯示角點數；

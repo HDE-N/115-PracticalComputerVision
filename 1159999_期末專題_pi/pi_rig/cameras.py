@@ -3,13 +3,16 @@
 - OpenCV V4L2，`CAP_PROP_CONVERT_RGB = 0` 取得相機輸出的 JPEG bytes；後端不支援時以品質 95 重新壓縮並標記 raw=False。
 - 控制項以 `v4l2-ctl` 子行程設定與讀回（OpenCV 的屬性對這台相機不可靠），開始串流之後再套用。
 - 超過 reconnect_after_s 沒有新影格就重新開啟。
+- 每張影格另記 V4L2 緩衝的時間戳（`CAP_PROP_POS_MSEC`，錄影的時鐘候選，PLAN.md 第 8.4 節）。
+- 錄影（P3）以 subscribe() 登記回呼：每張有效影格都會送到回呼（不經過 ring，所以不會漏）；回呼不可等待。
 
 程式來源：
-  ① OpenCV（VideoCapture CAP_V4L2、imdecode IMREAD_REDUCED_COLOR_*、Laplacian、imencode）、numpy；
+  ① OpenCV（VideoCapture CAP_V4L2、CAP_PROP_POS_MSEC、imdecode IMREAD_REDUCED_COLOR_*、Laplacian、imencode）、numpy；
      v4l2-ctl（v4l-utils）：`-d <dev> -c name=value`、`-d <dev> -C name1,name2`
   ② 移植自原資料夾 common/pi_common.py：Camera、v4l2_set、v4l2_get、is_valid_jpeg、decode_reduced、sharpness；
      image_stats 移植自 S1/cam_web.py（算法同 S1/set_controls.py 掃描）
-  ③ 自行撰寫：每秒 fps、set_controls / get_controls 方法（自動調整與網頁共用，測試時可用假相機替換）、info()
+  ③ 自行撰寫：每秒 fps、set_controls / get_controls 方法（自動調整與網頁共用，測試時可用假相機替換）、info()、
+     緩衝時間、subscribe / unsubscribe、recent
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -34,6 +38,7 @@ class Frame(NamedTuple):
     t_wall: float      # 讀到影格時的 time.time()
     data: bytes        # 相機輸出的 JPEG bytes
     raw: bool          # True = 原始 MJPEG；False = 後端已解碼，重新壓縮
+    t_buf: float = 0.0  # V4L2 緩衝的時間戳（秒；uvcvideo 預設是 CLOCK_MONOTONIC）；讀不到時 0
 
 
 def now_iso() -> str:
@@ -123,6 +128,7 @@ class Camera(threading.Thread):
         self.last_frame_mono = 0.0
         self.opened_size: tuple[int, int] | None = None
         self._times: collections.deque[float] = collections.deque(maxlen=61)   # 最近的影格時間（算 fps）
+        self._subs: list[Callable[[Frame], None]] = []                          # 錄影的回呼
 
     # -- 開啟 / 關閉
     def open(self) -> bool:
@@ -172,12 +178,17 @@ class Camera(threading.Thread):
             if ok:
                 data, raw = self._to_bytes(frame)
                 if data is not None and is_valid_jpeg(data):
+                    # [引用] OpenCV V4L2 後端：CAP_PROP_POS_MSEC 回傳最近一次取得的 V4L2 緩衝的 timestamp（ms）
+                    f = Frame(t, time.time(), data, raw, self._buffer_time())
                     with self.cond:
-                        self.ring.append(Frame(t, time.time(), data, raw))
+                        self.ring.append(f)
                         self.frames += 1
                         self.last_frame_mono = t
                         self._times.append(t)
                         self.cond.notify_all()
+                        subs = list(self._subs)
+                    for fn in subs:
+                        fn(f)
                     continue
                 self.invalid += 1
             if self.last_frame_mono and t - self.last_frame_mono > self.reconnect_after_s:
@@ -188,10 +199,32 @@ class Camera(threading.Thread):
                 time.sleep(0.01)
         self.close()
 
+    def _buffer_time(self) -> float:
+        try:
+            ms = float(self.cap.get(cv2.CAP_PROP_POS_MSEC))
+        except (cv2.error, TypeError, ValueError):
+            return 0.0
+        return ms / 1000.0 if ms > 0 else 0.0
+
+    # -- 錄影的回呼
+    def subscribe(self, fn: Callable[[Frame], None]) -> None:
+        with self.cond:
+            self._subs.append(fn)
+
+    def unsubscribe(self, fn: Callable[[Frame], None]) -> None:
+        with self.cond:
+            if fn in self._subs:
+                self._subs.remove(fn)
+
     # -- 取影格
     def latest(self) -> Frame | None:
         with self.cond:
             return self.ring[-1] if self.ring else None
+
+    def recent(self) -> list[Frame]:
+        """ring 裡的影格（舊到新；錄影開始時判斷時鐘用）。"""
+        with self.cond:
+            return list(self.ring)
 
     def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
         """等待時間戳晚於 t_mono 的 n 張影格（逾時則回傳目前已收到的）。"""
@@ -235,7 +268,8 @@ class Camera(threading.Thread):
         return {"id": self.cam_id, "name": self.cam_name, "device": self.device,
                 "size": list(self.opened_size) if self.opened_size else None, "fps": self.fps(),
                 "frames": self.frames, "invalid": self.invalid, "reconnects": self.reconnects,
-                "raw_mjpeg": f.raw if f else None, "disconnects": self.disconnect_events[-3:]}
+                "raw_mjpeg": f.raw if f else None, "buffer_time": bool(f and f.t_buf > 0),
+                "disconnects": self.disconnect_events[-3:]}
 
 
 def open_cameras(cfg: dict[str, Any]) -> list[Camera]:

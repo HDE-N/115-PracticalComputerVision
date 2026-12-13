@@ -125,8 +125,10 @@ def test_rsync_command(tmp_path: Path) -> None:
                    f"/photo/box_test/20261213_101500/ <伺服器資料夾>/box_test/20261213_101500/")
     cmd = files.rsync_command("user4", "pi", tmp_path, "object", "20261213_101500", kind="calib")
     assert "/calib/object/20261213_101500/ <伺服器資料夾>/object/20261213_101500/" in cmd
+    cmd = files.rsync_command("user4", "pi", tmp_path, "box_test", "20261213_101500", kind="video")
+    assert "/video/box_test/20261213_101500/ <伺服器資料夾>/box_test/20261213_101500/" in cmd
     with pytest.raises(CaptureError):
-        files.rsync_command("user4", "pi", tmp_path, "object", "20261213_101500", kind="video")
+        files.rsync_command("user4", "pi", tmp_path, "object", "20261213_101500", kind="bad")
 
 
 # ---------------------------------------------------------------- 標定 session（P2）
@@ -163,8 +165,10 @@ def test_calib_sessions(cfg: dict[str, Any], session: PhotoSession, calib_sessio
     assert files.resolve_file(root, d["groups"][0]["images"][0]).suffix == ".jpg"
     with pytest.raises(FileNotFoundError):
         files.session_detail(root, "object", calib_session.session)            # 種類預設 photo：找不到
+    with pytest.raises(FileNotFoundError):
+        files.session_detail(root, "object", calib_session.session, kind="video")      # 錄影沒有這個 session
     with pytest.raises(CaptureError):
-        files.session_detail(root, "object", calib_session.session, kind="video")
+        files.session_detail(root, "object", calib_session.session, kind="bad")
 
     assert files.write_notes(root, "object", calib_session.session, "標定", kind="calib") > 0
     with pytest.raises(CaptureError, match="正在拍攝"):

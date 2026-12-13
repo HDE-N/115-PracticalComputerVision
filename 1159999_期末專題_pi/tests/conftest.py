@@ -4,6 +4,7 @@
 - 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
 - 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
 ImageCamera：拍照時依序送出指定的 JPEG（合成的 ChArUco 照片，標定測試用）。
+錄影：假相機不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
 
 程式來源：
   ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
@@ -55,6 +56,8 @@ class FakeCamera:
         self.stopped = False
         self.t_offset = 0.0              # 影格時間戳的偏移（秒）：測試拍照的時間差
         self.disconnect_events: list[str] = []
+        self.buf_lag_s: float | None = None   # 不是 None 時，影格帶 V4L2 緩衝時間 = 讀到時間 − buf_lag_s
+        self.subs: list[Any] = []
 
     # -- 控制項
     def set_controls(self, controls: dict[str, Any]) -> list[str]:
@@ -78,7 +81,8 @@ class FakeCamera:
         ok, buf = cv2.imencode(".jpg", self.image(), [cv2.IMWRITE_JPEG_QUALITY, 95])
         assert ok
         self.frames += 1
-        return Frame(t, time.time(), buf.tobytes(), True)
+        t_buf = t - self.buf_lag_s if self.buf_lag_s is not None else 0.0
+        return Frame(t, time.time(), buf.tobytes(), True, t_buf)
 
     def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
         # 時間戳以觸發時間為準（真的相機各自在執行緒收影格，兩台同時到；假相機是依序產生，
@@ -88,6 +92,22 @@ class FakeCamera:
 
     def latest(self) -> Frame | None:
         return self._frame(time.monotonic())
+
+    def recent(self) -> list[Frame]:
+        now = time.monotonic()
+        return [self._frame(now - (3 - k) / 30.0) for k in range(3)]
+
+    # -- 錄影的回呼
+    def subscribe(self, fn: Any) -> None:
+        self.subs.append(fn)
+
+    def unsubscribe(self, fn: Any) -> None:
+        if fn in self.subs:
+            self.subs.remove(fn)
+
+    def emit(self, f: Frame) -> None:
+        for fn in list(self.subs):
+            fn(f)
 
     def fps(self) -> float:
         return 30.0

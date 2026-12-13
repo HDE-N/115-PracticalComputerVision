@@ -39,8 +39,9 @@ from pi_rig.system import decode_throttled, get_throttled, read_temp_c, undervol
 
 PHOTO_DIR = "photo"
 CALIB_DIR = "calib"
-KINDS = (PHOTO_DIR, CALIB_DIR)                        # storage.root 之下的種類資料夾
-MODES = {PHOTO_DIR: "scene", CALIB_DIR: "calib"}      # session.json 的 mode（同 S5）
+VIDEO_DIR = "video"
+KINDS = (PHOTO_DIR, CALIB_DIR, VIDEO_DIR)             # storage.root 之下的種類資料夾（檔案區）
+MODES = {PHOTO_DIR: "scene", CALIB_DIR: "calib"}      # 拍照 session 的種類與 session.json 的 mode（同 S5）
 SUMS_NAME = "SHA256SUMS"
 NOTES_NAME = "notes.txt"
 SUMMARY_NAME = "session_summary.json"
@@ -72,12 +73,19 @@ def check_kind(kind: str) -> str:
     return kind
 
 
+def check_photo_kind(kind: str) -> str:
+    """拍照 session 只能是 photo 或 calib（錄影由 recorder.py 處理）。"""
+    if kind not in MODES:
+        raise CaptureError(f"拍照 session 的種類 {kind!r} 不合規則（{'、'.join(MODES)}）")
+    return kind
+
+
 def session_location(kind: str, scene: str, profile: str | None) -> tuple[str, str]:
     """(種類資料夾下的資料夾名稱, session.json 的 scene)。
 
     拍照：兩者都是場景名稱；標定：設定檔名稱與 calib_<設定檔>（同 S5）。
     """
-    if check_kind(kind) == PHOTO_DIR:
+    if check_photo_kind(kind) == PHOTO_DIR:
         s = check_scene_name(scene)
         return s, s
     if not profile:
@@ -140,7 +148,7 @@ class PhotoSession:
         self.session_dir = session_dir
         self.scene = scene
         self.session = session_dir.name
-        self.kind = check_kind(kind)
+        self.kind = check_photo_kind(kind)
         self.mode = MODES[kind]
         self.folder = session_dir.parent.name             # 拍照：場景名稱；標定：設定檔名稱
         self.rel = f"{kind}/{self.folder}/{self.session}"   # 相對於 storage.root（網頁與檔案區用）
@@ -163,7 +171,7 @@ class PhotoSession:
     # -- 建立
     @staticmethod
     def kind_root(cfg: dict[str, Any], kind: str = PHOTO_DIR) -> Path:
-        return safe_path(cfg["storage"]["root"], check_kind(kind))
+        return safe_path(cfg["storage"]["root"], check_photo_kind(kind))
 
     @classmethod
     def start(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str, *,
@@ -185,7 +193,7 @@ class PhotoSession:
     def resume(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str, session: str, *,
                kind: str = PHOTO_DIR, **kw: Any) -> PhotoSession:
         """接續已有的 session（組號接著編）。標定時 scene 不使用（用目前的設定檔找資料夾）。"""
-        folder, scene = session_location(kind, scene, profile)
+        folder, scene = session_location(kind, scene, profile)   # 種類不是 photo / calib 時在這裡拒絕
         session = check_session_name(session)
         _require_storage(cfg)
         d = safe_path(cls.kind_root(cfg, kind), folder, session)

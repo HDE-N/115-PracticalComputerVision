@@ -8,7 +8,7 @@
 | P0 | 骨架、單一串流、狀態列、相機設定、自動調整 | 驗收通過（2026-12-13，Pi 4 實機） |
 | P1 | 拍照、檔案管理 | 驗收通過（2026-12-13，Pi 4 實機；伺服器 ingest 延後到第一次實際傳輸） |
 | P2 | 標定、重新標定、寫入 rig.yaml | 伺服器檢查通過（2026-12-13，ruff 全過、pytest 93 通過）；Pi 實機標定等使用者可以標定時再做 |
-| P3 | 片段錄影（每段最多 1 分鐘） | — |
+| P3 | 片段錄影（每段最多 1 分鐘） | 伺服器檢查通過（2026-12-13，ruff 全過、pytest 112 通過）；待 Pi 實機驗收（PLAN.md 第 8.7 節） |
 
 ## 安裝（Pi，conda 環境 `rig`）
 
@@ -63,20 +63,59 @@ python -m pi_rig --profile object --port 8000
 
 格式和原資料夾 S5 相同（`session.json`、`group_xxxxx/{cam0.jpg, cam1.jpg, group.json}`、`session_summary.json`），伺服器 `gs3d run ingest` 直接讀取。
 
+### 錄影
+
+兩台同時錄，保存相機輸出的原始 MJPEG（不解碼、不重新壓縮）。每個片段最多 1 分鐘（`record.segment_s`），時間到自動換下一段，直到按停止。
+
+1. 「錄影」區輸入場景名稱，按「開始錄影」。以下情況會拒絕開始：
+   - 儲存檢查不通過，或剩餘空間不足；
+   - 相機沒有影格，或不是原始 MJPEG；
+   - 拍照或標定 session 開著。
+2. 錄影中：
+   - 相機設定鎖定，也不能拍照、標定、自動調整；
+   - 預覽降到 5 fps；
+   - 網頁顯示目前片段與已錄秒數、每台的 fps 與掉幀、剩餘空間與還能錄幾分鐘、溫度、電壓、警告。
+3. 按「停止錄影」。剩餘空間低於 `storage.min_free_gb` 或寫入失敗時會自動停止；程式結束時也會先停止錄影。
+
+建議的拍攝方式（原資料夾 REFACTOR_PLAN 第 4 節）：
+- 錄影前後用「拍照」各拍幾組標定板，確認相機沒被碰到；
+- 慢慢移動（每秒不超過約 10–15 cm，轉彎更慢），捲簾快門移動快時會變形與模糊；
+- 繞桌子 3 圈以上，高度不同；ChArUco 板平放在桌面；
+- 拍攝期間場景不能動。
+
+**錄影格式**（`<storage.root>/video/<場景>/<session>/`）：
+
+```
+session.json                  mode: video、設定檔、相機與控制項讀回、時鐘來源（v4l2_buffer 或 monotonic）與檢查結果
+seg_0001/
+  cam0.mjpeg、cam1.mjpeg      原始 JPEG 依序相接（可用 VLC 或 ffplay -f mjpeg 播放）
+  cam0.csv、cam1.csv          frame,t_ns,t_read_ns,offset,bytes
+  segment.json                每台的影格數、fps、掉幀、最大間隔、和上一段的間隔；溫度、電壓旗標；結束原因
+  SHA256SUMS                  本片段各檔的 SHA-256（在片段資料夾內執行 sha256sum -c SHA256SUMS）
+seg_0002/ …
+notes.txt、session_summary.json
+```
+
+- `t_ns`：採用的時間戳（ns，兩台同一個時鐘）；`t_read_ns`：程式讀到影格的 `time.monotonic_ns()`。
+- 掉幀：相鄰兩張間隔 > 1.5 個影格時間時，掉幀數 = round(間隔 / 影格時間) − 1；比例 = 掉幀數 / (影格數 + 掉幀數)。
+- 片段沒有 `segment.json` 表示沒有正常結束（例：斷電）。已 fsync 的部分（每 5 秒一次）可用；以 CSV 中 offset + bytes 不超過檔案長度的列為準。
+
 ### 檔案
 
-- **列表**：照片 session，以及每個 session 的組數、待重拍數、大小、備註、是否已結束。
-- **內容**：每組的時間差、待重拍原因、兩台縮圖；點縮圖看大圖。
-- **下載**：單一檔案（原檔）。
+- **列表**：照片、標定、錄影 session，以及每個 session 的組數或片段數、待重拍數、大小、備註、是否已結束。
+- **內容**：照片與標定是每組的時間差、待重拍原因、兩台縮圖，點縮圖看大圖；錄影是片段表（每台的影格數、fps、掉幀、和上一段的間隔、溫度、電壓）與每個片段第一張 / 最後一張的縮圖。
+- **下載**：單一檔案（原檔），包括錄影的 `.mjpeg` 與 `.csv`。
 - **備註**：寫入 session 的 `notes.txt`。
-- **刪除**：整個 session，要二次確認；開著的 session 不能刪。
+- **刪除**：整個 session，要二次確認；開著或正在錄影的 session 不能刪。錄影也可以刪單一片段（二次確認，輸入片段名稱）。
 - **傳到伺服器**：網頁顯示 rsync 指令，把 `<伺服器資料夾>` 換成伺服器上的位置後，在伺服器執行，例：
   ```bash
   rsync -av --progress user4@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<場景>/<session>/ <伺服器資料夾>/<場景>/<session>/
   gs3d run ingest --scene <場景> --source <伺服器資料夾>/<場景>/<session>
   ```
 
-所有檔案操作都限制在 `<storage.root>/photo/` 與 `<storage.root>/calib/` 之內。標定 session 也列在檔案區（種類：標定）。
+錄影的 rsync 指令相同（路徑是 `video/<場景>/<session>/`）；伺服器端讀取錄影在 M6a 實作。
+
+所有檔案操作都限制在 `<storage.root>/photo/`、`calib/`、`video/` 之內。標定 session 也列在檔案區（種類：標定）。
 
 ### 標定
 
@@ -109,7 +148,7 @@ Pi 上寫入的 `config/rig.yaml`（與自動調整寫入的 `config/pi.yaml`）
 
 | 檔案 | 內容 |
 |------|------|
-| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止）、標定板檔名與相機間距實測值 |
+| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止）、標定板檔名與相機間距實測值、錄影（`record`：片段長度、佇列、fsync 間隔、錄影中預覽 fps、檢查間隔、緩衝時間的容許差） |
 | `config/board.yaml` | ChArUco 標定板（複製原資料夾） |
 | `config/calib.yaml` | 標定門檻（原資料夾 `params.yaml` 的 `calib` 段，數值不變） |
 | `config/rig.yaml` | 標定結果（網頁「寫入 rig.yaml」更新；第一版複製原資料夾，對焦 150 時的標定）；`config/rig_history/` 是寫入前的備份 |
@@ -137,5 +176,6 @@ python -m pytest
 | `pi_rig/system.py` | 原資料夾 `common/pi_common.py`（get_throttled、read_temp_c、read_mem_used_mb） |
 | `pi_rig/calib.py` | 原資料夾 `common/pi_calib.py`（偵測、內參、外參、每組建議、分布圖、寫入 rig.yaml；計算方式不變，測試對照原版）與 `common/pi_common.py`（BoardCounter） |
 | `pi_rig/photo.py` | 原資料夾 `common/pi_common.py`（pick_synchronized；只改 lambda 的變數綁定，測試對照原版結果相同）與 `S5/capture_rig.py`（拍一組、待重拍判斷、session 檔案格式） |
+| `pi_rig/recorder.py` | 自行撰寫（原資料夾沒有錄影程式；保存原始 MJPEG 的規則來自原資料夾 `REFACTOR_PLAN.md` 第 4 節） |
 | `pi_rig/stream.py`、`storage.py`、`files.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`；拍照的提示音同 `S5/capture_rig.py`） |
-| 外部 | OpenCV（V4L2 擷取、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |
+| 外部 | OpenCV（V4L2 擷取、`CAP_PROP_POS_MSEC` 緩衝時間、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |

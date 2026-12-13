@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）；標定（P2）。
+  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）；標定（P2）；錄影（P3）。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -56,6 +56,10 @@
   #notes { width: 100%; height: 60px; }
   .cov { width: 320px; max-width: 48%; border-radius: 4px; }
   #calGroups tr.excluded td { color: #777; }
+  #btnRecStart { background: #c92a2a; }
+  #btnRecStart:disabled { background: #555; }
+  .segs img { width: 96px; border-radius: 3px; margin-right: 2px; vertical-align: middle; }
+  .segs button { padding: 2px 8px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -93,6 +97,22 @@
       <div class="row"><button id="btnShot" disabled>拍攝（空白鍵）</button> <span id="photoInfo" class="muted">沒有開著的 session</span></div>
       <div id="photoMsg"></div>
       <div class="thumbs" id="photoThumbs"></div>
+    </div>
+    <div class="panel">
+      <h2>錄影</h2>
+      <div id="recRig" class="muted"></div>
+      <div class="row">
+        <label style="width:auto">場景</label>
+        <input type="text" id="recScene" placeholder="例：desk_001" maxlength="64">
+        <button id="btnRecStart">開始錄影</button>
+        <button id="btnRecStop" class="danger">停止錄影</button>
+      </div>
+      <p class="muted">兩台同時錄原始 MJPEG；每段最多 1 分鐘，時間到自動換下一段，直到按停止。錄影中不能拍照、標定、改相機設定，預覽降到 5 fps。
+        慢慢移動、繞桌子 3 圈以上、場景不能動；錄影前後用「拍照」各拍幾組標定板。</p>
+      <div id="recInfo" class="muted">沒有在錄影</div>
+      <table id="recCams"></table>
+      <ul id="recWarn" class="warn"></ul>
+      <table id="recSegs"></table>
     </div>
     <div class="panel">
       <h2>標定（ChArUco，目前的設定檔）</h2>
@@ -146,7 +166,7 @@
   </section>
 </main>
 <div class="panel" id="filesPanel">
-  <h2>檔案（照片、標定）</h2>
+  <h2>檔案（照片、標定、錄影）</h2>
   <div class="row"><button id="btnFiles">重新整理列表</button> <span class="muted" id="filesRoot"></span></div>
   <table id="fileList"></table>
   <div id="detail"></div>
@@ -156,7 +176,7 @@
 const TAB = Math.random().toString(36).slice(2, 10);   // 本分頁的代號：串流被其他分頁接手時用來判斷
 const $ = (id) => document.getElementById(id);
 const stream = $("stream");
-const KIND_TEXT = {photo: "照片", calib: "標定"};
+const KIND_TEXT = {photo: "照片", calib: "標定", video: "錄影"};
 let lastStatus = null;
 let camsBuilt = false;
 let mismatch = 0;
@@ -286,7 +306,7 @@ function renderRig(rig) {
   const c = RIG_CLASS[rig.state] || null;
   $("chipRig").textContent = `標定 ${rig.text}`;
   cls($("chipRig"), c);
-  for (const id of ["photoRig", "calRig"]) { $(id).textContent = `目前設定檔的標定：${rig.text}`; cls($(id), c); }
+  for (const id of ["photoRig", "calRig", "recRig"]) { $(id).textContent = `目前設定檔的標定：${rig.text}`; cls($(id), c); }
 }
 
 function render(s) {
@@ -302,8 +322,8 @@ function render(s) {
   cls($("chipStream"), s.stream.open > 1 ? "warn" : "ok");
   $("chipStorage").textContent = `儲存 ${s.storage.message}`;
   cls($("chipStorage"), s.storage.ok ? "ok" : "bad");
-  $("chipBusy").textContent = s.busy ? `進行中：${s.busy}` : "閒置";
-  cls($("chipBusy"), s.busy ? "warn" : null);
+  $("chipBusy").textContent = s.recording ? "錄影中" : (s.busy ? `進行中：${s.busy}` : "閒置");
+  cls($("chipBusy"), s.recording ? "bad" : (s.busy ? "warn" : null));
   renderRig(s.rig);
 
   // 連續兩次看到別的分頁代號才顯示（剛開頁面時，串流請求可能比狀態請求晚到）
@@ -329,14 +349,15 @@ function render(s) {
       setIfIdle(k + "N" + c.id, c.controls[name]);
     }
   }
-  const busy = !!s.busy, open = !!s.photo || !!s.calib.session;
-  $("btnSave").disabled = busy;
-  for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著時鎖定相機設定
+  const busy = !!s.busy, open = !!s.photo || !!s.calib.session || !!s.recording;
+  $("btnSave").disabled = busy || !!s.recording;
+  for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著或錄影中時鎖定相機設定
   document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy || open; });
 
   renderTune(s.tune);
   renderPhoto(s.photo);
   renderCalib(s.calib);
+  renderRecord(s.record, s);
   $("messages").textContent = s.messages.slice().reverse().join("\n");
 }
 
@@ -344,7 +365,7 @@ function render(s) {
 let shooting = false;
 function renderPhoto(p) {
   const calibOpen = !!(lastStatus && lastStatus.calib.session);
-  $("btnPhotoStart").disabled = !!p || calibOpen;
+  $("btnPhotoStart").disabled = !!p || calibOpen || !!(lastStatus && lastStatus.recording);
   $("btnPhotoEnd").disabled = !p;
   $("btnShot").disabled = !p || shooting || !!(p && p.stopped);
   if (!p) { $("photoInfo").textContent = calibOpen ? "標定 session 開著" : "沒有開著的 session"; return; }
@@ -406,12 +427,72 @@ $("btnPhotoEnd").onclick = async () => {
   if (j.ok) { loadFiles(); }
 };
 
+// ---------------------------------------------------------------- 錄影
+const MIN_FPS = 24, MAX_DROP = 0.01;   // P3 驗收：各台 fps ≥ 24、掉幀比例 ≤ 1%（PLAN.md 第 8.7、8.8 節）
+function secs(v) { const s = Math.round(v || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+function fpsCls(v) { return v === null || v === undefined ? "" : (v < MIN_FPS ? "bad" : "ok"); }
+function dropCls(r) { return r === null || r === undefined ? "" : (r > MAX_DROP ? "bad" : (r > 0 ? "warn" : "ok")); }
+function gapCls(ms, frameMs) { return ms === null || ms === undefined ? "" : (ms > 1.5 * frameMs ? "bad" : "ok"); }
+// 片段表的一格：影格數、fps、掉幀（比例）、和上一段的間隔
+function segCell(c, frameMs) {
+  if (!c) return `<td class="bad">沒有資料</td>`;
+  return `<td>${c.frames} 張・<span class="${fpsCls(c.fps)}">${fmt(c.fps)} fps</span>・` +
+    `<span class="${dropCls(c.drop_ratio)}">掉 ${c.drops}（${fmt(c.drop_ratio * 100, 2)}%）</span>` +
+    (c.gap_from_prev_ms === null || c.gap_from_prev_ms === undefined ? "" :
+      `・<span class="${gapCls(c.gap_from_prev_ms, frameMs)}">接續 ${fmt(c.gap_from_prev_ms)} ms</span>`) +
+    (c.queue_dropped ? `・<span class="bad">佇列滿 ${c.queue_dropped}</span>` : "") +
+    (c.reconnects ? `・<span class="warn">重連 ${c.reconnects}</span>` : "") + `</td>`;
+}
+function renderRecord(r, s) {
+  const active = !!(r && r.active);
+  const other = !!s.photo || !!s.calib.session;
+  $("btnRecStart").disabled = active || other || !!s.busy;
+  $("btnRecStop").disabled = !active || r.state !== "recording";
+  if (!r) {
+    $("recInfo").textContent = other ? "拍照或標定 session 開著" : "沒有在錄影";
+    for (const id of ["recCams", "recSegs", "recWarn"]) $(id).innerHTML = "";
+    return;
+  }
+  const state = active ? '<span class="bad">● 錄影中</span>' :
+    `已停止（${esc(r.stop_text || r.stop_reason)}）`;
+  $("recInfo").innerHTML = `${state} <b>${esc(r.path)}</b>：第 ${r.segment} 段 ${fmt(r.segment_elapsed_s, 0)} / ${r.segment_s} 秒，` +
+    `總長 ${secs(r.elapsed_s)}，${mb(r.bytes)}<br>時鐘 ${esc(r.clock)}・剩餘 ${fmt(r.free_gb)} GB` +
+    (r.minutes_left === null || r.minutes_left === undefined ? "" : `（約可再錄 ${r.minutes_left} 分）`) +
+    `・溫度 <span class="${r.temp_c >= 75 ? "bad" : ""}">${fmt(r.temp_c)}°C</span>・電壓 ` +
+    (r.throttled.length ? `<span class="${r.undervoltage_now ? "bad" : "warn"}">${esc(r.throttled.join("、"))}</span>` : "正常");
+  $("recCams").innerHTML = `<tr><th>相機</th><th>fps</th><th>已寫入</th><th>掉幀</th><th>佇列</th><th>佇列滿丟掉</th><th></th></tr>` +
+    Object.entries(r.cameras).map(([k, c]) =>
+      `<tr><td>${esc(k)}</td><td class="${active ? fpsCls(c.fps) : ""}">${fmt(c.fps)}</td><td>${c.frames}</td><td>${c.drops}</td>` +
+      `<td>${c.queue}</td><td class="${c.queue_dropped ? "bad" : ""}">${c.queue_dropped}</td>` +
+      `<td class="bad">${esc(c.error)}</td></tr>`).join("");
+  $("recWarn").innerHTML = r.warnings.slice().reverse().map((w) => `<li>${esc(w)}</li>`).join("");
+  const cams = Object.keys(r.cameras);
+  $("recSegs").innerHTML = r.segments.length ? `<tr><th>片段</th>` + cams.map((k) => `<th>${esc(k)}</th>`).join("") +
+    `<th>最高溫度</th><th>電壓不足</th><th>結束</th></tr>` +
+    r.segments.slice().reverse().map((g) => `<tr><td>${esc(g.name)}</td>` +
+      cams.map((k) => segCell(g.cams[k], r.frame_ms)).join("") +
+      `<td class="${g.temp_max_c >= 75 ? "bad" : ""}">${fmt(g.temp_max_c)}</td>` +
+      `<td class="${g.undervoltage_checks ? "bad" : "ok"}">${g.undervoltage_checks}</td><td>${esc(g.ended)}</td></tr>`).join("") : "";
+}
+$("btnRecStart").onclick = async () => {
+  const scene = $("recScene").value.trim();
+  if (!scene) { alert("請輸入場景名稱"); return; }
+  const j = await post("/api/record/start", {scene});
+  if (j.ok) { $("recScene").blur(); loadFiles(); }
+};
+$("btnRecStop").onclick = async () => {
+  const r = lastStatus && lastStatus.record;
+  if (!r || !r.active || !confirm(`停止錄影 ${r.path}？`)) return;
+  const j = await post("/api/record/stop");
+  if (j.ok) loadFiles();
+};
+
 // ---------------------------------------------------------------- 標定
 let calKey = null;
 function renderCalib(c) {
   const p = c.session;
   const photoOpen = !!(lastStatus && lastStatus.photo);
-  $("btnCalStart").disabled = !!p || photoOpen;
+  $("btnCalStart").disabled = !!p || photoOpen || !!(lastStatus && lastStatus.recording);
   $("btnCalEnd").disabled = !p || c.running;
   $("btnCalRestart").disabled = !p || c.running;
   $("btnCalShot").disabled = !p || shooting || c.running || !!(p && p.stopped);
@@ -534,20 +615,24 @@ function mb(b) { return (b / 1e6).toFixed(1) + " MB"; }
 async function loadFiles() {
   const j = await (await fetch("/api/files", {cache: "no-store"})).json().catch(() => ({ok: false}));
   if (!j.ok) { $("fileList").innerHTML = `<tr><td class="bad">${esc(j.error || "讀取失敗")}</td></tr>`; return; }
-  $("filesRoot").textContent = `資料根目錄 ${j.root}（photo/、calib/）`;
+  $("filesRoot").textContent = `資料根目錄 ${j.root}（photo/、calib/、video/）`;
   const rows = j.sessions.map((s) => {
     const sel = selected && selected[0] === s.kind && selected[1] === s.scene && selected[2] === s.session;
-    const state = s.open ? '<span class="warn">拍攝中</span>' : (s.ended ? "已結束" : '<span class="warn">未正常結束</span>');
+    const video = s.kind === "video";
+    const state = s.open ? `<span class="warn">${video ? "錄影中" : "拍攝中"}</span>` :
+      (s.ended ? "已結束" : '<span class="warn">未正常結束</span>');
     const data = `data-kind="${esc(s.kind)}" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}"`;
+    const count = video ? `${s.segments} 段` + (s.duration_s ? `（${secs(s.duration_s)}）` : "") +
+      (s.incomplete && !s.open ? `<span class="warn">，未正常結束 ${s.incomplete}</span>` : "") : `${s.groups}`;
     return `<tr class="${sel ? "sel" : ""}"><td>${KIND_TEXT[s.kind] || esc(s.kind)}</td><td>${esc(s.scene)}</td><td>${esc(s.session)}</td>` +
-      `<td>${esc(s.profile)}</td><td>${s.groups}</td><td class="${s.retake ? "warn" : ""}">${s.retake}</td><td>${mb(s.bytes)}</td>` +
+      `<td>${esc(s.profile)}</td><td>${count}</td><td class="${s.retake ? "warn" : ""}">${video ? "" : s.retake}</td><td>${mb(s.bytes)}</td>` +
       `<td>${state}</td><td>${esc(s.notes)}</td><td>` +
       `<button data-act="open" ${data}>內容</button>` +
-      (s.open ? "" : `<button data-act="resume" ${data}>接續拍攝</button>` +
+      (s.open ? "" : (video ? "" : `<button data-act="resume" ${data}>接續拍攝</button>`) +
                      `<button class="danger" data-act="delete" ${data}>刪除</button>`) +
       `</td></tr>`;
   }).join("");
-  $("fileList").innerHTML = `<tr><th>種類</th><th>場景 / 設定檔</th><th>session</th><th>設定檔</th><th>組數</th><th>待重拍</th><th>大小</th>` +
+  $("fileList").innerHTML = `<tr><th>種類</th><th>場景 / 設定檔</th><th>session</th><th>設定檔</th><th>組數 / 片段</th><th>待重拍</th><th>大小</th>` +
     `<th>狀態</th><th>備註</th><th></th></tr>` + (rows || `<tr><td colspan="10" class="muted">沒有 session</td></tr>`);
   $("fileList").querySelectorAll("button[data-act]").forEach((b) => {
     b.onclick = () => fileAction(b.dataset.act, b.dataset.kind, b.dataset.scene, b.dataset.session);
@@ -563,7 +648,7 @@ async function fileAction(act, kind, scene, session) {
     return;
   }
   if (act === "delete") {
-    if (!confirm(`刪除整個 ${rel}（所有照片與紀錄）？刪除後無法復原。`)) return;
+    if (!confirm(`刪除整個 ${rel}（所有${kind === "video" ? "片段" : "照片"}與紀錄）？刪除後無法復原。`)) return;
     const typed = prompt(`再確認一次：請輸入 session 名稱 ${session}`);
     if (typed === null) return;
     const j = await post("/api/files/delete", {kind, scene, session, confirm: typed.trim()});
@@ -575,6 +660,34 @@ async function fileAction(act, kind, scene, session) {
 }
 function fileLink(f) {
   return `<a href="/files/download?path=${encodeURIComponent(f)}">${esc(f.split("/").pop())}</a>`;
+}
+// 錄影 session 的片段表：每台的統計、第一張 / 最後一張縮圖、檔案、刪除片段
+function segmentTable(d, scene, session) {
+  const sj = d.session_json || {};
+  const frameMs = 1000 / ((sj.stream && sj.stream.fps) || 30);
+  const camIds = [...new Set(d.segments.flatMap((g) => g.cams))].sort();
+  const thumb = (g, cam, which) => {
+    const q = `kind=video&scene=${encodeURIComponent(scene)}&session=${encodeURIComponent(session)}` +
+      `&seg=${encodeURIComponent(g.segment)}&cam=${cam.slice(3)}&which=${which}`;
+    return `<a href="/files/frame?${q}&scale=2" target="_blank"><img loading="lazy" src="/files/frame?${q}&scale=8" ` +
+      `title="${esc(cam)} ${which === "first" ? "第一張" : "最後一張"}"></a>`;
+  };
+  const rows = d.segments.map((g) => {
+    const st = g.normal ? esc(g.ended) : '<span class="warn">未正常結束</span>';
+    const cells = camIds.map((k) => g.normal ? segCell((g.cameras || {})[k], frameMs) : "<td>—</td>").join("");
+    const imgs = camIds.filter((k) => g.cams.includes(k)).map((k) => thumb(g, k, "first") + thumb(g, k, "last")).join(" ");
+    return `<tr><td>${esc(g.segment)}<br>${st}</td>${cells}` +
+      `<td class="${g.temp_max_c >= 75 ? "bad" : ""}">${fmt(g.temp_max_c)}</td>` +
+      `<td class="${g.undervoltage_checks ? "bad" : ""}">${g.undervoltage_checks ?? "—"}</td>` +
+      `<td>${imgs}<div>${g.files.map(fileLink).join(" ")}</div>` +
+      (g.events.length ? `<div class="warn">${esc(g.events.join("；"))}</div>` : "") + `</td>` +
+      `<td>${d.open ? "" : `<button class="danger" data-seg="${esc(g.segment)}">刪除片段</button>`}</td></tr>`;
+  }).join("");
+  const sm = d.summary;
+  return (sm ? `<div class="muted">結束：${esc(sm.stop_text || sm.stop_reason)}，${sm.segments} 段，${secs(sm.duration_s)}，時鐘 ${esc(sm.clock)}</div>` : "") +
+    `<table class="segs"><tr><th>片段</th>` + camIds.map((k) => `<th>${esc(k)}</th>`).join("") +
+    `<th>最高溫度</th><th>電壓不足</th><th>第一張 / 最後一張、檔案</th><th></th></tr>` +
+    (rows || `<tr><td colspan="${camIds.length + 5}" class="muted">沒有片段</td></tr>`) + `</table>`;
 }
 async function loadDetail() {
   if (!selected) return;
@@ -589,14 +702,27 @@ async function loadDetail() {
     g.images.map((f) => `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
       `<img loading="lazy" src="/files/thumb?scale=8&path=${encodeURIComponent(f)}"></a>`).join("") +
     `<div>${g.files.map(fileLink).join(" ")}</div></div>`).join("");
-  $("detail").innerHTML = `<h2>${esc(d.path)}（${d.groups.length} 組，${mb(d.bytes)}）${d.open ? '<span class="warn">拍攝中</span>' : ""}</h2>` +
+  const video = kind === "video";
+  const count = video ? `${d.segments.length} 段` : `${d.groups.length} 組`;
+  const openText = d.open ? `<span class="warn">${video ? "錄影中" : "拍攝中"}</span>` : "";
+  $("detail").innerHTML = `<h2>${esc(d.path)}（${count}，${mb(d.bytes)}）${openText}</h2>` +
     `<div class="muted">傳到伺服器（在伺服器執行，把 &lt;伺服器資料夾&gt; 換成實際位置）：</div>` +
     `<div class="row"><input id="rsync" readonly value="${esc(d.rsync)}"><button id="btnCopy">複製</button></div>` +
     `<div class="muted">檔案：${d.files.map(fileLink).join("、")}</div>` +
     (d.results.length ? `<div class="muted">標定結果：${d.results.map((f) =>
       `<a href="/files/download?path=${encodeURIComponent(f)}">${esc(f.split("/").slice(4).join("/"))}</a>`).join("、")}</div>` : "") +
     `<div class="muted">備註（notes.txt）：</div><textarea id="notes">${esc(d.notes)}</textarea>` +
-    `<div class="row"><button id="btnNotes">儲存備註</button></div>` + groups;
+    `<div class="row"><button id="btnNotes">儲存備註</button></div>` + (video ? segmentTable(d, scene, session) : groups);
+  $("detail").querySelectorAll("button[data-seg]").forEach((b) => {
+    b.onclick = async () => {
+      const seg = b.dataset.seg;
+      if (!confirm(`刪除 ${d.path}/${seg}（這個片段的影片與紀錄）？刪除後無法復原。`)) return;
+      const typed = prompt(`再確認一次：請輸入片段名稱 ${seg}`);
+      if (typed === null) return;
+      const j = await post("/api/files/delete_segment", {scene, session, seg, confirm: typed.trim()});
+      if (j.ok) { loadFiles(); loadDetail(); }
+    };
+  });
   $("btnCopy").onclick = () => { $("rsync").select(); navigator.clipboard?.writeText($("rsync").value).catch(() => {}); };
   $("btnNotes").onclick = async () => {
     const j = await post("/api/files/notes", {kind, scene, session, text: $("notes").value});

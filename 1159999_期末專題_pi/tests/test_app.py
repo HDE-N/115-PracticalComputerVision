@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import pytest
 
 from conftest import FakeCamera, ImageCamera
 from pi_rig.app import BusyError, Rig, create_app
+from pi_rig.cameras import Frame
 from pi_rig.config import load_yaml, wanted_controls
 
 pytest.importorskip("flask")   # create_app 在函式內才匯入 Flask；沒有安裝時略過本檔
@@ -334,3 +336,95 @@ def test_stop_ends_open_session(rig: Rig, fake_cams: list[FakeCamera], cfg: dict
     summary = (d / "session_summary.json").read_text(encoding="utf-8")
     assert "程式結束" in summary and (d / "SHA256SUMS").is_file()
     assert rig.photo is None and all(c.stopped for c in fake_cams)
+
+
+# ---------------------------------------------------------------- 錄影（P3）
+REC_T0 = 10**12     # 錄影的假時鐘起點（ns，1000 秒）
+
+
+def _rec_setup(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> list[int]:
+    """片段 2 秒、監看 0.05 秒；Recorder 的時間、剩餘空間、溫度、電壓改用假的。回傳可改的時鐘。"""
+    for c in fake_cams:
+        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+    cfg["record"].update(segment_s=2, queue_frames=100000, check_every_s=0.05)
+    now = [REC_T0]
+    rig.recorder_kw = {"now_ns": lambda: now[0], "free_gb": lambda: 1000.0, "temp": lambda: 50.0,
+                       "throttled": lambda: 0}
+    return now
+
+
+def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
+    now = _rec_setup(rig, fake_cams, cfg)
+    assert client.post("/api/record/stop").status_code == 400            # 沒有在錄影
+    assert client.post("/api/record/start", json={"scene": "bad name"}).status_code == 400
+    r = client.post("/api/record/start", json={"scene": "desk_rec"}).get_json()
+    assert r["ok"] and r["active"] and r["path"].startswith("video/desk_rec/")
+    sess = r["session"]
+    s = client.get("/api/status").get_json()
+    assert s["recording"] and s["record"]["state"] == "recording" and s["busy"] is None
+    assert rig.preview_fps() == 5.0
+    assert client.post("/api/record/start", json={"scene": "desk_rec"}).status_code == 409
+
+    # 錄影中不能拍照、標定、改相機設定、自動調整
+    for url, js in [("/api/photo/start", {"scene": "x"}), ("/api/calib/start", {}), ("/api/tune", {}),
+                    ("/api/profile", {"profile": "object"}),
+                    ("/api/control", {"cam": 0, "name": "gain", "value": 3})]:
+        resp = client.post(url, json=js)
+        assert resp.status_code == 409 and "正在錄影" in resp.get_json()["error"], url
+    q = {"kind": "video", "scene": "desk_rec", "session": sess}
+    r = client.post("/api/files/delete", json={**q, "confirm": sess})
+    assert r.status_code == 400 and "正在錄影" in r.get_json()["error"]
+
+    ok, buf = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+    assert ok
+    for k in range(75):                                                   # 2.5 秒：2 段
+        for c in fake_cams:
+            c.emit(Frame(REC_T0 / 1e9 + 0.005 + k / 30.0, 0.0, buf.tobytes(), True))
+    now[0] = REC_T0 + 3 * 10**9
+    r = client.post("/api/record/stop").get_json()
+    assert r["ok"] and r["summary"]["segments"] == 2 and r["summary"]["cameras"]["cam0"]["frames"] == 75
+    s = client.get("/api/status").get_json()
+    assert not s["recording"] and s["record"]["state"] == "stopped"
+    assert rig.preview_fps() == 10.0
+    assert client.post("/api/record/stop").status_code == 400
+
+    v = next(x for x in client.get("/api/files").get_json()["sessions"] if x["kind"] == "video")
+    assert v["segments"] == 2 and v["ended"] and not v["open"]
+    d = client.get("/api/files/session", query_string=q).get_json()
+    assert d["ok"] and [g["segment"] for g in d["segments"]] == ["seg_0001", "seg_0002"]
+    assert f"/video/desk_rec/{sess}/ " in d["rsync"]
+    r = client.get("/files/frame", query_string={**q, "seg": "seg_0001", "cam": "1", "which": "last"})
+    assert r.status_code == 200 and r.mimetype == "image/jpeg"
+    assert client.get("/files/frame", query_string={**q, "seg": "seg_0001", "which": "x"}).status_code == 400
+    assert client.get("/files/frame", query_string={**q, "seg": "seg_0009"}).status_code == 404
+    assert client.get("/files/frame", query_string={**q, "kind": "photo", "seg": "seg_0001"}).status_code == 400
+    r = client.get("/files/download", query_string={"path": f"video/desk_rec/{sess}/seg_0001/cam0.csv"})
+    assert r.status_code == 200 and r.data.startswith(b"frame,t_ns,t_read_ns,offset,bytes\n")
+    r.close()
+
+    b = {"scene": "desk_rec", "session": sess, "seg": "seg_0002"}
+    assert client.post("/api/files/delete_segment", json={**b, "confirm": "x"}).status_code == 400
+    assert client.post("/api/files/delete_segment", json={**b, "confirm": "seg_0002"}).get_json()["ok"]
+    d = client.get("/api/files/session", query_string=q).get_json()
+    assert [g["segment"] for g in d["segments"]] == ["seg_0001"]
+
+
+def test_record_rejected_while_photo_open(client: Any, rig: Rig, fake_cams: list[FakeCamera],
+                                          cfg: dict[str, Any]) -> None:
+    _rec_setup(rig, fake_cams, cfg)
+    assert client.post("/api/photo/start", json={"scene": "box_test"}).get_json()["ok"]
+    r = client.post("/api/record/start", json={"scene": "desk_rec"})
+    assert r.status_code == 409 and "開著" in r.get_json()["error"]
+    assert client.post("/api/photo/end").get_json()["ok"]
+
+
+def test_stop_ends_recording(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
+    _rec_setup(rig, fake_cams, cfg)
+    info = rig.record_start("desk_rec")
+    assert rig.recording and rig.open_key == ("video", "desk_rec", info["session"])
+    rig.stop()
+    d = Path(cfg["storage"]["root"]).resolve() / info["path"]
+    summary = json.loads((d / "session_summary.json").read_text(encoding="utf-8"))
+    assert summary["stop_reason"] == "stopped" and summary["stop_text"] == "程式結束"
+    assert (d / "seg_0001" / "segment.json").is_file()
+    assert not rig.recording and rig.open_key is None and all(c.stopped for c in fake_cams)
