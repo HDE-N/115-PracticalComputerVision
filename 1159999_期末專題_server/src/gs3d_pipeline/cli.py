@@ -215,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force-latest", action="store_true", help="未通過門檻也更新 latest.txt（結束碼 0）")
     p.add_argument("--no-latest", action="store_true", help="通過門檻也不更新 latest.txt（結束碼照常 0 / 2）")
     p.add_argument("--dry-run", action="store_true",
-                   help="只組外部工具的指令並檢查參數名稱，不執行、不更新 latest.txt（目前支援：sfm）")
+                   help="只組外部工具的指令並檢查參數名稱，不執行、不更新 latest.txt（支援：sfm、train、dense）")
     _add_set(p)
     for s in STEPS_BY_NAME:
         st = get_step(s)

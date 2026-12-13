@@ -44,7 +44,9 @@
 | 統計式離群點濾除 | Rusu et al., RAS 2008 | cleanup |
 | 抗鋸齒（Mip 濾波） | Yu et al., Mip-Splatting, CVPR 2024 | train、渲染 |
 | 雙邊網格顏色校正 | Wang et al., SIGGRAPH 2024 | train |
-| PatchMatch MVS | Schönberger et al., ECCV 2016 | dense |
+| PatchMatch MVS | Schönberger et al., ECCV 2016 | dense（COLMAP `patch_match_stereo`） |
+| Screened Poisson 表面重建 | Kazhdan & Hoppe, ACM TOG 2013 | dense（COLMAP `poisson_mesher`） |
+| Delaunay 網格 | COLMAP `delaunay_mesher` 的實作（引用的論文待以 COLMAP 原始碼確認，同原資料夾） | dense |
 | ChArUco 板 | Garrido-Jurado et al., Pattern Recognition 2014 | align（`core/charuco.py`，經 OpenCV） |
 | Morton 碼位元交錯 | F. Giesen, "Decoding Morton Codes", 2009（常見公開寫法） | `core/knn.py` |
 

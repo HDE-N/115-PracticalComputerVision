@@ -1,0 +1,600 @@
+"""後段步驟（train、cleanup、evaluate、export、dense）以合成資料端對端執行（M3）。
+
+- train：假的 gsplat simple_trainer.py（本檔寫出的小腳本，照 gsplat v1.5.3 的檔名寫出 PLY、stats JSON、cfg.yml、
+  renders、checkpoint；`<策略> --help` 列出 options.txt 的參數名稱）；GPU 檢查以 monkeypatch 通過。
+- cleanup / export / dense：GPU 的渲染比較與點投影以 monkeypatch 關掉（cuda_available → False），只測 CPU 的部分；
+  kNN 在有 GPU 的機器上照常用 GPU（結果精確，與 CPU 相同）。
+- dense 用 --reuse-dense（合成的 fused.ply 與網格，不執行 COLMAP）與 --dry-run（conftest 的假 COLMAP）。
+所有輸出都在 tmp_path。
+
+程式來源：
+  ① pytest；NumPy；OpenCV（cv2.imencode 產生合成影像）
+  ③ 自行撰寫
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from conftest import BOARD, REPO_ROOT
+from gs3d_pipeline.cli import main
+from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, write_model, write_model_bin
+from gs3d_pipeline.core.gs_ply import SH_C0, Gaussians, read_ply, write_ply
+from gs3d_pipeline.core.pointcloud import read_ply_any, write_ply_any
+from gs3d_pipeline.core.splat import read_splat, to_splat
+from gs3d_pipeline.runtime.errors import InputError
+from gs3d_pipeline.runtime.io import load_csv, read_json
+from gs3d_pipeline.runtime.layout import step_dir
+from gs3d_pipeline.runtime.paths import ProjectPaths
+from gs3d_pipeline.runtime.run import read_latest, set_latest
+from gs3d_pipeline.steps import _runs
+from gs3d_pipeline.steps import evaluate as EV
+from gs3d_pipeline.steps import export as EX
+
+W, H = 32, 24
+N_IMG = 16                                  # 2 台相機 × 8 組 → test_every 8 → 2 張測試影像
+SCENE = "box_001"
+FAKE_GPU = {"torch": "test", "torch_cuda": "test", "cuda": True, "name": "FakeGPU", "memory_gb": 1.0,
+            "capability": "0.0", "n_gpus": 1}
+
+
+def _g(project: ProjectPaths) -> list[str]:
+    return ["--root", str(project.root), "--workspace", str(project.workspace)]
+
+
+def _sdir(project: ProjectPaths, step: str) -> Path:
+    return step_dir(project.runs_dir, step, SCENE)
+
+
+def _latest(project: ProjectPaths, step: str) -> Path:
+    name = read_latest(_sdir(project, step))
+    assert name is not None, f"{step} 沒有 latest.txt"
+    return _sdir(project, step) / name
+
+
+def _last_run(project: ProjectPaths, step: str) -> Path:
+    return max(d for d in _sdir(project, step).iterdir() if d.is_dir())
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _finish_run(run: Path, stats: dict[str, Any], passed: bool = True, total_s: float = 10.0) -> Path:
+    _write_json(run / "stats.json", stats)
+    _write_json(run / "checks.json", {"passed": passed, "checks": []})
+    _write_json(run / "timing.json", {"total_s": total_s, "stages_s": {}})
+    return run
+
+
+def _gaussians(means: np.ndarray, *, scale: float = 0.002, logit: float = 4.0, rgb: float = 0.8) -> Gaussians:
+    n = len(means)
+    return Gaussians(means=means.astype(np.float32), sh0=np.full((n, 3), (rgb - 0.5) / SH_C0, np.float32),
+                     shN=np.zeros((n, 0), np.float32), opacities=np.full(n, logit, np.float32),
+                     scales=np.full((n, 3), np.log(scale), np.float32),
+                     quats=np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float32), (n, 1)))
+
+
+def _cat(*gs: Gaussians) -> Gaussians:
+    return Gaussians(*(np.concatenate([getattr(g, f) for g in gs]) for f in
+                       ("means", "sh0", "shN", "opacities", "scales", "quats")))
+
+
+def _box_points(rng: np.random.Generator, n: int, center_z: float = 0.0) -> np.ndarray:
+    """桌上的盒子（長 210、寬 140、高 105 mm），體積內均勻分布。"""
+    return np.c_[rng.uniform(-0.105, 0.105, n), rng.uniform(0.0, 0.105, n), rng.uniform(-0.07, 0.07, n) + center_z]
+
+
+# ---------------------------------------------------------------- 合成的上游 run
+def _align_run(project: ProjectPaths, name: str = "run_20261212_090000") -> Path:
+    """align 的輸出：dataset/images（攤平檔名）、dataset/sparse/0（二進位）、sparse_aligned（文字）、alignment.json。"""
+    run = _sdir(project, "align") / name
+    img_dir = run / "dataset" / "images"
+    img_dir.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    cams = {1: Camera(1, "PINHOLE", W, H, np.array([30.0, 30.0, 16.0, 12.0]))}
+    images: dict[int, Image] = {}
+    for k in range(N_IMG):
+        c, grp = k % 2, k // 2 + 1
+        name_k = f"cam{c}/group_{grp:05d}.jpg"
+        ok, buf = cv2.imencode(".jpg", rng.integers(0, 256, (H, W, 3), dtype=np.uint8))
+        assert ok
+        (img_dir / f"cam{c}__group_{grp:05d}.jpg").write_bytes(buf.tobytes())
+        images[k + 1] = Image(k + 1, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, -0.2, 0.6 + 0.01 * k]), 1, name_k)
+    pts = rng.uniform(-0.1, 0.1, (50, 3))
+    points = {i + 1: Point3D(i + 1, p, np.array([128, 128, 128]), 0.5, []) for i, p in enumerate(pts)}
+    model = Model(cams, images, points)
+    (run / "dataset" / "sparse" / "0").mkdir(parents=True)
+    write_model_bin(model, run / "dataset" / "sparse" / "0")
+    write_model(model, run / "sparse_aligned")
+    _write_json(run / "alignment.json", {"mode": "none", "s": 1.0})
+    board = {k: BOARD[k] for k in ("name", "dictionary", "squares_x", "squares_y", "square_length_mm",
+                                   "marker_length_mm")}
+    _finish_run(run, {"input_run": "run_20261212_080000", "dataset_dir": "dataset", "sparse_aligned": "sparse_aligned",
+                      "mode": "none", "board": board, "square_err_pct": 0.1, "baseline_err_pct": 0.9})
+    set_latest(run.parent, run)
+    return run
+
+
+def _train_run(project: ProjectPaths, align: Path, g: Gaussians, name: str = "run_20261212_100000",
+               passed: bool = True, input_run: str | None = None) -> Path:
+    run = _sdir(project, "train") / name
+    run.mkdir(parents=True)
+    write_ply(run / "point_cloud.ply", g)
+    _finish_run(run, {"input_run": input_run or align.name, "test_every": 8, "psnr": 22.0, "ssim": 0.9, "lpips": 0.2,
+                      "ply": "point_cloud.ply", "rasterize_mode": "classic", "num_gaussians": len(g)}, passed=passed)
+    set_latest(run.parent, run)
+    return run
+
+
+def _cleanup_run(project: ProjectPaths, train: Path, align: Path, g: Gaussians,
+                 name: str = "run_20261212_110000") -> Path:
+    run = _sdir(project, "cleanup") / name
+    run.mkdir(parents=True)
+    write_ply(run / "cleaned.ply", g)
+    _finish_run(run, {"input_run": train.name, "align_run": align.name, "ply": "cleaned.ply", "n_cleaned": len(g),
+                      "keep_ratio": 0.5, "splat_mb_estimate": len(g) * 32 / 1e6, "rasterize_mode": "classic"})
+    set_latest(run.parent, run)
+    return run
+
+
+# ---------------------------------------------------------------- steps/_runs.py
+def test_runs_helpers(project: ProjectPaths, tmp_path: Path) -> None:
+    align = _align_run(project)
+    assert _runs.board_outline_of_run(BOARD, align) is None                       # mode: none
+    _write_json(align / "alignment.json", {"mode": "charuco", "origin": "board_center"})
+    outline = _runs.board_outline_of_run(BOARD, align)
+    assert outline is not None and outline.shape == (4, 3)
+    np.testing.assert_allclose(np.abs(outline[:, [0, 2]]).max(0), [0.18, 0.135])
+    views = _runs.test_views(align, 8)          # 攤平後排序：cam0__group_00001…00008、cam1__group_00001…
+    assert [v.name for v in views] == ["cam0/group_00001.jpg", "cam1/group_00001.jpg"]
+    assert views[0].path == align / "dataset" / "images" / "cam0__group_00001.jpg" and views[0].gt().shape == (H, W, 3)
+
+    tr = tmp_path / "train_run"
+    (tr / "gsplat").mkdir(parents=True)
+    assert _runs.render_mode_of(tr) == "classic"
+    (tr / "gsplat" / "cfg.yml").write_text("antialiased: true\n", encoding="utf-8")
+    assert _runs.render_mode_of(tr) == "antialiased"
+    _write_json(tr / "stats.json", {"rasterize_mode": "classic"})
+    assert _runs.render_mode_of(tr) == "classic"
+
+
+# ---------------------------------------------------------------- train（假的 gsplat）
+FAKE_TRAINER = """
+# 測試用的假 gsplat simple_trainer.py：--help 列出 options.txt；訓練時照 gsplat v1.5.3 的檔名寫出結果
+import json, os, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+tpl = Path(os.environ["GS3D_FAKE_GSPLAT"])
+if "--help" in args:
+    print("usage: simple_trainer.py " + args[0] + " [-h] [OPTIONS]")
+    for name in (tpl / "options.txt").read_text().split():
+        print("  --" + name + " VALUE   help text")
+    sys.exit(0)
+mode = (tpl / "mode.txt").read_text().strip()
+if mode == "fail":
+    print("RuntimeError: CUDA out of memory", file=sys.stderr)
+    sys.exit(1)
+val = lambda flag: args[args.index(flag) + 1]
+res = Path(val("--result-dir"))
+scaler = float(val("--steps-scaler")) if "--steps-scaler" in args else 1.0
+last = int(int(val("--max-steps")) * scaler) - 1
+for sub in ("ply", "ckpts", "stats", "renders"):
+    (res / sub).mkdir(parents=True, exist_ok=True)
+aa = "true" if "--antialiased" in args else "false"
+(res / "cfg.yml").write_text("normalize_world_space: false\\nantialiased: " + aa + "\\n")
+print("[Parser] 16 images, taken by 2 cameras.")
+print("Scene scale: 0.5")
+print("Model initialized. Number of GS: 50")
+for i in (0, last // 2, last + 1):
+    print(f"{i}/{last + 1} [00:01<00:02, 10.00it/s]", flush=True)
+if mode == "ckpt_only":
+    shutil.copy(tpl / "ckpt.pt", res / "ckpts" / f"ckpt_{last}_rank0.pt")
+else:
+    shutil.copy(tpl / "point_cloud.ply", res / "ply" / f"point_cloud_{last}.ply")
+    for s in (last // 2, last):
+        (res / "ckpts" / f"ckpt_{s}_rank0.pt").write_bytes(b"ckpt")
+(res / "stats" / f"val_step{last:04d}.json").write_text(json.dumps(
+    {"psnr": 30.0, "ssim": 0.9, "lpips": 0.1, "ellipse_time": 0.05, "num_GS": 1000, "cc_psnr": 31.0, "cc_ssim": 0.91,
+     "cc_lpips": 0.09}))
+(res / "stats" / f"train_step{last:04d}_rank0.json").write_text(json.dumps(
+    {"mem": 1.5, "ellipse_time": 60.0, "num_GS": 1000}))
+for i in range(2):
+    shutil.copy(tpl / "render.png", res / "renders" / f"val_step{last}_{i:04d}.png")
+"""
+TRAINER_OPTIONS = ["data-dir", "data-factor", "result-dir", "test-every", "normalize-world-space",
+                   "no-normalize-world-space", "max-steps", "eval-steps", "save-steps", "save-ply", "ply-steps",
+                   "disable-viewer", "disable-video", "use-bilateral-grid", "antialiased", "steps-scaler",
+                   "strategy.cap-max"]
+
+
+@pytest.fixture
+def fake_gsplat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """假的 gsplat 資料夾（examples/simple_trainer.py）與它的範本（options.txt、mode.txt、PLY、render.png）。"""
+    gs = tmp_path / "fake_gsplat"
+    (gs / "examples").mkdir(parents=True)
+    (gs / "examples" / "simple_trainer.py").write_text(FAKE_TRAINER, encoding="utf-8")
+    tpl = tmp_path / "fake_gsplat_tpl"
+    tpl.mkdir()
+    (tpl / "options.txt").write_text("\n".join(TRAINER_OPTIONS), encoding="utf-8")
+    (tpl / "mode.txt").write_text("normal", encoding="utf-8")
+    rng = np.random.default_rng(3)
+    means = np.c_[rng.uniform(-0.1, 0.1, 1000), rng.uniform(0.0, 0.1, 1000), rng.uniform(-0.1, 0.1, 1000)]
+    write_ply(tpl / "point_cloud.ply", _gaussians(means))                # 全部在 box_001 的裁切框內
+    ok, buf = cv2.imencode(".png", rng.integers(0, 256, (H, 2 * W, 3), dtype=np.uint8))
+    assert ok
+    (tpl / "render.png").write_bytes(buf.tobytes())
+    monkeypatch.setenv("GS3D_FAKE_GSPLAT", str(tpl))
+    return gs
+
+
+def _train_args(project: ProjectPaths, gs: Path, *extra: str) -> list[str]:
+    return [*_g(project), "run", "train", "--scene", SCENE, "--set", f"pipeline.trainer.gsplat_dir={gs}",
+            "--set", "pipeline.trainer.max_steps=10", *extra]
+
+
+def _gpu(monkeypatch: pytest.MonkeyPatch, ok: bool = True) -> None:
+    monkeypatch.setattr("gs3d_pipeline.steps.train.gpu_info",
+                        lambda: dict(FAKE_GPU) if ok else {"cuda": False, "error": "測試：沒有 GPU"})
+
+
+def test_train_with_fake_gsplat(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    align = _align_run(project)
+    _gpu(monkeypatch)
+    assert main(_train_args(project, fake_gsplat)) == 0
+    run = _latest(project, "train")
+    st = read_json(run / "stats.json")
+    assert st["input_run"] == align.name and st["dataset_dir"] == f"runs/09_align/{SCENE}/{align.name}/dataset"
+    assert (st["n_images"], st["n_train"], st["n_val"], st["test_every"]) == (N_IMG, 14, 2, 8)
+    assert (st["preset"], st["strategy"], st["max_steps"], st["max_steps_effective"]) == ("bilagrid_aa", "default",
+                                                                                          10, 10)
+    assert st["rasterize_mode"] == "antialiased" and st["normalize_world_space"] is False
+    assert (st["psnr"], st["cc_psnr"], st["num_gaussians"], st["num_gaussians_gsplat"]) == (30.0, 31.0, 1000, 1000)
+    assert (st["n_init_gaussians"], st["scene_scale"], st["peak_gpu_mem_gb"]) == (50, 0.5, 1.5)
+    assert st["train_minutes"] == pytest.approx(1.0) and st["ply_from"] == "gsplat/ply/point_cloud_9.ply"
+    assert st["val_compare_images"] == 2 and st["gsplat_exit_code"] == 0 and st["gpu"]["name"] == "FakeGPU"
+    assert st["command"][0] == sys.executable and st["command"][-2:] == ["--use-bilateral-grid", "--antialiased"]
+    assert st["in_crop_ratio"] == pytest.approx(1.0)
+    assert (run / "point_cloud.ply").samefile(run / "gsplat" / "ply" / "point_cloud_9.ply")
+    assert sorted(p.name for p in (run / "gsplat" / "ckpts").iterdir()) == ["ckpt_9_rank0.pt"]   # 只留最後一個
+    assert (run / "val_compare.jpg").is_file() and (run / "gaussians_check.jpg").is_file()
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["gsplat 參數名稱"]["ok"] and checks["座標未正規化"]["ok"] and checks["訓練時間"]["ok"]
+    assert "相機模型" not in checks
+    assert (run / "logs" / "help_simple_trainer.log").is_file() and (run / "logs" / "gsplat_train.log").is_file()
+
+
+def test_train_dry_run_needs_no_gpu(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _align_run(project)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat, "--dry-run", "--set", "pipeline.trainer.preset=long")) == 0
+    run = _last_run(project, "train")
+    assert read_latest(run.parent) is None and read_json(run / "status.json")["state"] == "dry_run"
+    st = read_json(run / "stats.json")
+    cmd = shlex.split((run / "commands.txt").read_text(encoding="utf-8").strip())
+    assert st["dry_run"] is True and cmd == st["command"] and cmd[-2:] == ["--steps-scaler", "2"]
+    assert (st["preset"], st["max_steps_effective"], st["data_factor"]) == ("long", 20, 1)
+    assert not (run / "gsplat").exists() and not (run / "logs" / "gsplat_train.log").exists()
+
+
+def test_train_help_mismatch_stops(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _align_run(project)
+    _gpu(monkeypatch)
+    opts = [o for o in TRAINER_OPTIONS if o != "antialiased"]
+    (Path(str(fake_gsplat) + "_tpl") / "options.txt").write_text("\n".join(opts), encoding="utf-8")
+    assert main(_train_args(project, fake_gsplat)) == 1
+    run = _last_run(project, "train")
+    checks = read_json(run / "checks.json")
+    assert checks["passed"] is False and "--antialiased" in json.dumps(checks, ensure_ascii=False)
+    assert not (run / "gsplat").exists()                         # 沒有開始訓練
+
+
+def test_train_no_gpu_and_failure(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _align_run(project)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat)) == 1
+    assert "GPU" in read_json(_last_run(project, "train") / "manifest.json")["error"]
+    _gpu(monkeypatch)
+    (Path(str(fake_gsplat) + "_tpl") / "mode.txt").write_text("fail", encoding="utf-8")
+    assert main(_train_args(project, fake_gsplat)) == 1
+    assert "沒有 PLY 也沒有 checkpoint" in read_json(_last_run(project, "train") / "manifest.json")["error"]
+    assert read_latest(_sdir(project, "train")) is None
+
+
+def test_train_checkpoint_fallback(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    _align_run(project)
+    _gpu(monkeypatch)
+    tpl = Path(str(fake_gsplat) + "_tpl")
+    n = 600
+    splats = {"means": torch.rand(n, 3) * 0.2 - 0.1, "scales": torch.full((n, 3), -6.0),
+              "quats": torch.tensor([[1.0, 0.0, 0.0, 0.0]] * n), "opacities": torch.full((n,), 4.0),
+              "sh0": torch.zeros(n, 1, 3), "shN": torch.zeros(n, 15, 3)}
+    torch.save({"step": 9, "splats": splats}, tpl / "ckpt.pt")
+    (tpl / "mode.txt").write_text("ckpt_only", encoding="utf-8")
+    assert main(_train_args(project, fake_gsplat)) == 0
+    run = _latest(project, "train")
+    assert read_json(run / "stats.json")["ply_from"] == "gsplat/ckpts/ckpt_9_rank0.pt"
+    assert len(read_ply(run / "point_cloud.ply")) == n
+
+
+# ---------------------------------------------------------------- cleanup
+N_BOX, N_OUT, N_CLEAR, N_BIG, N_ISO = 3000, 50, 40, 30, 5
+
+
+def _dirty_model(rng: np.random.Generator) -> Gaussians:
+    """盒子 + 裁切框下方的點 + 幾乎透明的點 + 過大的點 + 孤立的點。"""
+    box = _gaussians(_box_points(rng, N_BOX))
+    below = _gaussians(np.c_[rng.uniform(-0.1, 0.1, N_OUT), rng.uniform(-0.06, -0.04, N_OUT),
+                             rng.uniform(-0.1, 0.1, N_OUT)])
+    clear = _gaussians(_box_points(rng, N_CLEAR), logit=-8.0)
+    big = _gaussians(_box_points(rng, N_BIG), scale=0.2)
+    iso = _gaussians(np.array([[0.3, 0.3, 0.3], [-0.3, 0.3, 0.3], [0.3, 0.3, -0.3], [-0.3, 0.3, -0.3],
+                               [0.0, 0.35, 0.3]]))
+    return _cat(box, below, clear, big, iso)
+
+
+def _no_gpu(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    monkeypatch.setattr(f"gs3d_pipeline.steps.{step}.cuda_available", lambda: False)
+
+
+def test_cleanup_without_gpu(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "cleanup")
+    align = _align_run(project)
+    g = _dirty_model(np.random.default_rng(5))
+    train = _train_run(project, align, g)
+    assert main([*_g(project), "run", "cleanup", "--scene", SCENE,
+                 "--set", "params.cleanup.knn_verify_samples=50"]) == 0
+    run = _latest(project, "cleanup")
+    rows = load_csv(run / "filter_steps.csv")
+    assert [r["step"] for r in rows] == ["輸入", "裁切", "不透明度", "尺度", "統計式離群點"]
+    assert [int(r["removed"]) for r in rows[:4]] == [0, N_OUT, N_CLEAR, N_BIG]
+    assert int(rows[4]["removed"]) >= N_ISO and "psnr_full_db" not in rows[0]
+    st = read_json(run / "stats.json")
+    assert st["input_run"] == train.name and st["align_run"] == align.name and st["rasterize_mode"] == "classic"
+    assert st["n_input"] == len(g)
+    assert st["n_cleaned"] == len(read_ply(run / "cleaned.ply")) == int(rows[4]["remaining"])
+    assert st["n_cleaned"] >= 0.9 * N_BOX
+    assert sum(b["n"] for b in st["below_crop"]["bins"]) == N_OUT
+    assert st["psnr_opaque_before"] is None and st["gpu_used"]["render"] is False
+    assert st["knn"]["sor"]["removed"] >= N_ISO
+    cl = read_ply(run / "cleaned.ply")
+    assert not np.any(np.all(np.isclose(cl.means, [0.3, 0.3, 0.3], atol=1e-6), 1))
+    assert (run / "cleanup_check.jpg").is_file() and not (run / "render_compare.jpg").exists()
+    man = read_json(run / "manifest.json")
+    assert man["upstream"]["train"]["run"] == train.name and man["upstream"]["align"]["run"] == align.name
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["清理前後渲染比較"]["warn_only"] and not checks["清理前後渲染比較"]["ok"]
+
+
+def test_cleanup_missing_recorded_align(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "cleanup")
+    align = _align_run(project)
+    _train_run(project, align, _gaussians(np.zeros((10, 3))), input_run="run_20991231_000000")
+    assert main([*_g(project), "run", "cleanup", "--scene", SCENE]) == 1
+    err = read_json(_last_run(project, "cleanup") / "manifest.json")["error"]
+    assert "run_20991231_000000" in err and "gs3d runs import" in err
+
+
+# ---------------------------------------------------------------- evaluate
+def _chain(project: ProjectPaths, *, train_passed: bool = False) -> tuple[Path, Path, Path]:
+    """ingest → preprocess → sfm → align → train → cleanup 的 run 鏈（cleanup 有合成盒子的 cleaned.ply）。"""
+    prev = None
+    for step, name, stats in [
+        ("ingest", "run_20261212_060000", {"n_groups": 60, "n_images": 120, "n_images_bad": 0, "n_images_missing": 0,
+                                           "skew_ms": {"max": 3.0}}),
+        ("preprocess", "run_20261212_070000", {"n_kept": 60, "n_groups": 60, "keep_ratio": 1.0}),
+        ("sfm", "run_20261212_080000", {"n_registered": 120, "n_input_images": 120, "registered_ratio": 1.0,
+                                        "mean_reproj_px": 0.8, "n_models": 1, "n_points3D": 5000}),
+    ]:
+        run = _sdir(project, step) / name
+        run.mkdir(parents=True)
+        _finish_run(run, {**stats, **({"input_run": prev} if prev else {})})
+        set_latest(run.parent, run)
+        prev = name
+    align = _align_run(project)
+    rng = np.random.default_rng(7)
+    table = np.c_[rng.uniform(-0.3, 0.3, 5000), rng.normal(0.0, 0.0005, 5000), rng.uniform(-0.3, 0.3, 5000)]
+    g = _cat(_gaussians(_box_points(rng, 20000)), _gaussians(table))
+    train = _train_run(project, align, g, passed=train_passed)
+    cleanup = _cleanup_run(project, train, align, g)
+    return align, train, cleanup
+
+
+def test_evaluate_chain_and_measure(project: ProjectPaths) -> None:
+    align, train, cleanup = _chain(project)
+    assert main([*_g(project), "run", "evaluate", "--scene", SCENE]) == 0
+    run = _latest(project, "evaluate")
+    m = read_json(run / "metrics.json")
+    assert m["runs"] == {"S12": cleanup.name, "S10": train.name, "S9": align.name, "S8": "run_20261212_080000",
+                         "S7": "run_20261212_070000", "S6": "run_20261212_060000"}
+    assert m["s11_run"] == run.name and m["pipeline_total_s"] == pytest.approx(60.0)
+    o = m["object"]
+    np.testing.assert_allclose([o["length_mm"], o["width_mm"], o["height_mm"]], [210, 140, 105], rtol=0.03)
+    assert o["measured_mm"] == [210, 140, 105] and max(o["err_pct"]) <= 3.0 and o["table_ring"]["n"] >= 50
+    targets = {t["item"]: t for t in m["targets"]}
+    assert len(targets) == 9 and targets["SfM 註冊率"]["result"] == "達成"
+    assert targets["測試視角 PSNR"]["result"] == "未達" and targets["測試視角 PSNR"]["goal"] == "≥ 28.0 dB"
+    assert targets["測試視角 PSNR"]["note"] == "S10 未達門檻，latest 由使用者採用"
+    assert targets["網頁模型大小"]["goal"] == "< 100 MB" and targets["物體尺寸誤差"]["result"] == "達成"
+    steps = {s["tag"]: s for s in m["steps"]}
+    assert steps["S10"]["status"] == "未達門檻，使用者採用" and steps["S9"]["status"] == "通過"
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["上游各步通過門檻"]["warn_only"] and "S10" in checks["上游各步通過門檻"]["detail"]
+    assert checks["找到物體"]["ok"] and checks["物體尺寸"]["ok"]
+    summary = (run / "summary.md").read_text(encoding="utf-8")
+    assert summary.startswith(f"# {SCENE} 評估摘要") and "| 測試視角 PSNR | 22.00 dB | ≥ 28.0 dB | 未達 |" in summary
+    assert load_csv(run / "components.csv")[0]["measured"] == "True" and (run / "measure_check.jpg").is_file()
+    st = read_json(run / "stats.json")
+    assert st["input_run"] == cleanup.name and st["object"]["n_gaussians"] == o["n_gaussians"]
+
+
+def test_evaluate_broken_chain(project: ProjectPaths) -> None:
+    _, _, cleanup = _chain(project, train_passed=True)
+    st = read_json(cleanup / "stats.json")
+    _write_json(cleanup / "stats.json", {**st, "input_run": "run_20991231_000000"})
+    assert main([*_g(project), "run", "evaluate", "--scene", SCENE]) == 0          # 只警告
+    m = read_json(_latest(project, "evaluate") / "metrics.json")
+    assert list(m["runs"]) == ["S12"]
+    detail = next(c for c in read_json(_latest(project, "evaluate") / "checks.json")["checks"]
+                  if c["name"] == "上游各步通過門檻")["detail"]
+    assert "追溯不到" in detail and "S10" in detail
+    assert next(t for t in m["targets"] if t["item"] == "測試視角 PSNR")["result"] == "未量測"
+
+
+def test_evaluate_pure_functions() -> None:
+    assert EV.fmt(None) == "—" and EV.fmt(0.12345, ".1%") == "12.3%" and EV.fmt("x", ".2f", " s") == "x s"
+    assert EV.step_metrics("S7", {"n_kept": 8, "n_groups": 10, "keep_ratio": 0.8}) == "保留 8/10 組（80.0%）"
+    assert EV.step_metrics("S99", {}) == ""
+    by_tag = {"S10": {"checks": {"passed": False}, "is_latest": False}}
+    assert EV.adopted_note(by_tag, "S10") == "S10 未達門檻，此 run 不是 latest" and EV.adopted_note(by_tag, "S9") == ""
+    m = {"scene": "s", "generated": "t", "s11_run": "r", "runs": {"S12": "a"}, "targets": [], "object": None,
+         "steps": [{"tag": "S12", "run": "a", "status": "通過", "metrics_line": "", "total_s": None}],
+         "pipeline_total_s": 120.0}
+    text = EV.summary_text(m)
+    assert "沒有量到物體。" in text and "| S12 | a | 通過 |  | — |" in text and "合計 2.0 分鐘" in text
+
+
+# ---------------------------------------------------------------- export
+def _web_dir(tmp_path: Path) -> Path:
+    web = tmp_path / "web"
+    web.mkdir()
+    shutil.copy(REPO_ROOT / "web" / "index.html", web / "index.html")
+    return web
+
+
+def test_export_without_gpu(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "export")
+    _, _, cleanup = _chain(project)
+    web = _web_dir(tmp_path)
+    assert main([*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}"]) == 0
+    run = _latest(project, "export")
+    g = read_ply(cleanup / "cleaned.ply")
+    arr, _, _, _ = to_splat(g, True)
+    back = read_splat(run / f"{SCENE}.splat")
+    assert back.tobytes() == arr.tobytes()
+    st = read_json(run / "stats.json")
+    assert st["input_run"] == cleanup.name and st["n_gaussians"] == len(g) and st["readback"]["pos_err_m"] == 0.0
+    assert st["render_compare"] == {} and st["gpu_used"] == {"render": False} and st["rasterize_mode"] == "classic"
+    assert st["web_assets"] == (web / "assets").as_posix() and st["site"].endswith(f"{run.name}/site")
+    cfg = read_json(web / "assets" / f"{SCENE}.json")
+    assert cfg == st["web_config"] == read_json(run / f"{SCENE}.json")
+    assert cfg["position"] == [0.45, 0.35, 0.45] and cfg["antialiased"] is False and cfg["object_dims_mm"] is None
+    assert (web / "assets" / f"{SCENE}.splat").samefile(run / f"{SCENE}.splat")
+    html = (run / "site" / "index.html").read_text(encoding="utf-8")
+    assert f'<meta name="default-scene" content="{SCENE}">' in html and (run / "site" / ".nojekyll").is_file()
+    assert EX.check_site(run / "site", SCENE, run / f"{SCENE}.splat")[0]
+
+
+def test_export_fails_size_keeps_web(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "export")
+    _chain(project)
+    web = _web_dir(tmp_path)
+    assert main([*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}",
+                 "--set", "params.export.max_size_mb=0.0001"]) == 2
+    run = _last_run(project, "export")
+    assert not (web / "assets").exists() and not (run / "site").exists()
+    st = read_json(run / "stats.json")
+    assert st["web_assets"] is None and st["site"] is None and (run / f"{SCENE}.json").is_file()
+    assert read_latest(run.parent) is None
+
+
+def test_export_site_helpers(tmp_path: Path) -> None:
+    splat = tmp_path / "x.splat"
+    splat.write_bytes(b"\0" * 64)
+    index = tmp_path / "index.html"
+    index.write_text('<head><meta name="default-scene" content="old"></head>', encoding="utf-8")
+    site = EX.build_site(index, tmp_path / "run", "s1", splat, {"scene": "s1"})
+    ok, detail = EX.check_site(site, "s1", splat)
+    assert ok and "4 個檔案" in detail
+    (site / "assets" / "s1.json").unlink()
+    assert EX.check_site(site, "s1", splat) == (False, "缺少 ['assets/s1.json']")
+    index.write_text("<head></head>", encoding="utf-8")
+    with pytest.raises(InputError, match="default-scene"):
+        EX.build_site(index, tmp_path / "run2", "s1", splat, {})
+
+
+# ---------------------------------------------------------------- dense
+def _dense_ws(project: ProjectPaths, align: Path, name: str = "run_20261212_061123") -> Path:
+    """之前的 dense run：dense/fused.ply（板子平面 + 盒子 + 框外的點）與 dense/meshed-poisson.ply。"""
+    run = _sdir(project, "dense") / name
+    ws = run / "dense"
+    ws.mkdir(parents=True)
+    rng = np.random.default_rng(11)
+    board = np.c_[rng.uniform(-0.17, 0.17, 4000), rng.normal(0.0, 0.0003, 4000), rng.uniform(-0.125, 0.125, 4000)]
+    box = _box_points(rng, 6000, center_z=0.25)
+    outside = np.c_[np.full(300, 0.6), rng.uniform(0, 0.1, 300), rng.uniform(-0.1, 0.1, 300)]
+    pts = np.vstack([board, box, outside])
+    dt = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("nx", "<f4"), ("ny", "<f4"), ("nz", "<f4"),
+                   ("red", "u1"), ("green", "u1"), ("blue", "u1")])
+    v = np.zeros(len(pts), dt)
+    v["x"], v["y"], v["z"] = pts.T
+    v["ny"], v["red"], v["green"], v["blue"] = 1.0, 200, 180, 160
+    write_ply_any(ws / "fused.ply", v)
+    mv = np.zeros(5, np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4")]))
+    mv["x"], mv["y"], mv["z"] = [0.0, 0.1, 0.0, 0.6, 0.7], [0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1, 0.0, 0.0]
+    write_ply_any(ws / "meshed-poisson.ply", mv, np.array([[0, 1, 2], [1, 3, 4]]))
+    _finish_run(run, {"input_run": align.name, "gpu_used": {"patch_match_stereo": True}})
+    return run
+
+
+def test_dense_reuse(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "dense")
+    align = _align_run(project)
+    prev = _dense_ws(project, align)
+    assert main([*_g(project), "run", "dense", "--scene", SCENE, "--reuse-dense", prev.name,
+                 "--set", "params.dense.min_points_in_crop=100"]) == 0
+    run = _latest(project, "dense")
+    st = read_json(run / "stats.json")
+    assert st["reuse_dense"] == prev.name and st["input_run"] == align.name
+    assert st["workspace"] == f"runs/11_dense/{SCENE}/{prev.name}/dense"
+    assert st["dataset"] == f"runs/09_align/{SCENE}/{align.name}/dataset"
+    assert (st["n_fused"], st["n_crop"]) == (10300, 10000)                   # 框外的 300 點裁掉
+    assert len(read_ply_any(run / "fused_crop.ply")["vertex"]) == 10000
+    assert st["meshes"]["poisson"]["ok"] and st["meshes"]["poisson"]["crop_faces"] == 1
+    assert st["meshes"]["delaunay"] == {"ok": False, "reason": "沒有輸出檔"}
+    assert (run / "mesh_poisson_crop.ply").is_file() and not (prev / "mesh_poisson_crop.ply").exists()
+    o = st["object"]
+    np.testing.assert_allclose([o["length_mm"], o["width_mm"]], [210, 140], rtol=0.03)
+    assert abs(st["board_plane"]["y_median_mm"]) < 0.1 and st["board_plane"]["n"] >= 1000
+    assert st["vs_3dgs"] is None and st["nn"] is None and st["gpu_used"]["patch_match_stereo"] is True
+    assert st["gpu_used"]["render"] is False and (run / "dense_measure.jpg").is_file()
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["板子平面高度（S9 對齊驗證）"]["ok"] and checks["網格"]["ok"] and checks["找到物體"]["ok"]
+    assert "COLMAP 參數名稱" not in checks
+
+
+def test_dense_reuse_errors(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "dense")
+    align = _align_run(project)
+    prev = _dense_ws(project, align)
+    (prev / "dense" / "fused.ply").unlink()
+    assert main([*_g(project), "run", "dense", "--scene", SCENE, "--reuse-dense", prev.name]) == 1
+    assert "無法沿用" in read_json(_last_run(project, "dense") / "manifest.json")["error"]
+    assert main([*_g(project), "run", "dense", "--scene", SCENE, "--reuse-dense", prev.name, "--dry-run"]) == 1
+
+
+def test_dense_dry_run(project: ProjectPaths, fake_colmap: Path) -> None:
+    align = _align_run(project)
+    assert main([*_g(project), "run", "dense", "--scene", SCENE, "--dry-run",
+                 "--set", f"pipeline.colmap.bin={fake_colmap}"]) == 0
+    run = _last_run(project, "dense")
+    assert read_latest(run.parent) is None and read_json(run / "manifest.json")["status"] == "dry_run"
+    cmds = [shlex.split(x) for x in (run / "commands.txt").read_text(encoding="utf-8").splitlines()]
+    assert [c[1] for c in cmds] == ["image_undistorter", "patch_match_stereo", "stereo_fusion", "poisson_mesher",
+                                    "delaunay_mesher"]
+    assert cmds[0][cmds[0].index("--image_path") + 1] == str(align / "dataset" / "images")
+    assert cmds[3][cmds[3].index("--input_path") + 1] == str(run / "fused_crop.ply")
+    st = read_json(run / "stats.json")
+    assert st["dry_run"] is True and st["meshers"] == ["poisson", "delaunay"] and len(st["commands"]) == 5
+    assert (run / "logs" / "help_patch_match_stereo.log").is_file() and not (run / "dense").exists()

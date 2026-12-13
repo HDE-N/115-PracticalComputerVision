@@ -1,4 +1,5 @@
-"""adapters/colmap.py：extra_args、-h 參數檢查（假的 COLMAP）、mapper 記錄解析、各種設定組合產生的指令。
+"""adapters/colmap.py：extra_args、-h 參數檢查（假的 COLMAP）、mapper 記錄解析、各種設定組合產生的指令；
+M3：dense 的 DenseCommands（指令、meshers 選擇、進度行）。
 
 指令的期望值依原資料夾 S8/sfm.py 的參數順序（box_001 的實際指令另由 tests/parity/ 與原版 run.log 逐字比對）。
 
@@ -15,6 +16,9 @@ import pytest
 
 from conftest import COLMAP_OPTIONS
 from gs3d_pipeline.adapters.colmap import (
+    FUSION_PROGRESS_RE,
+    PATCH_MATCH_PROGRESS_RE,
+    DenseCommands,
     SfmCommands,
     SfmSettings,
     check_plan,
@@ -24,6 +28,7 @@ from gs3d_pipeline.adapters.colmap import (
     gpu_fell_back,
     mapper_gpu_lines,
     missing_options,
+    parse_count,
     sfm_settings,
     version_from_help,
 )
@@ -175,3 +180,61 @@ def test_check_plan_with_fake_colmap(project: ProjectPaths, fake_colmap: Path, t
     (fake_colmap.parent / "options.txt").write_text("\n".join(opts), encoding="utf-8")
     bad = check_plan(fake_colmap, c.help_plan(), logs)
     assert list(bad) == ["mapper"] and "--Mapper.max_extra_param" in bad["mapper"]
+
+
+# ---------------------------------------------------------------- dense（M3）
+DS, WS = Path("/w/runs/09_align/box_001/run_a/dataset"), Path("/w/runs/11_dense/box_001/run_d/dense")
+CROP_PLY = Path("/w/runs/11_dense/box_001/run_d/fused_crop.ply")
+
+
+def _dense(project: ProjectPaths, *sets: str, meshers: list[str] | None = None) -> DenseCommands:
+    dp = load_config(project, "box_001", list(sets)).model.pipeline.dense
+    return DenseCommands(BIN, dp, DS, WS, CROP_PLY, dp.meshers if meshers is None else meshers)
+
+
+def test_dense_commands_default(project: ProjectPaths) -> None:
+    c = _dense(project)
+    planned = c.planned()
+    assert [n for n, _ in planned] == ["image_undistorter", "patch_match_stereo", "stereo_fusion", "poisson_mesher",
+                                       "delaunay_mesher"]
+    assert all(cmd[0] == str(BIN) and cmd[-2:] == ["--log_target", "stderr"] for _, cmd in planned)
+    und = planned[0][1]
+    assert und[1:10] == ["image_undistorter", "--image_path", f"{DS}/images", "--input_path", f"{DS}/sparse/0",
+                         "--output_path", str(WS), "--output_type", "COLMAP"]
+    pm = planned[1][1]
+    assert pm[2:6] == ["--workspace_path", str(WS), "--workspace_format", "COLMAP"]
+    assert pm[pm.index("--PatchMatchStereo.max_image_size") + 1] == "2048"
+    fu = planned[2][1]
+    assert fu[fu.index("--input_type") + 1] == "geometric" and fu[fu.index("--output_path") + 1] == f"{WS}/fused.ply"
+    po = planned[3][1]
+    # poisson_input: crop
+    assert po[2:6] == ["--input_path", str(CROP_PLY), "--output_path", f"{WS}/meshed-poisson.ply"]
+    de = planned[4][1]
+    assert de[2:8] == ["--input_path", str(WS), "--input_type", "dense", "--output_path", f"{WS}/meshed-delaunay.ply"]
+    assert list(c.plan()) == ["image_undistorter", "patch_match_stereo", "stereo_fusion", "poisson_mesher",
+                              "delaunay_mesher"]
+
+
+def test_dense_commands_options(project: ProjectPaths) -> None:
+    c = _dense(project, "pipeline.dense.poisson_input=full", "pipeline.dense.meshers=[delaunay, poisson]")
+    names = [n for n, _ in c.planned()]
+    assert names[3:] == ["delaunay_mesher", "poisson_mesher"]                 # 依 meshers 的順序執行
+    assert c.command("poisson_mesher")[3] == f"{WS}/fused.ply"
+    c.drop_mesher("delaunay")
+    assert [n for n, _ in c.planned()][3:] == ["poisson_mesher"] and "delaunay_mesher" not in c.plan()
+    assert [n for n, _ in _dense(project, meshers=[]).planned()] == ["image_undistorter", "patch_match_stereo",
+                                                                     "stereo_fusion"]
+    with pytest.raises(ValueError, match="meshers"):
+        _dense(project, meshers=["marching_cubes"])
+
+
+def test_dense_progress_lines() -> None:
+    assert parse_count(PATCH_MATCH_PROGRESS_RE, "Processing view 12 / 120 for cam0__group_00001.jpg") == (12, 120)
+    assert parse_count(FUSION_PROGRESS_RE, "Fusing image [7/120] with index 6") == (7, 120)
+    assert parse_count(FUSION_PROGRESS_RE, "Processing view 1 / 2") is None
+
+
+def test_dense_check_plan_with_fake_colmap(project: ProjectPaths, fake_colmap: Path, tmp_path: Path) -> None:
+    dp = load_config(project, "box_001").model.pipeline.dense
+    c = DenseCommands(fake_colmap, dp, DS, WS, CROP_PLY, dp.meshers)
+    assert check_plan(fake_colmap, c.plan(), tmp_path / "logs") == {}

@@ -4,6 +4,34 @@
 
 ## [未發布]
 
+### 新增（M3：後段步驟，2026-12-13，驗收通過：308 單元、17 parity、12 gpu 測試；工作區 train → export 全部完成）
+- 步驟：`gs3d run train | cleanup | evaluate | export | dense`，移植自原資料夾 S10、S12、S11、S14、S11/dense，
+  檢查、門檻、CSV 欄位、stats 鍵不變。說明在 `docs/steps/<步驟>.md`。
+- `adapters/gsplat.py`：組 gsplat 訓練指令（`TrainPlan`，不執行就能比對）、`simple_trainer.py --help` 參數名稱檢查（新增）、
+  訓練記錄解析、輸出檔位置、checkpoint 轉 PLY、縮小影像。
+- `adapters/colmap.py` 加 `DenseCommands`（稠密重建的指令）。
+- `core/gpu.py`：GPU 資訊；`core/plots.py` 加 train / cleanup / export / dense 的檢查圖；`core/pointcloud.py` 加距離統計。
+- `steps/_runs.py`：讀 run 資料夾的共用小工具（板子外框、測試視角、渲染模式）。
+- `ctx.upstream(step, ref=…)`：指定某一步的某個 run；`--dry-run` 支援 train、dense。
+- 訓練與稠密重建的進度寫到 status.json。
+- `web/index.html`：自原資料夾原樣複製。
+- 測試：
+  - `tests/unit/test_adapters_gsplat.py`：各設定組的指令（bilagrid_aa 與原版排列相同）、`--help` 比對、記錄解析、
+    輸出檔位置、checkpoint 轉 PLY、縮小影像。
+  - `tests/unit/test_adapters_colmap.py` 加 `DenseCommands` 與稠密重建的進度行。
+  - `tests/unit/test_steps_back.py`：
+    - 假的 `simple_trainer.py`（環境變數 `GS3D_FAKE_GSPLAT`）端對端執行 train，包含 dry-run、參數不符、沒有 GPU、訓練失敗、
+      只有 checkpoint 等情況。
+    - 合成資料上的 cleanup、evaluate、export、dense（`--reuse-dense` 與 `--dry-run`）；GPU 部分以 monkeypatch 關掉。
+  - `tests/parity/test_parity_back.py`：與原資料夾 box_001 對照。
+    - train：指令與原版 stats.json 的 `command` 逐字相同，且通過 gsplat `--help`。
+    - cleanup（gpu）：cleaned.ply 位元組相同，PSNR 差 < 0.001 dB。
+    - evaluate：metrics / stats / summary.md 相同，components.csv 位元組相同。
+    - export（gpu）：.splat 與 site/ 位元組相同。
+    - dense：`--reuse-dense` 的裁切點雲與網格位元組相同。
+  - conftest 的 `PARITY_RUNS` 加 dense 的兩個 run；假 COLMAP 加稠密重建的參數。
+- `gs3d run <步驟> --dry-run` 不支援的步驟，錯誤訊息列出支援的步驟（sfm、train、dense）。
+
 ### 新增（M2：前段步驟，2026-12-12，驗收通過：269 單元、11 parity 測試；工作區 sfm 0.803 px、align 通過門檻）
 - 步驟：`gs3d run ingest | preprocess | sfm | align`，移植自原資料夾 S6–S9，檢查、門檻、CSV 欄位、stats 鍵不變。
   說明在 `docs/steps/<步驟>.md`。

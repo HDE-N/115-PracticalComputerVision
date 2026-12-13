@@ -6,7 +6,8 @@
 程式來源：
   ① Python 標準函式庫 importlib、shutil、os、sys；PyTorch torch.cuda（裝置資訊）；OpenCV cv2.aruco；
      imageio-ffmpeg get_ffmpeg_exe
-  ② GPU 資訊的欄位沿用原資料夾 S10/train.py 的 gpu_info；numpy 版本固定 1.26.4 見 CLAUDE.md 第 2 節
+  ② GPU 資訊：core/gpu.py 的 gpu_info（移植自原資料夾 S10/train.py，M3 起共用）；
+     numpy 版本固定 1.26.4 見 CLAUDE.md 第 2 節
   ③ 自行撰寫
 """
 
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from gs3d_pipeline.config.loader import load_config
+from gs3d_pipeline.core.gpu import gpu_info
 from gs3d_pipeline.runtime.errors import ConfigError
 from gs3d_pipeline.runtime.paths import ProjectPaths
 
@@ -74,13 +76,12 @@ def _check_torch() -> list[Finding]:
     if torch is None:
         return [Finding("PyTorch", "fail", ver)]
     out = [Finding("PyTorch", "ok", f"{ver}（CUDA {getattr(torch.version, 'cuda', None)}）")]
-    # [引用] PyTorch torch.cuda：確認 GPU 可用並讀取裝置資訊（同原資料夾 S10/train.py）
-    if not torch.cuda.is_available():
-        out.append(Finding("CUDA GPU", "fail", "torch.cuda.is_available() = False（訓練、kNN、渲染都需要 GPU）"))
+    info = gpu_info()                         # M3：與 train 的 stats.json 同一個函式（core/gpu.py）
+    if not info.get("cuda"):
+        out.append(Finding("CUDA GPU", "fail", f"{info.get('error')}（訓練、kNN、渲染都需要 GPU）"))
         return out
-    p = torch.cuda.get_device_properties(0)
-    out.append(Finding("CUDA GPU", "ok", f"{p.name}，{p.total_memory / 1024**3:.0f} GB，compute {p.major}.{p.minor}，"
-                                         f"{torch.cuda.device_count()} 張"))
+    out.append(Finding("CUDA GPU", "ok", f"{info['name']}，{info['memory_gb']:.0f} GB，compute {info['capability']}，"
+                                         f"{info['n_gpus']} 張"))
     return out
 
 

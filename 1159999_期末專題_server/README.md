@@ -15,9 +15,9 @@
 | 階段 | 內容 | 狀態 |
 |------|------|------|
 | M0 | 專案骨架：設定驗證、run 管理、事件 / 狀態、CLI、測試框架 | **驗收項目全過（2026-12-12）** |
-| M1 | 核心模組（幾何、COLMAP 模型、PLY / .splat、kNN、量測…）＋單元測試 | — |
-| M2 | 前段步驟：ingest、preprocess、sfm、align | — |
-| M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | — |
+| M1 | 核心模組（幾何、COLMAP 模型、PLY / .splat、kNN、量測…）＋單元測試 | **驗收通過（2026-12-12）** |
+| M2 | 前段步驟：ingest、preprocess、sfm、align | **驗收通過（2026-12-12）** |
+| M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | **驗收通過（2026-12-13）** |
 | M4 | 一行執行整個流程、前端銜接（status / events / catalog） | — |
 | M5 | 實驗工具（SfM / 訓練設定比較） | — |
 | M6 | 錄影 / 大型資料集 | — |

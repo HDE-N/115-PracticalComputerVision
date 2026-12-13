@@ -81,9 +81,18 @@ def test_runs_import_missing_source(project: ProjectPaths, tmp_path: Path, capsy
 
 
 def test_run_not_ported_yet(project: ProjectPaths, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([*_g(project), "run", "cleanup", "--scene", "box_001"]) == 1
+    # M3 起 cleanup 等已移植；實驗工具 sfm_sweep / train_sweep 仍未移植
+    assert main([*_g(project), "run", "sfm_sweep", "--scene", "box_001"]) == 1
     assert "尚未移植" in capsys.readouterr().err
     assert not project.runs_dir.exists()                          # 沒有建立任何 run
+
+
+def test_run_dry_run_not_supported(project: ProjectPaths, capsys: pytest.CaptureFixture[str]) -> None:
+    # cleanup / evaluate / export 沒有外部指令，不支援 --dry-run；train、dense 支援
+    assert main([*_g(project), "run", "cleanup", "--scene", "box_001", "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "不支援 --dry-run" in err and "train" in err and "dense" in err
+    assert not project.runs_dir.exists()
 
 
 def test_bad_root(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
