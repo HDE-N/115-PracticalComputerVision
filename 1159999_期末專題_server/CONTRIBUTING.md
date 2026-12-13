@@ -106,7 +106,8 @@ src/gs3d_pipeline/
 ## 7. 新增一個步驟的清單
 
 1. `docs/steps/<步驟>.md`：目的、輸入、輸出、檢查與門檻、程式來源。
-2. `runtime/layout.py`：加入步驟名稱、輸出資料夾名稱、上游。
+2. `runtime/layout.py`：加入步驟名稱、輸出資料夾名稱、上游，以及 catalog 列出的主要指標（`metrics`）與產出（`outputs`）。
+   - 屬於正式流程時加進 `PIPELINE_ORDER`（排在上游之後；`gs3d pipeline run` 依這個順序執行）。
 3. `config/schema.py`：參數區段；`configs/params.yaml` 加預設值。
 4. `steps/<步驟>.py`：實作 `run(ctx, cfg, args) -> stats`（`cfg` 是驗證後的 `Gs3dConfig`），定義 `StepDef`，並在 `steps/__init__.py` 的 `REGISTRY` 註冊。
    - 執行錯誤丟 `runtime.errors` 的例外；未達門檻用 `ctx.check()`。

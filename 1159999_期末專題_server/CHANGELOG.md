@@ -4,6 +4,32 @@
 
 ## [未發布]
 
+### 新增（M4：流程與前端準備，2026-12-13，驗收通過：336 單元、18 parity、12 gpu 測試；box_001 從 ingest 經 adopt 接續到 export 完成）
+- `gs3d pipeline run --scene … [--source …] [--from …] [--to …] [--dry-run]`：依序執行 ingest → export，
+  未達門檻、錯誤、Ctrl+C 時停止；`--resume` 接續（略過 run 仍是 latest 的步驟）。說明在 `docs/pipeline.md`。
+  - 開始前檢查（設定、範圍、`--source`、上游的 latest、COLMAP / gsplat / CUDA），錯誤一次列完。
+  - 主要上游在本次流程中有執行時，以 `--input-run` 指定本次產生的 run。
+  - 流程紀錄 `workspace/pipelines/<scene>/run_*/`（pipeline.json、status.json、events.jsonl、pipeline.log）與流程鎖。
+- `gs3d pipeline status`：流程目前的狀態與目前步驟的進度。
+- `gs3d runs adopt --scene … --step … <run>`：看過數據後採用未達門檻的 run（設為 latest，記錄在 manifest 或 imports.json）。
+- `gs3d catalog [--scene …] [--json] [--output …]`：給前端的總表（data_contracts 第 11 節）。
+  - 驗收時修正：`build_catalog` 回傳前用 `to_builtin` 轉成 JSON 型別（設定值的 tuple 改成 list），記憶體中的結果與 `--json` 一致。
+- `runtime/layout.py` 的 `StepInfo` 加 `metrics`、`outputs`（catalog 列出的主要指標與產出）。
+- manifest.json 加 `pid`、`adopted`；`runs list` / catalog 把行程已不存在的 running 顯示為 `interrupted`。
+- `runtime/events.py`：事件類型與 status 欄位可由呼叫端擴充（流程紀錄用）；接著既有的 events.jsonl 往下編號。
+- `runtime/logs.py`：`setup_logger` 可指定 logger 名稱與檔名（流程的 `pipeline.log`）。
+- `steps/base.py`：`execute_step` 加 `on_start` 回呼。
+- `core/gpu.py`：`release_cuda_cache()`。
+- `gs3d run` 遇到同一場景的流程正在執行時印警告。
+- 文件：`docs/pipeline.md`、`docs/api.md`（前端要讀的檔案）；data_contracts 第 2、3、7 節補充與新的第 10、11 節。
+- 測試：
+  - `tests/unit/test_pipeline.py`：假的步驟（注入 registry，經過真的 execute_step）測試順序、上游傳遞、未達門檻 / 錯誤 /
+    Ctrl+C / 程式錯誤時停止、接續（含 adopt 後、手動改 latest、全部完成、設定改過）、開始前檢查、dry-run、流程鎖
+    （含過期與其他主機）、interrupted 判斷、`runs adopt`、catalog；真的 ingest → preprocess 經 CLI 執行與接續。
+  - `tests/unit/test_layout_paths.py`：每一步的 catalog 指標與產出都有定義。
+  - `tests/parity/test_parity_back.py`（gpu）：`pipeline run --from cleanup --to export` 的 cleaned.ply、components.csv、
+    .splat 與原版位元組相同。
+
 ### 新增（M3：後段步驟，2026-12-13，驗收通過：308 單元、17 parity、12 gpu 測試；工作區 train → export 全部完成）
 - 步驟：`gs3d run train | cleanup | evaluate | export | dense`，移植自原資料夾 S10、S12、S11、S14、S11/dense，
   檢查、門檻、CSV 欄位、stats 鍵不變。說明在 `docs/steps/<步驟>.md`。

@@ -79,6 +79,11 @@ class ProjectPaths:
     def imports_file(self) -> Path:
         return self.workspace / "imports.json"
 
+    @property
+    def pipelines_dir(self) -> Path:
+        """流程紀錄：pipelines/<scene>/run_*（M4）。"""
+        return self.workspace / "pipelines"
+
     def in_root(self, p: str | Path) -> Path:
         """設定中的相對路徑（工具、網頁）→ 相對於專案根目錄；~ 與絕對路徑照原樣。"""
         q = Path(str(p)).expanduser()

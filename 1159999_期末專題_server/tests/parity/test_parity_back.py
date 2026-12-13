@@ -18,6 +18,8 @@
   - fused_crop.ply、mesh_*_crop.ply、components.csv 逐位元組相同。
   - stats.json 除了 dataset、workspace（原版是 output/… 路徑）以外相同。
   - 沒有 GPU 時不比 nn 與 gpu_used。
+- pipeline（M4，GPU）：匯入原版 ingest … train 後執行 `pipeline run --from cleanup --to export`。
+  - 流程傳遞的上游 run 正確；cleaned.ply、components.csv、.splat 與原版位元組相同。
 
 設定用本專案 configs/ 的副本（複製到 tmp）；網頁用本專案 web/index.html 的副本。
 只讀原資料夾的 output/，輸出一律寫到 tmp。
@@ -255,3 +257,29 @@ def test_dense_reuse_matches_original(parity_output: Path, project: ProjectPaths
         skip |= {"nn", "gpu_used"}
     _close(_drop(sn, skip), _drop(so, skip), rel=1e-6)
     assert _check_marks(new) == _check_marks(orig)
+
+
+# ---------------------------------------------------------------- pipeline（M4，GPU）
+def test_pipeline_cleanup_to_export_matches_original(cuda: None, parity_output: Path, project: ProjectPaths) -> None:
+    """匯入原版 ingest … train（含 latest）後執行 `pipeline run --from cleanup --to export`。
+
+    流程把本次產生的 cleanup run 以 --input-run 傳給 evaluate、export；計算與 M3 的單步執行相同，
+    所以 cleaned.ply、.splat、components.csv 要與原版位元組相同。
+    """
+    pytest.importorskip("gsplat")
+    _import(project, parity_output, ["ingest", "preprocess", "sfm", "align", "train"])
+    assert main([*_g(project), "pipeline", "run", "--scene", SCENE, "--from", "cleanup", "--to", "export"]) == 0
+    rec_dirs = sorted((project.pipelines_dir / SCENE).glob("run_*"))
+    assert len(rec_dirs) == 1
+    data = _json(rec_dirs[0] / "pipeline.json")
+    assert data["state"] == "passed" and data["steps"] == ["cleanup", "evaluate", "export"]
+    res = data["results"]
+    assert res["cleanup"]["input_run"] is None                     # 範圍外的上游 train：讀 latest（匯入的原版）
+    assert res["evaluate"]["input_run"] == res["export"]["input_run"] == res["cleanup"]["run"]
+
+    cl, ev, ex = (_latest(project, s) for s in ("cleanup", "evaluate", "export"))
+    assert [cl.name, ev.name, ex.name] == [res[s]["run"] for s in ("cleanup", "evaluate", "export")]
+    _same_files(cl, _run(parity_output, "cleanup"), ["cleaned.ply"])
+    _same_files(ev, _run(parity_output, "evaluate"), ["components.csv"])
+    _same_files(ex, _run(parity_output, "export"), [f"{SCENE}.splat"])
+    assert _json(cl / "stats.json")["input_run"] == Path(PARITY_RUNS["train"]).name

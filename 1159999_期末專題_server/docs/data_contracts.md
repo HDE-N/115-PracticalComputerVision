@@ -54,9 +54,16 @@ workspace/runs/<NN_步驟>/<scene>/
   "config": {"hash": "<sha256>", "sources": {"params": {"path": "configs/params.yaml", "sha256": "…"}},
              "overrides": ["params.cleanup.max_scale_m = 0.05"]},   // hash = 驗證後整份設定的雜湊
   "tools": {},                         // 步驟填入外部工具版本，例：{"colmap": "4.2.1"}
-  "error": null                        // status = error 時的錯誤訊息
+  "error": null,                       // status = error 時的錯誤訊息
+  "pid": 12345,                        // M4：執行這個 run 的行程（判斷 interrupted 用）
+  "adopted": null                      // M4：`gs3d runs adopt` 事後採用時 {"time": "…", "previous_latest": "run_…" 或 null}
 }
 ```
+
+- `pid`、`adopted` 是 M4 新增的欄位（第 1 版內新增，不改版本號）；M3 之前的 run 沒有這兩個欄位，照樣能讀。
+- **interrupted**（只在讀取時判斷，不寫回檔案）：`status` 是 running，`environment.hostname` 是目前這台主機，
+  但 `pid` 已經不存在 → 行程被強制結束（kill -9、斷電）。`gs3d runs list`、`gs3d catalog` 顯示為 `interrupted`。
+  其他主機的 run 無法判斷，照舊顯示 running。
 
 ## 3. status.json
 
@@ -71,6 +78,7 @@ workspace/runs/<NN_步驟>/<scene>/
     manifest.json 的 `status` 也是 `dry_run`。
 - `progress`：0–1，不知道時為 null。
 - 寫入方式是原子寫入，所以讀取時一定是完整的 JSON。
+- 行程被強制結束時，檔案會停在 `running`；要判斷是否中斷，用 manifest.json（第 2 節的 interrupted）或 `gs3d catalog`。
 
 ## 4. events.jsonl
 
@@ -128,6 +136,13 @@ config: {pipeline: {...}, params: {...}, scene: {...}, board: {...}, rig: {...}}
 
 匯入的 run 是指向原資料夾的符號連結，程式不會寫入。
 
+M4：以 `gs3d runs adopt` 採用匯入的 run 時，run 本身唯讀，只改 latest.txt，並在本檔加一筆：
+
+```json
+{"adoptions": [{"step": "train", "scene": "box_001", "run": "run_20261212_092212",
+                "previous_latest": "run_20261213_010351", "time": "2026-12-13T12:00:00"}]}
+```
+
 ## 8. stats.json 中的路徑（M2 起）
 
 - 步驟在 stats.json 記錄的相對路徑（例：ingest 的 `raw_dir: data/raw/box_001/20261202_175718`、sfm 的 `images_dir`）：
@@ -148,3 +163,113 @@ config: {pipeline: {...}, params: {...}, scene: {...}, board: {...}, rig: {...}}
 - 編碼 UTF-8 含 BOM（Excel 直接開啟不會亂碼），換行 `\r\n`（Python csv 預設），同原資料夾的 `save_csv`。
 - 值的寫法：`None` 與 NaN 為空字串，布林為 `True` / `False`，浮點數為 Python 的 `repr`（例：`0.9166534770539368`）。
 - 欄位與順序在各步驟的 `docs/steps/<步驟>.md`。
+
+## 10. 流程紀錄（M4：`gs3d pipeline run`）
+
+```
+workspace/pipelines/<scene>/
+├── .lock                          執行中的流程：{"pid", "hostname", "started"}；結束時刪除
+└── run_YYYYMMDD_HHMMSS[_n]/       一個流程（接續也寫在同一個資料夾）
+    ├── pipeline.json
+    ├── status.json
+    ├── events.jsonl
+    └── pipeline.log               流程層級的 log（各步驟的 log 在各自的 run 資料夾）
+```
+
+**pipeline.json**
+
+```json
+{
+  "schema_version": 1, "scene": "box_001", "run": "run_20261213_120000",
+  "created": "2026-12-13T12:00:00", "finished": "2026-12-13T12:45:10",
+  "request": {"from": "ingest", "to": "export", "source": "/…/data/box_001/20261202_175718",
+              "overrides": ["params.ingest.link_mode=copy"], "verbose": 0},
+  "steps": ["ingest", "preprocess", "sfm", "align", "train", "cleanup", "evaluate", "export"],
+  "config_hash": "<sha256>",
+  "state": "failed",                 // running | passed | failed | error | interrupted
+  "exit_code": 2,                    // 0 全部通過、2 停在未達門檻、1 錯誤、130 中斷；執行中為 null
+  "stopped_at": "train",             // 停在哪一步；全部通過時為 null
+  "pid": 12345, "hostname": "immichaipc",   // 最近一次執行（或接續）的行程
+  "results": {                       // 每一步最近一次的結果；還沒執行到的步驟沒有這個鍵
+    "ingest": {"run": "run_…", "status": "passed", "exit_code": 0, "attempt": 1,
+               "input_run": null, "started": "…", "finished": "…", "seconds": 12.3},
+    "train":  {"run": "run_…", "status": "failed", "exit_code": 2, "attempt": 2, "failed_checks": ["測試視角 PSNR", "訓練時間"], …}
+  },
+  "attempts": [                      // 第一次執行 + 每次接續
+    {"n": 1, "started": "…", "finished": "…", "start_step": "ingest", "skipped": [],
+     "pid": 12345, "config_hash": "…", "state": "interrupted", "exit_code": 130},
+    {"n": 2, "started": "…", "finished": "…", "start_step": "sfm", "skipped": ["ingest", "preprocess"], …}
+  ]
+}
+```
+
+- `results.<步驟>.status`：`running | passed | failed | error | interrupted`。
+  - `input_run`：流程以 `--input-run` 指定的主要上游（本次流程產生的 run）；null = 讀 latest。
+- 讀取時的 interrupted 判斷同 manifest（第 2 節）：`state` 是 running、同一台主機、`pid` 已不存在。
+- **接續**時一步「已完成」的條件：`results.<步驟>.run` 目前是該步驟的 latest。第一個不符合的步驟從頭重跑，之後的步驟照常執行。
+- 鎖檔：同一場景同時只能有一個流程。鎖檔中的 pid 在同一台主機已不存在時視為過期，自動移除。
+  鎖檔來自其他主機時無法判斷，要由使用者確認後手動刪除。
+
+**status.json**：第 3 節的欄位，`step` 固定為 `"pipeline"`，另加：
+
+| 欄位 | 說明 |
+|------|------|
+| `steps_total`、`steps_done` | 本流程的步驟數、已完成（含接續時略過）的步驟數；`progress` = `steps_done / steps_total` |
+| `current_step`、`current_run`、`current_path` | 目前執行中的步驟、它的 run 名稱、run 資料夾（相對於工作區）；沒有在執行時為 null |
+
+前端看進度：先讀流程的 status.json，再讀 `current_path` 底下的 status.json（gsplat、COLMAP 的進度在那裡）。
+
+**events.jsonl**：共同欄位同第 4 節，類型：
+
+| type | 其他欄位 |
+|------|----------|
+| `pipeline_start` | `attempt`、`steps`、`from`、`to` |
+| `resume` | `attempt`、`start_step`、`skipped`（略過的步驟） |
+| `step_start` | `step`、`run`、`path`、`input_run` |
+| `step_end` | `step`、`run`、`status`、`exit_code`、`seconds` |
+| `warning` | `message` |
+| `error` | `message`、`error_type` |
+| `pipeline_end` | `state`、`exit_code`、`stopped_at`、`seconds` |
+
+接續時 `seq` 接著上次的號碼往下編。
+
+## 11. catalog（M4：`gs3d catalog --json`）
+
+給前端的總表：場景、各步驟的 run、主要指標與產出、網頁模型、流程。只讀取，不寫任何檔案（`--output` 除外）。
+
+```json
+{
+  "schema_version": 1, "generated": "2026-12-13T12:00:00",
+  "root": "/…/1159999_期末專題_server", "workspace": "/…/workspace",
+  "scenes": [{
+    "name": "box_001", "has_config": true, "config_error": null,
+    "type": "object", "description": "…", "measured": {"object_dims_mm": [210, 140, 105]},
+    "viewer": {"camera_up": [0, 1, 0], "position": [0.45, 0.35, 0.45], "look_at": [0.0, 0.02, 0.0]},
+    "steps": [{
+      "step": "train", "title": "3DGS 訓練", "dir": "10_train", "experimental": false, "latest": "run_…",
+      "runs": [{
+        "run": "run_…", "path": "runs/10_train/box_001/run_…", "status": "failed", "exit_code": 2,
+        "created": "…", "imported": false, "is_latest": true, "adopted": true,
+        "failed_checks": ["測試視角 PSNR", "訓練時間"], "error": null,
+        "metrics": {"psnr": 22.44, "ssim": 0.897, "num_gaussians": 3116088},
+        "outputs": [{"path": "runs/10_train/box_001/run_…/point_cloud.ply", "kind": "gaussians", "bytes": 737000000}]
+      }]
+    }],
+    "web_model": {"splat": "web/assets/box_001.splat", "splat_bytes": 46048512, "config": "web/assets/box_001.json",
+                  "export_run": "run_…", "created": "…"},
+    "pipelines": [{"run": "run_…", "state": "passed", "exit_code": 0, "stopped_at": null,
+                   "steps": ["ingest", "…"], "created": "…", "finished": "…", "path": "pipelines/box_001/run_…"}]
+  }]
+}
+```
+
+- 場景：`configs/scenes/`（不含 `_` 開頭的範本），加上工作區有 run 但沒有設定檔的場景（`has_config: false`）。
+  設定檔驗證失敗時 `config_error` 是錯誤訊息，其他欄位照樣列出。
+- `steps`：`runtime/layout.py` 的全部步驟（含 dense 與實驗工具），沒有任何 run 的步驟不列。
+- 路徑：run 與產出相對於**工作區**；`web_model` 相對於**專案根目錄**（同第 8 節）。匯入的 run 用工作區內的符號連結路徑。
+- `metrics`：`StepInfo.metrics` 列的 stats.json 鍵（`a.b` 表示巢狀），stats.json 沒有該鍵時省略。
+- `outputs`：`StepInfo.outputs` 列的檔案（可用 `*`），只列存在的；資料夾的 `bytes` 為 null。
+  `kind`：`image`（檢查圖）、`table`（CSV）、`data`（JSON）、`text`（Markdown）、`gaussians`（3DGS 模型 PLY）、
+  `point_cloud`、`mesh`、`model`（COLMAP 模型資料夾）、`folder`、`web`（.splat、網站）。
+- `adopted`：manifest.json 的 `adopted`，匯入的 run 看 imports.json 的 `adoptions`。
+- `web_model`：`<params.export.web_dir>/assets/<scene>.splat` 與 `.json`；不存在時為 null。

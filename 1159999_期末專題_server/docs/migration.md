@@ -28,7 +28,9 @@
 | `common/core/plots.py` 的 `board_outline_of_run`、`views.py` 的 `test_views(s9_run)`、`gs_render.py` 的 `render_mode_of` | `steps/_runs.py` | M3 |
 | `tools/sfm_sweep.py`、`tools/train_sweep.py` | `tools/` | M5 |
 | `web/index.html` | `web/index.html` | M3 |
-| （沒有）`run_pipeline.py` | `pipeline/`、`gs3d pipeline run` | M4 |
+| （沒有；原 REFACTOR_PLAN P3-1、P3-2 的 `registry.py`、`run_pipeline.py`） | `runtime/layout.py`（步驟清單，M4 加主要指標與產出）、`pipeline/runner.py`、`pipeline/record.py`、`gs3d pipeline run / status` | M4 |
+| （沒有；原 REFACTOR_PLAN P3-4 的 `catalog.py`） | `pipeline/catalog.py`、`gs3d catalog` | M4 |
+| （沒有） | `gs3d runs adopt`（事後採用未達門檻的 run） | M4 |
 
 ## 2. 執行方式
 
@@ -44,6 +46,8 @@
 | `python S10/train.py`（沒有 dry-run） | `gs3d run train --dry-run`：只組指令並以 `simple_trainer.py <策略> --help` 檢查參數名稱，不訓練、不需要 GPU |
 | `python S11/dense.py --reuse-dense <run>` | `gs3d run dense --reuse-dense <run>`；另有 `--dry-run`（以 `-h` 檢查 COLMAP 參數名稱） |
 | 原資料夾的 run 當上游 | 先 `gs3d runs import`（符號連結）；cleanup / export 讀上游記錄的 align / train run，找不到時提示匯入 |
+| 逐一執行 `python S6/ingest.py` … `python S14/export.py` | `gs3d pipeline run --scene … --source …`（未達門檻即停止，`--resume` 接續；docs/pipeline.md） |
+| 未達門檻要採用：重跑並加 `--force-latest` | 另可事後 `gs3d runs adopt --step <步驟> <run>`（不必重跑） |
 
 ## 2.1 M3 步驟的行為差異（數值、檢查、stats 鍵不變）
 

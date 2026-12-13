@@ -12,7 +12,15 @@ from pathlib import Path
 import pytest
 
 from gs3d_pipeline.runtime.errors import ConfigError
-from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, STEPS, STEPS_BY_DIR, STEPS_BY_NAME, step_dir, step_info
+from gs3d_pipeline.runtime.layout import (
+    OUTPUT_KINDS,
+    PIPELINE_ORDER,
+    STEPS,
+    STEPS_BY_DIR,
+    STEPS_BY_NAME,
+    step_dir,
+    step_info,
+)
 from gs3d_pipeline.runtime.paths import ENV_ROOT, ENV_WORKSPACE, ProjectPaths, find_project_root
 
 
@@ -33,6 +41,15 @@ def test_pipeline_order_respects_upstream() -> None:
         assert not info.experimental
         assert info.upstream is None or info.upstream in seen, f"{name} 的上游 {info.upstream} 要排在前面"
         seen.add(name)
+
+
+def test_catalog_metrics_and_outputs_defined() -> None:
+    """M4：正式流程與 dense 都定義了 catalog 的主要指標與產出，產出類型在 OUTPUT_KINDS 內。"""
+    for name in (*PIPELINE_ORDER, "dense"):
+        info = STEPS_BY_NAME[name]
+        assert info.metrics and info.outputs, name
+        assert {k for _, k in info.outputs} <= OUTPUT_KINDS, name
+        assert len({p for p, _ in info.outputs}) == len(info.outputs), name
 
 
 def test_step_dir(tmp_path: Path) -> None:

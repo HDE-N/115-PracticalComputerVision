@@ -1,6 +1,29 @@
 # 計劃書：伺服器端程式獨立為 `1159999_期末專題_server`
 
-> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）驗收通過**，細節見第 5.1–5.3 節。
+> 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）、M4（流程與前端準備）驗收通過**，
+> 細節見第 5.1–5.4 節。網頁檢視器已由使用者確認可正常開啟（M3）。
+> - M4 驗收（2026-12-13，使用者執行），輸出在 `workspace/m4_*.log`、`workspace/m4_catalog.json`、`workspace/pipelines/box_001/`：
+>   - `bash scripts/check.sh`：第一次 ruff 2 項（layout.py import 後多一個空行、test_pipeline 行內註解前的空格）與
+>     1 個單元測試（catalog 的 `measured` 是 pydantic 驗證後的 tuple，與 JSON 輸出的 list 不一致）未過。
+>     修正（`build_catalog` 回傳前用 `to_builtin` 轉成 JSON 型別；測試不改）後全過：ruff、mypy（56 個檔案）通過，336 個單元測試通過。
+>   - `pytest -m parity`：18 個通過（新增 `pipeline run --from cleanup --to export` 與原版位元組相同）。`pytest -m gpu`：12 個通過。
+>   - dry-run：列出 8 步，各步輸入為「本次產生的 run」，沒有建立 run。
+>   - 完整流程 `pipelines/box_001/run_20261213_041248`（共執行 3 次）：
+>     - 第 1 次：ingest → preprocess → sfm（120/120、1 個模型、0.804 px）→ align（88 角點、s = 0.154302、RMS 0.057 mm、
+>       相機間距誤差 0.91%）→ train run_20261213_041417：PSNR 22.45 dB、27.2 分鐘，PSNR 與時間未過門檻（同原版，門檻不變），結束碼 2。
+>       （Ctrl+C 沒有按到，中斷改在下面另測。）
+>     - 第 2 次（`--resume`，沒有 adopt）：略過 ingest 至 align，train 重跑 run_20261213_044159：PSNR 22.52 dB、
+>       SSIM 0.897、LPIPS 0.174、3,118,140 顆、27.2 分鐘，同樣未過，結束碼 2。
+>     - 使用者看過數據後採用 train run_20261213_044159（`gs3d runs adopt`，記錄在該 run 的 manifest）。
+>     - 第 3 次（`--resume`）：略過 ingest 至 train，cleanup（1,432,319 顆；不透明區域 25.04 → 24.94 dB）→
+>       evaluate（213.3 × 141.2 × 105.4 mm，誤差 1.55 / 0.89 / 0.37%）→ export（.splat 45.8 MB；.splat vs .ply 31.93 dB），結束碼 0。
+>   - 中斷與接續（`--to align` 的新流程 run_20261213_052356；之前的 run_20261213_052157 是一次沒按到 Ctrl+C、直接跑完的嘗試）：
+>     sfm 執行中按 Ctrl+C → COLMAP 子程序被結束，sfm run 記為 error「使用者中斷」、結束碼 130，流程狀態 interrupted；
+>     `--resume` 略過 ingest、preprocess，sfm 重跑（120/120、0.805 px）→ align（RMS 0.059 mm、0.90%），結束碼 0。
+>     因此 ingest 至 align 的 latest 現在是這次的 run；採用的 train 仍接在 align run_20261213_041415（catalog 照實列出）。
+>   - `gs3d catalog --scene box_001 --output workspace/m4_catalog.json`：列出全部 run、採用的 train（`adopted: true`）、
+>     網頁模型（export run_20261213_052133）與 3 個流程紀錄。
+>   - `find ../1159999_期末專題 -newer workspace/m4_start.stamp`：沒有結果（原資料夾沒有被寫入）。
 > - M3 驗收（2026-12-13，使用者執行），輸出在 `workspace/m3_*.log`：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（多餘的 `int(len(...))`、沒用到的解包變數）與 mypy 10 項
 >     （dense 的變數 `c` 先後存指令清單與 dict、`nn` 缺型別註記）未過，修正（只改名稱與型別註記，數值不變）後全過：
@@ -369,6 +392,172 @@ M0–M3 期間原資料夾照常可用。M3 驗收完之後，box_001 改以本�
    完整的 COLMAP 稠密重建約 65 分鐘（patch match 58 分鐘），而 dense 不在正式流程中；之後需要時再實際跑一次。
 4. **web/assets 的位置**：建議維持 `configs/params.yaml` 目前的設定，放在專案根目錄的 `web/assets/`（已在 .gitignore 排除），
    同原版的使用方式。另一個選項是改放工作區（`workspace/web/`），所有產出都在工作區，但網頁要另外複製 index.html。
+
+### 5.4 M4 細節（2026-12-13，**使用者同意；驗收通過**，結果見開頭狀態列）
+
+**原則**
+- **不改任何步驟的計算、檢查與門檻**。M4 只加「把步驟串起來執行」與「給前端讀的總表」，步驟程式只有下面列的小改動。
+- 流程中每一步的 run 和手動執行 `gs3d run <步驟>` 的 run 相同：同樣的資料夾、檔案、latest 規則與結束碼。
+- 前端只讀檔案（status.json、events.jsonl、catalog JSON），不解析 log。HTTP API 是否要做見下方「需要決定」第 2 項。
+
+**1. `gs3d pipeline run`**
+
+```
+gs3d pipeline run --scene box_001 --source <session> [--from STEP] [--to STEP] [--set KEY=VALUE ...] [--dry-run]
+gs3d pipeline run --scene box_001 --resume [PIPELINE_RUN]
+gs3d pipeline status --scene box_001 [--json]
+```
+
+- **步驟**依 `runtime/layout.py` 的 `PIPELINE_ORDER`：ingest → preprocess → sfm → align → train → cleanup → evaluate → export。
+  - dense 與實驗工具不在其中，照舊以 `gs3d run dense` 單獨執行。
+  - `--from` / `--to` 限定範圍，預設全部。`--from` 之前的步驟讀各自的 latest。
+- **執行方式**：同一個 Python 行程內，依序呼叫各步驟的 `execute_step`（同 `gs3d run`）。
+  - 設定在開始前載入並驗證一次，錯誤一次列完；之後每一步都用同一份設定（設定雜湊相同）。
+  - 每一步結束後呼叫 `torch.cuda.empty_cache()`（若已載入 torch），釋放 cleanup / export 渲染用的 GPU 記憶體。
+  - gsplat 訓練與 COLMAP 照舊是子行程。
+- **上游的指定**：
+  - 主要上游在本次流程中有執行時，以 `--input-run` 指定**本次產生的那個 run**，不讀 latest。
+    這樣即使有人在中途手動改了 latest，流程內的 run 鏈仍然一致。
+  - 主要上游不在本次範圍內時，讀 latest（同手動執行）。
+  - 其他上游（cleanup 讀 train 記錄的 align run 等）照步驟原本的規則。
+- **何時停止**：
+  - 結束碼 2（未達門檻）：停止，不執行後面的步驟，latest 不更新（同手動執行）。
+    畫面列出未通過的檢查，並提示接續的方法（見下方 3.）。
+  - 結束碼 1（執行錯誤）或 130（Ctrl+C）：停止。
+  - 流程本身的結束碼：全部通過 0；停在未達門檻 2；錯誤 1；中斷 130。
+- **開始前檢查**（`--dry-run` 只做這一項，不建立任何 step run，結束碼 0 / 1）：
+  - 設定驗證。
+  - 範圍包含 ingest 時要有 `--source`，且找得到 session.json。
+  - 範圍的第一步不是 ingest 時，它的主要上游要有 latest。
+  - 外部工具存在：範圍包含 sfm 時檢查 COLMAP 執行檔；包含 train 時檢查 `simple_trainer.py`、CUDA。
+  - 列出會執行的步驟、各步的輸入（「本次產生」或 latest 的 run 名稱）。
+  - 各步驟原本的參數名稱檢查（COLMAP `-h`、gsplat `--help`）照舊在該步驟開始時執行。
+    流程的 `--dry-run` 不逐步執行步驟的 dry-run：sfm 之後的步驟要等上游產生後才組得出指令。
+- **同一場景同時只能有一個流程**：
+  - `workspace/pipelines/<scene>/.lock`，內容為 pid、主機名稱、開始時間。
+  - 該 pid 已不存在時視為過期，自動移除並記錄警告。
+  - 流程執行中手動 `gs3d run` 同一場景時只印警告，不阻擋（手動執行的規則不變）。
+
+**2. 流程紀錄**（給接續與前端用；格式寫進 data_contracts 新的第 10 節）
+
+```
+workspace/pipelines/<scene>/run_YYYYMMDD_HHMMSS/
+├── pipeline.json    要求（範圍、--source、--set、設定雜湊）、每一步的 run 名稱 / 狀態 / 結束碼 / 開始與結束時間、每次接續的紀錄
+├── status.json      目前狀態：running | passed | failed | error | interrupted，目前步驟與它的 run 路徑，已完成幾步 / 共幾步
+├── events.jsonl     pipeline_start、step_start、step_end、pipeline_end、resume
+└── pipeline.log     流程層級的 log（各步驟的 log 照舊在各自的 run 資料夾）
+```
+
+- 前端看進度時先讀流程的 status.json，再讀目前步驟 run 的 status.json（M3 已有 gsplat、COLMAP 的進度）。
+- `runtime/events.py` 小改動：事件類型與 status 欄位改成可由呼叫端擴充。step run 的格式不變。
+
+**3. 接續（`--resume`）**
+- 讀該場景最新的流程紀錄（或指定的那一個），沿用當時的範圍、`--source`、`--set`。
+  設定檔在這之間改過時（設定雜湊不同）印出警告，以目前的設定執行。
+- 逐步判斷：紀錄中該步的 run **目前是 latest** → 已完成，略過；**第一個不是的步驟**從頭重跑（新的 run），之後的步驟照常執行。
+  - 中斷或錯誤的步驟：重跑。gsplat 訓練不能從中途接續，train 會從頭訓練。
+  - 未達門檻的步驟：不採用就重跑。要採用時先執行下一項的 `gs3d runs adopt`，該步就變成 latest，接續時會略過。
+- 接續寫在同一個流程資料夾，pipeline.json 的 `attempts` 多一筆，events.jsonl 加一個 `resume` 事件。
+
+**4. `gs3d runs adopt`**（新指令）
+
+```
+gs3d runs adopt --scene box_001 --step train run_20261213_010351
+```
+
+- 把已結束的 run 設為 latest，用途是「未達門檻，使用者看過數據後決定採用」。手動執行時的 `--force-latest` 是事先決定，adopt 是事後決定。
+- 只接受狀態是 passed / failed 的 run；error、running、dry_run 會拒絕。
+- 在該 run 的 manifest.json 記錄 `adopted`（時間、先前的 latest）。匯入的 run 唯讀，只改 latest.txt，並記錄在 imports.json。
+- evaluate 的目標達成表本來就依 checks.json 與 latest 判斷「未達門檻、使用者採用」，不需要改。
+
+**5. 中斷的 run**（runtime 小改動）
+- 行程被強制結束（kill -9、斷電）時，status.json / manifest.json 會一直停在 running。
+- manifest.json 加 `pid`、`hostname`（第 1 版的新增欄位，舊的 run 沒有這兩個欄位照樣能讀）。
+- `gs3d runs list`、catalog：狀態是 running 但同一台主機上已經沒有這個 pid 時，顯示為 `interrupted`。
+  只在讀取時判斷，不回寫檔案。
+
+**6. `gs3d catalog`**
+
+```
+gs3d catalog [--scene S] [--json] [--output FILE]
+```
+
+- 一份 JSON（`schema_version: 1`）給前端，內容：
+  - **場景**：`configs/scenes/` 的名稱、類型、說明、實測尺寸、網頁初始視角；工作區有 run 但沒有設定檔的場景也列出。
+  - **步驟**：每一步的 latest、所有 run（名稱、狀態、結束碼、建立時間、是否匯入、是否採用、未通過的檢查名稱）。
+  - **主要指標**：從 stats.json 取出幾個鍵，例如 sfm 的註冊比例與重投影誤差、train 的 PSNR / SSIM / LPIPS / 顆數、
+    evaluate 的物體尺寸與誤差、export 的 .splat 大小。
+    要取哪些鍵寫在 `runtime/layout.py`（`StepInfo.metrics`），stats.json 沒有該鍵時省略。
+  - **主要產出**：每一步的主要檔案與類型（影像 / 點雲 / 模型 / 網頁），例如 cleanup 的 cleaned.ply、export 的 site/、evaluate 的 summary.md。
+    只列出存在的檔案與大小。同樣定義在 `StepInfo.outputs`。
+  - **網頁模型**：`web/assets/<scene>.splat`、`<scene>.json` 是否存在、大小、來自哪個 export run。
+  - **流程**：該場景的流程紀錄與目前狀態。
+- 不加 `--json` 時印成易讀的表格。
+- 只讀取，不寫任何檔案（`--output` 除外）。
+- 放在 `pipeline/catalog.py`（第 5 層），不 import steps；evaluate 的 run 追溯不改。
+- 格式寫進 data_contracts 新的第 11 節。
+
+**模組與檔案**
+
+| 檔案 | 內容 |
+|------|------|
+| `pipeline/runner.py` | `PipelineRequest`、`plan_pipeline()`（純函式：範圍、各步的輸入、開始前檢查）、`run_pipeline()`、`resume_pipeline()` |
+| `pipeline/record.py` | 流程資料夾、pipeline.json、status / events、鎖檔 |
+| `pipeline/catalog.py` | `build_catalog()` |
+| `runtime/layout.py` | `StepInfo` 加 `metrics`、`outputs` |
+| `runtime/run.py` | `adopt_run()`；`run_status()` 加 `interrupted` 判斷 |
+| `runtime/manifest.py` | 加 `pid`、`hostname`；adopt 的紀錄 |
+| `runtime/events.py` | 事件類型、status 欄位可擴充 |
+| `steps/base.py` | `execute_step()` 加 `on_start(run_dir)` 回呼，流程一建立 run 就記錄，前端可以馬上找到 |
+| `core/gpu.py` | `release_cuda_cache()`（torch 沒有載入時不做事） |
+| `cli.py` | `pipeline run / status`、`runs adopt`、`catalog`；`gs3d run` 遇到流程鎖時印警告 |
+
+**測試**
+
+| 類別 | 內容 |
+|------|------|
+| `tests/unit/` | <ul><li>runner 用假的步驟（測試注入，不執行真的步驟）：順序、`--from` / `--to`、主要上游以本次產生的 run 指定、遇到結束碼 2 / 1 停止、Ctrl+C → 130 與紀錄 interrupted。</li><li>接續：略過已是 latest 的步驟、adopt 後略過、手動改了 latest 時從該步重跑、設定雜湊不同時警告。</li><li>開始前檢查：缺 `--source`、上游沒有 latest、`--from` 在 `--to` 之後，都在建立任何 run 前報錯。</li><li>鎖檔：同時兩個流程會被拒絕；pid 不存在時視為過期。</li><li>`runs adopt`：狀態限制、manifest 紀錄、匯入的 run。</li><li>`run_status` 的 interrupted 判斷；catalog 以合成的工作區（各種狀態、匯入、網頁模型）檢查 JSON 欄位。</li><li>端到端（CPU、合成資料）：用 M2 測試的合成 session 執行 `pipeline run --to preprocess`，再 `--resume`。</li></ul> |
+| `tests/parity/`（gpu） | 匯入原版整條 run 鏈後執行 `pipeline run --from cleanup --to export`：cleaned.ply、.splat 與原版位元組相同（確認流程傳遞的上游 run 正確；計算本身 M3 已驗證）。 |
+
+**文件**：`docs/pipeline.md`（新）；data_contracts 第 2 節（manifest 的 pid、adopted）、第 10 節（流程紀錄）、第 11 節（catalog）；
+architecture 第 4 節；README 的使用方式；migration（原版沒有 run_pipeline，對應原 REFACTOR_PLAN P3-1 至 P3-5）；CHANGELOG。
+
+**使用者驗收**（指令在寫完時提供）
+1. `bash scripts/check.sh` 全過；`pytest -m parity`、`pytest -m gpu` 全過。
+2. `gs3d pipeline run --scene box_001 --dry-run --source …`：列出 8 步與各步的輸入，沒有建立 step run。
+3. 在工作區實際執行一次完整流程，測試中斷與接續：
+   - (a) `gs3d pipeline run --scene box_001 --source ../1159999_期末專題/data/box_001/20261202_175718 --set params.ingest.link_mode=copy`，
+     在 sfm 執行中按 Ctrl+C → 結束碼 130，流程狀態 interrupted。
+   - (b) `gs3d pipeline run --scene box_001 --resume`：ingest、preprocess 略過，sfm 從頭重跑 → align → train。
+     train 預期和原版、M3 一樣未過 PSNR 與時間門檻（門檻不變）→ 停在 train，結束碼 2。
+   - (c) 看過 train 的數據後 `gs3d runs adopt --scene box_001 --step train <run>`，再 `--resume`：cleanup → evaluate → export，結束碼 0。
+   - 數值只看門檻與合理性（COLMAP、訓練有隨機性），與原版的差距同 M2、M3 的標準：sfm 0.804 px ±0.01、train 整張 PSNR ±1 dB。
+   - 約 45 分鐘（train 約 27 分鐘）。
+4. `gs3d catalog --scene box_001 --json` 列出上面的 run、採用的 train run、網頁模型；執行中另開終端機看 `gs3d pipeline status` 會更新進度。
+5. 原資料夾沒有被寫入（`find -newer`）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **未達門檻時怎麼繼續**：
+   - 建議：停下 → 使用者看數據 → `gs3d runs adopt` → `--resume`。符合「未達門檻時由使用者決定」，不用重跑 27 分鐘的訓練。
+   - 另一個選項：再加 `pipeline run --accept train`，事先決定某一步未達門檻也採用（等於該步加 `--force-latest`），適合無人看管的長時間執行。
+     可以之後需要時再加。
+2. **HTTP API**：
+   - 建議 M4 **不做**，只做檔案介面（catalog、status.json、events.jsonl），另寫 `docs/api.md` 說明前端怎麼讀。等前端需求明確再做。
+   - (b) 用 Python 標準函式庫做唯讀的 `gs3d serve`：提供 catalog、status、events 與 `web/` 靜態檔。不用新套件，不能送出工作。
+   - (c) FastAPI，可送出 / 取消工作：要新增 fastapi、uvicorn 兩個套件（依規範要先問），還要處理工作佇列。工作量約為 M4 其他部分的一半。
+3. **驗收時的完整執行**：建議照上面第 3 項實際跑一次（約 45 分鐘）。
+   若不想重跑訓練，可以改成 (a)–(b) 只跑到 align（`--to align`），train 之後用 M3 的 run 以 `--from cleanup` 測試；這樣就沒有驗到「從 ingest 一路跑到 export」。
+
+**使用者的決定**（2026-12-13：「同意，三項都照建議，請繼續撰寫」）
+1. 未達門檻時：停下 → 使用者看數據 → `gs3d runs adopt` → `--resume`。不做 `--accept`。
+2. HTTP API：M4 不做，只做檔案介面，另寫 `docs/api.md`。
+3. 驗收時實際從 ingest 跑到 export（含 Ctrl+C 中斷、接續、adopt）。
+
+**實作時的細節**（寫程式時決定，不影響上面的行為）
+- 流程的 log 用獨立的 logger（`gs3d-pipeline`），寫到終端機與 `pipeline.log`；各步驟的 log 照舊寫到自己的 run.log。
+- `gs3d pipeline run --resume` 不接受 `--from`、`--to`、`--source`、`--set`：接續一律沿用原本的要求，避免同一個流程紀錄混用兩種設定。
+- 流程紀錄的狀態也有 `interrupted` 判斷（狀態是 running，但同一台主機上已經沒有該 pid）。
+- 「開始前檢查」的外部工具檢查（COLMAP、gsplat、CUDA）在單元測試中關掉（`check_tools=False`），測試用假的步驟。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 
