@@ -1,0 +1,82 @@
+# 拍攝端（Raspberry Pi 5）設定：python -m pi_rig 讀取本檔
+# 相機、控制項、對焦設定檔的數值複製自原資料夾 ../1159999_期末專題/config/pi.yaml（2026-12-13）。
+# 相機一律以「實體 USB 孔」路徑（/dev/v4l/by-path/...）開啟，避免 /dev/videoN 重新開機後互換。
+
+cameras:                               # 2 台相機（左右並排，間距約 341 mm）
+  - id: 0
+    name: left                         # 左側相機（rig 參考相機）
+    device: /dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0
+  - id: 1
+    name: right
+    device: /dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0
+
+stream:                                # 相機輸出格式（v4l2-ctl --list-formats-ext 實測支援）
+  width: 2048                          # 決定後不可再改（內參與解析度綁定）
+  height: 1536
+  fps: 30
+  fourcc: MJPG                         # 直接保存相機輸出的 MJPEG，不解碼、不重新壓縮
+
+# V4L2 控制項：依序套用（先關自動，再設數值）。名稱與範圍以 v4l2-ctl --list-ctrls 為準
+controls:
+  power_line_frequency: 2              # 2 = 60 Hz（台灣市電），避免日光燈條紋
+  focus_automatic_continuous: 0        # 關閉自動對焦（相機內建 AF 不可靠、不回報鏡頭位置）
+  white_balance_automatic: 0           # 關閉自動白平衡
+  auto_exposure: 1                     # 1 = 手動曝光（曝光控制項實測沒有作用，亮度只能靠 gain 與照明）
+  exposure_time_absolute: 256
+  white_balance_temperature: 3         # 只有 1–5 五段
+  gain: 0                              # 共用預設值；自動調整後每台的值寫在 profiles.<p>.cameras
+  sharpness: 0                         # 不銳化，避免光暈影響 3DGS
+  backlight_compensation: 0
+
+default_profile: object                # 啟動時套用的對焦設定檔（--profile 可覆寫）
+
+# 對焦設定檔：每個設定檔各做一次標定（內參與對焦綁定）
+# profiles.<p>.cameras.<id> 是每台相機的值（優先於共用值），由網頁「自動調整」→「儲存」寫入
+profiles:
+  object:                              # 物品（約 0.5–1 m）
+    focus_absolute: 300
+    cameras:                           # 各相機個別覆寫（原資料夾 S1/cam_web.py 自動對焦 2026-12-02 15:59）
+      0: {focus_absolute: 150}
+      1: {focus_absolute: 150}
+  room:                                # 教室（約 2–3 m）
+    focus_absolute: 100
+  outdoor:                             # 建築外觀（遠景）
+    focus_absolute: 0
+
+camera:
+  ring_size: 6                         # 每台相機保留最近幾張影格
+  reconnect_after_s: 2.0               # 超過此秒數沒有新影格就重新開啟
+  first_frame_timeout_s: 5.0           # 開啟後等待第一張影格的時間
+  settle_before_controls_s: 0.5        # 開始串流後等多久再套用控制項（部分相機開始串流時會重設參數）
+
+storage:                               # 資料存放位置（SSD），見 CLAUDE.md 第 3 節
+  root: /mnt/ssd/3dgs_capture          # 2026-12-13 在 Pi 上確認（ext4、fstab 自動掛載、piuser 可寫入）
+  allow_sd_card: false                 # true：允許 root 在 SD 卡的根檔案系統上（只供測試）
+  min_free_gb: 5                       # 剩餘空間低於此值時拒絕開始拍攝 / 錄影
+
+web:                                   # 筆電以瀏覽器連到 http://<Pi 的 IP>:8000
+  host: 0.0.0.0
+  port: 8000
+  preview_fps: 10                      # 串流的更新頻率
+  preview_reduce: 4                    # 串流以 1/4 尺寸解碼（2048×1536 → 512×384）
+  preview_jpeg_quality: 75
+
+tuning:                                # 自動調整相機參數（PLAN.md 第 2.4 節）
+  # gain：亮度在 brightness_min–max 且過曝 < saturated_max_pct 的 gain 中取最小（原資料夾 S1/README.md 第 4 步的規則）
+  gain_values: [0, 16, 32, 48, 64, 96, 128]
+  brightness_min: 100
+  brightness_max: 150
+  saturated_max_pct: 1.0               # 過曝 = 任一通道 >= 250 的像素比例（%）
+  gain_settle_s: 0.7                   # 設定 gain 後等多久再取影格
+  gain_frames: 3                       # 每個 gain 取幾張影格的中位數
+  min_brightness_span: 5.0             # 各 gain 的亮度差小於此值時警告（相機可能仍在自動曝光）
+  # 對焦：粗掃 → 在最佳值附近細掃 → 固定並驗證（同原資料夾 software_autofocus）
+  focus_min: 0
+  focus_max: 1023
+  focus_coarse_step: 50
+  focus_fine_half: 40
+  focus_fine_step: 5
+  focus_settle_s: 0.7
+  focus_frames: 2                      # 每個對焦值取幾張影格清晰度的中位數
+  final_min_ratio: 0.85                # 固定後清晰度低於峰值的此比例時警告（物體或相機移動）
+  flat_curve_ratio: 3.0                # 峰值 < 粗掃最小值 × 此倍數時警告（畫面缺少紋理）

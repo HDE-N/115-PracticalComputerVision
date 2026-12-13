@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<!--
+  拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）。
+  程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html）
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拍攝端 pi_rig</title>
+<style>
+  body { font-family: system-ui, "Noto Sans TC", sans-serif; margin: 0; background: #1e1f22; color: #e6e6e6; }
+  header { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 12px; background: #2b2d31; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  .chip { font-size: 13px; padding: 2px 8px; border-radius: 10px; background: #3a3d44; }
+  .ok { color: #7ee787; } .warn { color: #f2cc60; } .bad { color: #ff7b72; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 1fr); gap: 12px; padding: 12px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: #2b2d31; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+  .panel h2 { font-size: 15px; margin: 0 0 8px; }
+  #streamBox { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+  #stream { width: 100%; display: block; min-height: 120px; }
+  #takeover { display: none; position: absolute; inset: 0; background: rgba(0,0,0,.75);
+              align-items: center; justify-content: center; flex-direction: column; gap: 10px; }
+  button { background: #4c6ef5; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+  button:disabled { background: #555; cursor: not-allowed; }
+  button.danger { background: #d9480f; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { padding: 3px 6px; border-bottom: 1px solid #3a3d44; text-align: left; }
+  .cam { border-top: 1px solid #3a3d44; padding-top: 8px; margin-top: 8px; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; font-size: 13px; }
+  .row label { width: 52px; }
+  .row input[type=range] { flex: 1; }
+  .row input[type=number] { width: 64px; background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; }
+  select { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
+  progress { width: 100%; }
+  ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
+  #messages { font-family: ui-monospace, monospace; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; }
+  canvas { width: 100%; height: 110px; background: #1e1f22; border-radius: 4px; }
+  .muted { color: #9aa0a6; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>拍攝端 pi_rig</h1>
+  <span class="chip" id="chipTemp">溫度 —</span>
+  <span class="chip" id="chipPower">電壓 —</span>
+  <span class="chip" id="chipMem">記憶體 —</span>
+  <span class="chip" id="chipCpu">CPU —</span>
+  <span class="chip" id="chipStream">串流連線 —</span>
+  <span class="chip" id="chipStorage">儲存 —</span>
+  <span class="chip" id="chipBusy">閒置</span>
+</header>
+<main>
+  <section>
+    <div id="streamBox">
+      <img id="stream" alt="相機串流">
+      <div id="takeover">
+        <div>串流已在其他分頁開啟（同一時間只能有一個）</div>
+        <button id="btnReclaim">在這裡開啟</button>
+      </div>
+    </div>
+    <p class="muted">黃色框：計算清晰度的中央區域。自動調整時，把 ChArUco 板或有紋理的物體放在拍攝距離、兩台畫面的框內，掃描期間不要移動。</p>
+    <div class="panel">
+      <h2>訊息</h2>
+      <div id="messages"></div>
+    </div>
+  </section>
+  <section>
+    <div class="panel">
+      <h2>相機設定</h2>
+      <div class="row">
+        <label>設定檔</label>
+        <select id="profileSel"></select>
+        <button id="btnProfile">套用設定檔</button>
+      </div>
+      <div id="cams"></div>
+    </div>
+    <div class="panel">
+      <h2>自動調整相機參數</h2>
+      <p class="muted">每台各自調整：gain 取亮度 100–150、過曝 &lt; 1% 的最小值；對焦取清晰度最高的值。約 1–2 分鐘。</p>
+      <div class="row">
+        <button id="btnTune">自動調整</button>
+        <button id="btnSave" class="danger">儲存到 pi.yaml</button>
+      </div>
+      <progress id="tuneProg" value="0" max="1"></progress>
+      <div id="tuneText" class="muted"></div>
+      <div id="tuneResult"></div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const TAB = Math.random().toString(36).slice(2, 10);   // 本分頁的代號：串流被其他分頁接手時用來判斷
+const $ = (id) => document.getElementById(id);
+const stream = $("stream");
+let lastStatus = null;
+let camsBuilt = false;
+let mismatch = 0;
+
+function openStream() {
+  stream.src = "/stream?tab=" + TAB + "&t=" + Date.now();
+  $("takeover").style.display = "none";
+  mismatch = 0;
+}
+// 離開或重新整理頁面時先關閉串流連線
+window.addEventListener("pagehide", () => { stream.src = ""; });
+$("btnReclaim").onclick = openStream;
+
+async function post(url, body) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                              body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "回應不是 JSON"}));
+  if (!j.ok) alert(j.error || "失敗");
+  return j;
+}
+
+function cls(el, c) { el.classList.remove("ok", "warn", "bad"); if (c) el.classList.add(c); }
+function fmt(v, d = 1) { return (v === null || v === undefined) ? "—" : Number(v).toFixed(d); }
+
+function buildCams(cams) {
+  const box = $("cams");
+  box.innerHTML = "";
+  for (const c of cams) {
+    const div = document.createElement("div");
+    div.className = "cam";
+    div.innerHTML = `
+      <b>cam${c.id} ${c.name || ""}</b> <span class="muted" id="camInfo${c.id}"></span>
+      <div class="muted" id="camStats${c.id}"></div>
+      <div class="row"><label>對焦</label>
+        <input type="range" min="0" max="1023" id="focusR${c.id}">
+        <input type="number" min="0" max="1023" id="focusN${c.id}">
+        <button data-cam="${c.id}" data-name="focus_absolute">設定</button></div>
+      <div class="row"><label>gain</label>
+        <input type="range" min="0" max="255" id="gainR${c.id}">
+        <input type="number" min="0" max="255" id="gainN${c.id}">
+        <button data-cam="${c.id}" data-name="gain">設定</button></div>`;
+    box.appendChild(div);
+    for (const k of ["focus", "gain"]) {
+      const r = $(k + "R" + c.id), n = $(k + "N" + c.id);
+      r.oninput = () => { n.value = r.value; };
+      n.oninput = () => { r.value = n.value; };
+    }
+  }
+  box.querySelectorAll("button[data-cam]").forEach((b) => {
+    b.onclick = async () => {
+      const cam = Number(b.dataset.cam), name = b.dataset.name;
+      const input = $((name === "gain" ? "gainN" : "focusN") + cam);
+      await post("/api/control", {cam, name, value: Number(input.value)});
+    };
+  });
+  camsBuilt = true;
+}
+
+function setIfIdle(id, v) {
+  const el = $(id);
+  if (el && document.activeElement !== el && v !== undefined && v !== null) el.value = v;
+}
+
+function drawCurve(canvas, f) {
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width = canvas.clientWidth, H = canvas.height = canvas.clientHeight;
+  ctx.clearRect(0, 0, W, H);
+  const pts = [...f.coarse, ...f.fine].filter((p) => p[1] !== null);
+  if (!pts.length) return;
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys) || 1;
+  const X = (x) => 6 + (W - 12) * (x - x0) / Math.max(1, x1 - x0);
+  const Y = (y) => H - 6 - (H - 12) * y / y1;
+  for (const [list, color] of [[f.coarse, "#4c6ef5"], [f.fine, "#7ee787"]]) {
+    ctx.fillStyle = color;
+    for (const [x, y] of list) if (y !== null) ctx.fillRect(X(x) - 2, Y(y) - 2, 4, 4);
+  }
+  ctx.strokeStyle = "#f2cc60";
+  ctx.beginPath(); ctx.moveTo(X(f.best), 0); ctx.lineTo(X(f.best), H); ctx.stroke();
+}
+
+function renderTune(t) {
+  $("tuneProg").max = t.total || 1;
+  $("tuneProg").value = t.done || 0;
+  $("tuneText").textContent = t.running ? `進行中：${t.text}` :
+    (t.error ? `失敗：${t.error}` : (t.result ? `完成${t.saved ? "，已儲存" : "，尚未儲存"}` +
+      (t.record ? `；紀錄：${t.record}` : "") : ""));
+  const box = $("tuneResult");
+  if (!t.result || box.dataset.key === JSON.stringify(t.result).length + ":" + t.saved) return;
+  box.dataset.key = JSON.stringify(t.result).length + ":" + t.saved;
+  box.innerHTML = "";
+  for (const [cid, r] of Object.entries(t.result)) {
+    const div = document.createElement("div");
+    div.className = "cam";
+    const warns = r.warnings.length ? `<ul class="warn">${r.warnings.map((w) => `<li>${w}</li>`).join("")}</ul>`
+                                    : `<div class="ok">沒有警告</div>`;
+    div.innerHTML = `<b>cam${cid}</b>：對焦 ${r.focus.best}（清晰度峰值 ${fmt(r.focus.peak_sharpness, 0)}、
+      固定後 ${fmt(r.focus.final_sharpness, 0)}）、gain ${r.gain.best}（亮度 ${fmt(r.final && r.final.brightness, 0)}、
+      過曝 ${fmt(r.final && r.final.saturated_pct, 2)}%）${warns}<canvas id="curve${cid}"></canvas>
+      <div class="muted">藍：粗掃；綠：細掃；黃線：選定的對焦值</div>`;
+    box.appendChild(div);
+    drawCurve($("curve" + cid), r.focus);
+  }
+}
+
+function render(s) {
+  lastStatus = s;
+  const sys = s.system;
+  $("chipTemp").textContent = `溫度 ${fmt(sys.temp_c)}°C`;
+  cls($("chipTemp"), sys.temp_c === null ? null : (sys.temp_c >= 75 ? "bad" : sys.temp_c >= 65 ? "warn" : "ok"));
+  $("chipPower").textContent = sys.throttled.length ? `電壓 ${sys.throttled.join("、")}` : "電壓 正常";
+  cls($("chipPower"), sys.undervoltage_now ? "bad" : (sys.throttled.length ? "warn" : "ok"));
+  $("chipMem").textContent = `記憶體 ${sys.mem_used_mb ?? "—"} MB`;
+  $("chipCpu").textContent = `CPU ${fmt(sys.cpu_pct)}%・執行緒 ${sys.threads}`;
+  $("chipStream").textContent = `串流連線 ${s.stream.open}`;
+  cls($("chipStream"), s.stream.open > 1 ? "warn" : "ok");
+  $("chipStorage").textContent = `儲存 ${s.storage.message}`;
+  cls($("chipStorage"), s.storage.ok ? "ok" : "bad");
+  $("chipBusy").textContent = s.busy ? `進行中：${s.busy}` : "閒置";
+  cls($("chipBusy"), s.busy ? "warn" : null);
+
+  // 連續兩次看到別的分頁代號才顯示（剛開頁面時，串流請求可能比狀態請求晚到）
+  mismatch = (s.stream.tab && s.stream.tab !== TAB) ? mismatch + 1 : 0;
+  if (mismatch >= 2) $("takeover").style.display = "flex";
+
+  const sel = $("profileSel");
+  if (sel.options.length !== s.profiles.length) {
+    sel.innerHTML = s.profiles.map((p) => `<option>${p}</option>`).join("");
+  }
+  if (document.activeElement !== sel && s.profile) sel.value = s.profile;
+
+  if (!camsBuilt) buildCams(s.cameras);
+  for (const c of s.cameras) {
+    $("camInfo" + c.id).textContent = `${fmt(c.fps)} fps・影格 ${c.frames}` +
+      (c.invalid ? `・無效 ${c.invalid}` : "") + (c.reconnects ? `・重連 ${c.reconnects}` : "") +
+      (c.raw_mjpeg === false ? "・非原始 MJPEG" : "");
+    const st = c.stats || {};
+    $("camStats" + c.id).textContent = `亮度 ${fmt(st.brightness, 0)}・過曝 ${fmt(st.saturated_pct, 2)}%・` +
+      `清晰度 ${fmt(st.sharpness, 0)}・讀回 對焦 ${c.controls.focus_absolute ?? "—"} / gain ${c.controls.gain ?? "—"}`;
+    for (const [k, name] of [["focus", "focus_absolute"], ["gain", "gain"]]) {
+      setIfIdle(k + "R" + c.id, c.controls[name]);
+      setIfIdle(k + "N" + c.id, c.controls[name]);
+    }
+  }
+  const busy = !!s.busy;
+  for (const id of ["btnTune", "btnSave", "btnProfile"]) $(id).disabled = busy;
+  document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy; });
+
+  renderTune(s.tune);
+  $("messages").textContent = s.messages.slice().reverse().join("\n");
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/status", {cache: "no-store"});
+    render(await r.json());
+  } catch (e) {
+    $("chipBusy").textContent = "無法連線到 Pi";
+    cls($("chipBusy"), "bad");
+  }
+  setTimeout(poll, 1000);
+}
+
+$("btnProfile").onclick = () => post("/api/profile", {profile: $("profileSel").value});
+$("btnTune").onclick = () => {
+  if (confirm("開始自動調整？掃描約 1–2 分鐘，期間不要移動相機與物體。")) post("/api/tune");
+};
+$("btnSave").onclick = async () => {
+  const prof = lastStatus ? lastStatus.profile : "?";
+  const vals = lastStatus ? lastStatus.cameras.map((c) =>
+    `cam${c.id}：對焦 ${c.controls.focus_absolute ?? "—"}、gain ${c.controls.gain ?? "—"}`).join("\n") : "";
+  if (!confirm(`把目前的值寫入 pi.yaml 的 profiles.${prof}.cameras？\n${vals}`)) return;
+  if (!confirm("再確認一次：寫入後程式啟動時都會使用這組值。對焦改變後，相機內參需要重新標定。")) return;
+  const j = await post("/api/save");
+  if (j.ok) alert("已寫入 pi.yaml");
+};
+
+openStream();
+poll();
+</script>
+</body>
+</html>

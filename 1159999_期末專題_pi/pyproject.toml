@@ -1,0 +1,29 @@
+# 拍攝端程式（Raspberry Pi 5）：不打包安裝，在專案資料夾以 python -m pi_rig 執行。
+# 本檔只放 ruff 與 pytest 的設定（規範同 ../1159999_期末專題_server）。
+
+[project]
+name = "pi-rig"
+version = "0.1.0"
+description = "1159999_期末專題 拍攝端：串流、自動調整、拍照、標定、錄影（Raspberry Pi 5）"
+requires-python = ">=3.10"
+dependencies = ["numpy", "opencv-python-headless", "PyYAML", "Flask>=3.0"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["pi_rig", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",   # 中文註解與訊息的全形標點
+    "PTH123",                       # open()：與 Path.open 等價，保留常見寫法
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pi_rig"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+pythonpath = ["."]

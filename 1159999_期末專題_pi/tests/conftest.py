@@ -1,0 +1,125 @@
+"""共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本。
+
+假相機產生棋盤格影像：
+- 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
+- 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
+
+程式來源：
+  ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
+  ③ 自行撰寫
+"""
+
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from pi_rig.cameras import Frame
+from pi_rig.config import DEFAULT_CONFIG, load_config
+
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+
+
+def checker(w: int = 256, h: int = 192, block: int = 8) -> np.ndarray:
+    """0.5 ± 0.3 的棋盤格（平均 0.5）。"""
+    yy, xx = np.mgrid[0:h, 0:w]
+    return 0.5 + 0.3 * np.where(((yy // block) + (xx // block)) % 2 == 0, 1.0, -1.0)
+
+
+class FakeCamera:
+    """與 cameras.Camera 介面相同的假相機。"""
+
+    def __init__(self, cam_id: int, target_focus: int = 437, base_brightness: float = 60.0, gain_k: float = 1.0,
+                 texture: bool = True):
+        self.cam_id = cam_id
+        self.cam_name = f"fake{cam_id}"
+        self.device = f"/dev/fake{cam_id}"
+        self.target_focus = target_focus
+        self.base_brightness = base_brightness
+        self.gain_k = gain_k
+        self.tex = checker() if texture else np.full((192, 256), 0.5)
+        self.controls: dict[str, int] = {"focus_absolute": 300, "gain": 0}
+        self.set_log: list[dict[str, Any]] = []
+        self.frames = 0
+        self.invalid = 0
+        self.reconnects = 0
+        self.opened_size = (256, 192)
+        self.stopped = False
+
+    # -- 控制項
+    def set_controls(self, controls: dict[str, Any]) -> list[str]:
+        self.set_log.append(dict(controls))
+        self.controls.update({k: int(v) for k, v in controls.items() if v is not None})
+        return []
+
+    def get_controls(self, names: list[str]) -> dict[str, int]:
+        return {k: self.controls[k] for k in names if k in self.controls}
+
+    # -- 影格
+    def image(self) -> np.ndarray:
+        target = self.base_brightness + self.gain_k * self.controls.get("gain", 0)
+        img = np.clip(self.tex * 2.0 * target, 0, 255).astype(np.uint8)
+        sigma = abs(self.controls.get("focus_absolute", 0) - self.target_focus) / 5.0
+        if sigma > 0:
+            img = cv2.GaussianBlur(img, (0, 0), sigma)
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+    def _frame(self, t: float) -> Frame:
+        ok, buf = cv2.imencode(".jpg", self.image(), [cv2.IMWRITE_JPEG_QUALITY, 95])
+        assert ok
+        self.frames += 1
+        return Frame(t, time.time(), buf.tobytes(), True)
+
+    def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
+        base = max(t_mono, time.monotonic())
+        return [self._frame(base + (k + 1) * 1e-3) for k in range(n)]
+
+    def latest(self) -> Frame | None:
+        return self._frame(time.monotonic())
+
+    def fps(self) -> float:
+        return 30.0
+
+    def info(self) -> dict[str, Any]:
+        return {"id": self.cam_id, "name": self.cam_name, "device": self.device, "size": list(self.opened_size),
+                "fps": 30.0, "frames": self.frames, "invalid": 0, "reconnects": 0, "raw_mjpeg": True,
+                "disconnects": []}
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def join(self, timeout: float | None = None) -> None:
+        pass
+
+
+@pytest.fixture
+def fake_cams() -> list[FakeCamera]:
+    """cam0：對焦目標 437、基準亮度 60（預期 gain 48）；cam1：對焦目標 612、基準亮度 90（預期 gain 16）。"""
+    return [FakeCamera(0, target_focus=437, base_brightness=60.0),
+            FakeCamera(1, target_focus=612, base_brightness=90.0)]
+
+
+@pytest.fixture
+def pi_yaml(tmp_path: Path) -> Path:
+    """config/pi.yaml 的副本（寫入測試用）。"""
+    dst = tmp_path / "config" / "pi.yaml"
+    dst.parent.mkdir()
+    shutil.copy2(DEFAULT_CONFIG, dst)
+    return dst
+
+
+@pytest.fixture
+def cfg(pi_yaml: Path, tmp_path: Path) -> dict[str, Any]:
+    """讀入副本，資料根目錄改到 tmp（允許和根檔案系統同一個裝置），自動調整的等待時間改成 0。"""
+    c = load_config(pi_yaml)
+    root = tmp_path / "ssd"
+    root.mkdir()
+    c["storage"].update(root=str(root), allow_sd_card=True, min_free_gb=0)
+    c["tuning"].update(gain_settle_s=0.0, focus_settle_s=0.0)
+    return c
