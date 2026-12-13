@@ -5,111 +5,73 @@
 原始資料只增不刪：已匯入的檔案不覆寫；同名但內容不同視為衝突，整批停止、不做任何變更；
 session 層級的 json（接續拍攝時 Pi 會改寫）的舊版移到 _history/。
 
+依 session.json 的 mode 分成兩種：
+- scene（拍照，本檔）：group_xxxxx/{cam0.jpg, cam1.jpg, group.json}，逐組整理。
+- video（錄影，M6a）：seg_NNNN/{cam<i>.mjpeg, cam<i>.csv, segment.json, SHA256SUMS}，見 steps/ingest_video.py。
+
 程式來源：
-  ① Python 標準函式庫 os.link（硬連結）、shutil.copy2（複製）、shutil.disk_usage（剩餘空間）、
-     concurrent.futures.ThreadPoolExecutor（平行檢查）；NumPy
+  ① Python 標準函式庫 concurrent.futures.ThreadPoolExecutor（平行檢查）；NumPy
   ② 移植自原資料夾 S6/ingest.py 的 main()（2026-12-12，檢查、門檻、CSV 欄位與 stats 鍵不變）；
      core/capture.py（檔案檢查）、core/plots.py（縮圖總覽）、core/images.py（imwrite）、
-     runtime（StepContext、save_csv、read_json）
-  ③ 自行撰寫（原資料夾撰寫）：session / group 結構檢查、只增不刪的匯入規劃、與標定的比對、時間差與旗標統計
+     steps/_import.py（來源、匯入規劃與執行、標定設定檔）、runtime（StepContext、save_csv、read_json）
+  ③ 自行撰寫（原資料夾撰寫）：session / group 結構檢查、與標定的比對、時間差與旗標統計；
+     M6a（2026-12-13）：拆成小函式（行為不變）、依 mode 分到錄影模式
 """
 
 from __future__ import annotations
 
 import argparse
-import os
-import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from gs3d_pipeline.config.schema import Gs3dConfig
-from gs3d_pipeline.core.capture import (
-    HISTORY_DIR,
-    JPEG_SUFFIXES,
-    SUMS_NAME,
-    analyze_image,
-    list_files,
-    read_sums,
-    sha256_file,
-)
+from gs3d_pipeline.config.schema import Gs3dConfig, IngestParams
+from gs3d_pipeline.core.capture import JPEG_SUFFIXES, SUMS_NAME, analyze_image, list_files, read_sums, sha256_file
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import draw_contact_sheets
 from gs3d_pipeline.runtime.context import StepContext
-from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv
-from gs3d_pipeline.runtime.paths import ProjectPaths
+from gs3d_pipeline.steps._import import (
+    calib_checks,
+    calib_profile,
+    cam_calib,
+    do_import,
+    load_session,
+    plan_import,
+    resolve_source,
+)
 from gs3d_pipeline.steps.base import StepDef
+from gs3d_pipeline.steps.ingest_video import run_video
+
+__all__ = ["MANIFEST_FIELDS", "STEP", "resolve_source"]
 
 MANIFEST_FIELDS = ["group", "cam", "file", "status", "reason", "bytes", "bytes_expected", "pad_bytes", "sha256",
                    "jpeg_ok", "width", "height", "raw_mjpeg", "t_wall", "skew_ms", "retake", "throttled",
                    "group_status", "focus_readback", "focus_calib"]
+
+Info = dict[str, dict[str, Any]]
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--source", help="（ingest）從 Pi 下載的 session 資料夾，例：data/box_001/20261202_175718")
 
 
-def resolve_source(paths: ProjectPaths, source: str) -> Path:
-    """--source：相對路徑先找目前目錄，找不到再找專案根目錄（同原版）。"""
-    src = Path(source).expanduser()
-    if not src.is_absolute():
-        src = (Path.cwd() / src) if (Path.cwd() / src).exists() else (paths.root / src)
-    return src.resolve()
-
-
-def calib_profile(rig_cfg: Mapping[str, Any] | None, profile: str | None) -> dict[str, Any] | None:
-    prof = (rig_cfg or {}).get("profiles", {}).get(profile)
-    return prof if prof and prof.get("cameras") else None
-
-
-def cam_calib(prof: Mapping[str, Any], cam_id: int) -> Mapping[str, Any]:
-    cams = prof.get("cameras", {})
-    found: Mapping[str, Any] = cams.get(cam_id) or cams.get(str(cam_id)) or {}
-    return found
-
-
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
-    P = cfg.params.ingest
-    assert cfg.scene is not None
-    scene = ctx.scene
-    log = ctx.log
+    src, session, session_name = load_session(ctx, args)
+    if session.get("mode") == "video":
+        return run_video(ctx, cfg, src, session, session_name)
+    return run_photo(ctx, cfg, src, session, session_name)
 
-    # ---- 1. 來源 session ----
-    if not getattr(args, "source", None):
-        raise InputError("ingest 需要 --source <Pi 下載的 session 資料夾>（例：data/box_001/20261202_175718）")
-    src = resolve_source(ctx.paths, args.source)
-    if not (src / "session.json").exists():
-        raise InputError(f"{src} 不是拍攝 session（找不到 session.json）。--source 要指到 <scene>/<session> 這一層。")
-    session = read_json(src / "session.json")
-    session_name = src.name
-    if session.get("mode") != "scene":
-        raise InputError(f"這個 session 的模式是 {session.get('mode')!r}，不是場景拍攝（標定照片不需要匯入）。")
-    if session.get("scene") != scene:
-        raise InputError(f"session.json 的場景是 {session.get('scene')!r}，與 --scene {scene!r} 不同；"
-                         "請確認來源資料夾。")
-    if session.get("session") and session["session"] != session_name:
-        ctx.warn(f"資料夾名稱 {session_name} 與 session.json 的 session {session['session']} 不同，以資料夾名稱為準")
-    cam_ids = [int(c["id"]) for c in session.get("cameras", [])]
-    stream = session.get("stream", {})
-    want_wh = (stream.get("width"), stream.get("height"))
-    profile = session.get("profile")
-    log.info(f"來源：{src}（場景 {scene}、session {session_name}、設定檔 {profile}、相機 {cam_ids}、"
-             f"{want_wh[0]}x{want_wh[1]}）")
 
-    raw_dir = ctx.paths.in_workspace(P.raw_root) / scene / session_name
-    same_place = raw_dir.resolve() == src
-    files = list_files(src)
-    group_dirs = sorted({r.parts[0] for r in files if len(r.parts) == 2 and r.parts[0].startswith("group_")})
-    log.info(f"來源共 {len(files)} 個檔案、{len(group_dirs)} 組")
-
-    # ---- 2. 逐檔檢查（SHA-256、JPEG 結構、解碼、縮圖）----
+# ================================================================ 照片模式
+def analyze_files(ctx: StepContext, P: IngestParams, src: Path, files: Sequence[Path]) -> Info:
+    """逐檔檢查：JPEG 做 SHA-256、結構、（選用）解碼與縮圖；其他檔只算 SHA-256。"""
     decode = P.decode_check
     thumb_w = P.contact_thumb_width if P.contact_sheet else 0
-    info: dict[str, dict[str, Any]] = {}
+    info: Info = {}
     with ctx.stage("檢查影像（SHA-256、JPEG 結構、解碼）"):
         jpgs = [r for r in files if r.suffix.lower() in JPEG_SUFFIXES]
         jpg_set = set(jpgs)
@@ -119,95 +81,45 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                 info[r.as_posix()] = res
             for r, h in zip(others, ex.map(lambda r: sha256_file(src / r), others), strict=True):
                 info[r.as_posix()] = {"bytes": (src / r).stat().st_size, "sha256": h}
+    return info
 
-    # 選用：Pi 端產生的 SHA256SUMS（傳輸前後端到端比對）
-    sums_result: dict[str, Any] | None = None
-    if (src / SUMS_NAME).exists():
-        sums = read_sums(src / SUMS_NAME)
-        mism = [n for n, h in sums.items() if n in info and info[n]["sha256"] != h]
-        missing = [n for n in sums if n not in info]
-        sums_result = {"listed": len(sums), "mismatch": mism, "missing": missing,
-                       "not_listed": [k for k in info if k not in sums and k != SUMS_NAME]}
-        log.info(f"{SUMS_NAME}：列出 {len(sums)} 個檔案，不符 {len(mism)}、缺少 {len(missing)}")
 
-    # ---- 3. 匯入規劃（只增不刪；有衝突就整批停止）----
-    plan: list[tuple[Path, str]] = []
-    conflicts: list[str] = []
-    if not same_place:
-        for r in files:
-            s, d = src / r, raw_dir / r
-            key = r.as_posix()
-            if not d.exists():
-                plan.append((r, "new"))
-            elif s.samefile(d) or sha256_file(d) == info[key]["sha256"]:
-                plan.append((r, "exists"))
-            elif len(r.parts) == 1 and (r.suffix == ".json" or r.name == SUMS_NAME):
-                plan.append((r, "update"))      # session.json / session_summary.json / SHA256SUMS：接續拍攝時會改寫
-            else:
-                conflicts.append(key)
-    if conflicts:
-        raise InputError(f"{len(conflicts)} 個檔案在 {ctx.paths.rel(raw_dir)} 已存在但內容不同（原始資料不覆寫），"
-                         f"例：{conflicts[:5]}。請確認來源是否正確；確定要重新匯入時，請先自行把舊資料夾改名。")
+def compare_sums(ctx: StepContext, src: Path, info: Mapping[str, Mapping[str, Any]]) -> dict[str, Any] | None:
+    """選用：Pi 端產生的 SHA256SUMS（傳輸前後端到端比對）。"""
+    if not (src / SUMS_NAME).exists():
+        return None
+    sums = read_sums(src / SUMS_NAME)
+    mism = [n for n, h in sums.items() if n in info and info[n]["sha256"] != h]
+    missing = [n for n in sums if n not in info]
+    ctx.log.info(f"{SUMS_NAME}：列出 {len(sums)} 個檔案，不符 {len(mism)}、缺少 {len(missing)}")
+    return {"listed": len(sums), "mismatch": mism, "missing": missing,
+            "not_listed": [k for k in info if k not in sums and k != SUMS_NAME]}
 
-    # ---- 4. 執行匯入 ----
-    counts = {"linked": 0, "copied": 0, "exists": 0, "updated": 0}
-    verify_fail: list[str] = []
-    with ctx.stage("匯入"):
-        if same_place:
-            log.info("來源就是工作區 data/raw 內的資料夾，只做檢查、不複製")
-        else:
-            need = sum(info[r.as_posix()]["bytes"] for r, a in plan if a != "exists")
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            use_link = P.link_mode == "hardlink" and src.stat().st_dev == raw_dir.stat().st_dev
-            if not use_link:
-                free = shutil.disk_usage(raw_dir).free  # [引用] Python shutil：剩餘空間
-                if free < need * 1.05 + 1e9:
-                    raise InputError(f"{ctx.paths.rel(raw_dir)} 剩餘空間 {free / 1e9:.1f} GB，"
-                                     f"不足以複製 {need / 1e9:.2f} GB")
-            stamp = ctx.run_dir.name.replace("run_", "")
-            for r, action in plan:
-                s, d = src / r, raw_dir / r
-                if action == "exists":
-                    counts["exists"] += 1
-                    continue
-                if action == "update":
-                    hist = raw_dir / HISTORY_DIR / f"{r.stem}_{stamp}{r.suffix}"
-                    hist.parent.mkdir(exist_ok=True)
-                    d.rename(hist)          # 舊版保留在 _history/，不刪
-                    counts["updated"] += 1
-                d.parent.mkdir(parents=True, exist_ok=True)
-                linked = False
-                if use_link:
-                    try:
-                        os.link(s, d)  # [引用] Python os.link：硬連結
-                        linked = True
-                    except OSError as e:
-                        ctx.warn(f"硬連結失敗（{e}），改為複製：{r}")
-                if not linked:
-                    shutil.copy2(s, d)  # [引用] Python shutil.copy2：複製並保留時間戳
-                counts["linked" if linked else "copied"] += action == "new"
-                # 匯入後驗證：硬連結 = 同一個檔案；複製 = 重新計算 SHA-256
-                ok = s.samefile(d) if linked else sha256_file(d) == info[r.as_posix()]["sha256"]
-                if not ok:
-                    verify_fail.append(r.as_posix())
-        log.info(f"匯入到 {ctx.paths.rel(raw_dir)}：硬連結 {counts['linked']}、複製 {counts['copied']}、"
-                 f"已存在 {counts['exists']}、session 層級 json 更新 {counts['updated']}")
 
-    # raw 中有、來源沒有的檔案（例如之前匯入過、後來來源被清掉的組）：保留不刪，一併檢查
-    extra = [r for r in list_files(raw_dir) if r.as_posix() not in info] if not same_place else []
+def group_dirs_of(files: Sequence[Path]) -> list[str]:
+    return sorted({r.parts[0] for r in files if len(r.parts) == 2 and r.parts[0].startswith("group_")})
+
+
+def check_extra(ctx: StepContext, P: IngestParams, raw_dir: Path, info: Info) -> list[Path]:
+    """raw 中有、來源沒有的檔案（例如之前匯入過、後來來源被清掉的組）：保留不刪，一併檢查（加進 info）。"""
+    extra = [r for r in list_files(raw_dir) if r.as_posix() not in info]
     if extra:
+        decode = P.decode_check
+        thumb_w = P.contact_thumb_width if P.contact_sheet else 0
         ctx.warn(f"{ctx.paths.rel(raw_dir)} 有 {len(extra)} 個來源沒有的檔案（保留，一併檢查）")
         for r in extra:
             if r.suffix.lower() in JPEG_SUFFIXES:
                 info[r.as_posix()] = analyze_image(raw_dir / r, decode, thumb_w)
             else:
                 info[r.as_posix()] = {"bytes": (raw_dir / r).stat().st_size, "sha256": sha256_file(raw_dir / r)}
-        group_dirs = sorted(set(group_dirs) | {r.parts[0] for r in extra
-                                               if len(r.parts) == 2 and r.parts[0].startswith("group_")})
+    return extra
 
-    # ---- 5. 逐組整理 ----
-    prof = calib_profile(ctx.config.get("rig"), profile)
-    scene_profile = cfg.scene.profile
+
+def collect_groups(P: IngestParams, raw_dir: Path, group_dirs: Sequence[str], cam_ids: Sequence[int],
+                   want_wh: tuple[Any, Any], info: Mapping[str, Mapping[str, Any]],
+                   prof: Mapping[str, Any] | None) -> dict[str, Any]:
+    """逐組整理：manifest 每張一列、groups 每組一列、縮圖、對焦 / 解析度不符、完全相同的影像。"""
+    decode = P.decode_check
     max_skew = P.max_skew_ms
     manifest: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
@@ -281,21 +193,58 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                        "retake_reasons": "；".join((gj or {}).get("retake_reasons", [])),
                        "throttled": hex(throttled), "temp_c": (gj or {}).get("temp_c"),
                        "files_present": files_present, "status": status, "reasons": "；".join(reasons)})
+    return {"manifest": manifest, "groups": groups, "thumbs": thumbs, "focus_mismatch": focus_mismatch,
+            "size_mismatch": size_mismatch, "duplicates": duplicates}
 
-    # ---- 6. 縮圖總覽 ----
+
+def run_photo(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str, Any],
+              session_name: str) -> dict[str, Any]:
+    P = cfg.params.ingest
+    assert cfg.scene is not None
+    scene = ctx.scene
+    log = ctx.log
+    cam_ids = [int(c["id"]) for c in session.get("cameras", [])]
+    stream = session.get("stream", {})
+    want_wh = (stream.get("width"), stream.get("height"))
+    profile = session.get("profile")
+    log.info(f"來源：{src}（場景 {scene}、session {session_name}、設定檔 {profile}、相機 {cam_ids}、"
+             f"{want_wh[0]}x{want_wh[1]}）")
+
+    raw_dir = ctx.paths.in_workspace(P.raw_root) / scene / session_name
+    same_place = raw_dir.resolve() == src
+    files = list_files(src)
+    group_dirs = group_dirs_of(files)
+    log.info(f"來源共 {len(files)} 個檔案、{len(group_dirs)} 組")
+
+    # ---- 1. 逐檔檢查、SHA256SUMS ----
+    info = analyze_files(ctx, P, src, files)
+    sums_result = compare_sums(ctx, src, info)
+
+    # ---- 2. 匯入（只增不刪；有衝突就整批停止）----
+    plan = plan_import(ctx, src, raw_dir, files, info, same_place)
+    counts, verify_fail = do_import(ctx, P, src, raw_dir, plan, info, same_place)
+    extra = check_extra(ctx, P, raw_dir, info) if not same_place else []
+    if extra:
+        group_dirs = sorted(set(group_dirs) | set(group_dirs_of(extra)))
+
+    # ---- 3. 逐組整理、縮圖總覽 ----
+    prof = calib_profile(ctx.config.get("rig"), profile)
+    G = collect_groups(P, raw_dir, group_dirs, cam_ids, want_wh, info, prof)
+    manifest, groups = G["manifest"], G["groups"]
+    thumb_w = P.contact_thumb_width if P.contact_sheet else 0
     sheets: list[Path] = []
-    if thumb_w and thumbs:
+    if thumb_w and G["thumbs"]:
         with ctx.stage("縮圖總覽"):
-            for page, img in enumerate(draw_contact_sheets(groups, thumbs, cam_ids, thumb_w,
+            for page, img in enumerate(draw_contact_sheets(groups, G["thumbs"], cam_ids, thumb_w,
                                                            P.contact_groups_per_page), 1):
                 p = ctx.run_dir / f"contact_sheet_p{page:02d}.jpg"
                 imwrite(p, img)
                 sheets.append(p)
-
     save_csv(ctx.run_dir / "manifest.csv", manifest, MANIFEST_FIELDS)
     save_csv(ctx.run_dir / "groups.csv", groups)
 
-    # ---- 7. 門檻 ----
+    # ---- 4. 門檻 ----
+    max_skew = P.max_skew_ms
     n_groups = len(groups)
     bad_imgs = [m for m in manifest if m["status"] == "bad"]
     missing_imgs = [m for m in manifest if m["status"] == "missing"]
@@ -322,24 +271,11 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                   f"缺少 {len(sums_result['missing'])}")
     ctx.check(f"時間差 ≤ {max_skew:g} ms 的組比例", skew_ok_ratio >= P.min_skew_ok_ratio,
               f"{skew_ok_ratio:.1%}（最大 {max(skews) if skews else '-'} ms）")
-
-    strict = P.require_calib_match
-    if prof:
-        calib_wh = tuple(prof.get("image_size") or [])
-        ctx.check("解析度與標定相同", tuple(want_wh) == calib_wh,
-                  f"session {want_wh[0]}x{want_wh[1]}、rig.yaml {calib_wh}", warn_only=not strict)
-        ctx.check("對焦讀回與標定相同", not focus_mismatch,
-                  f"不同 {len(focus_mismatch)} 張" + (f"，例：{focus_mismatch[:3]}" if focus_mismatch else ""),
-                  warn_only=not strict)
-    else:
-        ctx.check("設定檔已標定", False, f"configs/rig.yaml 沒有 {profile!r} 的標定結果，sfm 會讓 COLMAP 自行估內參",
-                  warn_only=True)
-    ctx.check("session 設定檔 = 場景設定檔", profile == scene_profile,
-              f"session {profile!r}、configs/scenes/{scene}.yaml {scene_profile!r}", warn_only=not strict)
+    calib_checks(ctx, P, prof, profile, cfg.scene.profile, want_wh, G["focus_mismatch"])
     ctx.check("Pi 標記待重拍的組（S7 會剔除）", not retakes,
               f"{len(retakes)} 組" + (f"：{retakes[:5]}" if retakes else ""), warn_only=True)
     ctx.check("電壓 / 降頻旗標", not throttled_g, f"{len(throttled_g)} 組", warn_only=True)
-    ctx.check("完全相同的影像（相機卡住？）", not duplicates, f"{len(duplicates)} 張", warn_only=True)
+    ctx.check("完全相同的影像（相機卡住？）", not G["duplicates"], f"{len(G['duplicates'])} 張", warn_only=True)
     summary_path = raw_dir / "session_summary.json"
     ctx.check("session_summary.json（拍攝程式正常結束）", summary_path.exists(),
               "有" if summary_path.exists() else "沒有：拍攝程式可能沒有正常結束", warn_only=True)
@@ -357,8 +293,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "n_groups_bad": len(incomplete), "n_images_bad": len(bad_imgs), "n_images_missing": len(missing_imgs),
         "skew_ms": {"mean": float(np.mean(skews)) if skews else None, "max": max(skews) if skews else None,
                     "ok_ratio": skew_ok_ratio},
-        "throttled_groups": throttled_g, "duplicates": duplicates,
-        "focus_mismatch": focus_mismatch, "calibrated": bool(prof),
+        "throttled_groups": throttled_g, "duplicates": G["duplicates"],
+        "focus_mismatch": G["focus_mismatch"], "calibrated": bool(prof),
         "total_mb": round(total_bytes / 1e6, 2),
         "mean_kb_per_image": round(total_bytes / max(1, len(manifest)) / 1024, 1),
         "pad_bytes_max": max((m.get("pad_bytes") or 0 for m in manifest), default=0),
@@ -375,4 +311,4 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     return stats
 
 
-STEP = StepDef("ingest", run, add_arguments=add_arguments, description="匯入與完整性檢查（原 S6）")
+STEP = StepDef("ingest", run, add_arguments=add_arguments, description="匯入與完整性檢查（照片 / 錄影；原 S6）")

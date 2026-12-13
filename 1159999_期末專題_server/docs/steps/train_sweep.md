@@ -65,7 +65,7 @@ python -m gs3d_pipeline --root … --workspace … run train --scene … --no-la
   - `opaque_alpha`、`mask_mode`
   - `compare_views`：每組對照圖的視角數
   - `eval_scales`、`min_free_gb`
-- 場景檔的 `crop`。
+- 場景檔的 `crop`。`crop: auto`（M6c）時由基準組使用的 align run 計算，stats.json 另記 `crop, crop_auto`。
 
 ## 輸出
 

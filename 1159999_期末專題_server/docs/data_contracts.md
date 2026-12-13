@@ -113,6 +113,8 @@ workspace/runs/<NN_步驟>/<scene>/
 
 - `passed`：所有「非 warn_only」的檢查都通過。
 - `stats.json` 由各步驟定義。慣例：`input_run` 是主要上游 run 的名稱。
+- M6c 的新功能只在使用時才加鍵（`crop: auto` 的 `crop_auto`、多物體的 `objects`、export 裁減的 `trim`），
+  沒有使用時 stats.json、metrics.json、components.csv 與原版相同（parity 比對鍵名）。說明在各步驟的 docs/steps/。
 
 ## 6. config_used.yaml
 
@@ -243,7 +245,7 @@ workspace/pipelines/<scene>/
   "root": "/…/1159999_期末專題_server", "workspace": "/…/workspace",
   "scenes": [{
     "name": "box_001", "has_config": true, "config_error": null,
-    "type": "object", "description": "…", "measured": {"object_dims_mm": [210, 140, 105]},
+    "type": "object", "description": "…", "measured": {"object_dims_mm": [210, 140, 105], "objects": null},
     "viewer": {"camera_up": [0, 1, 0], "position": [0.45, 0.35, 0.45], "look_at": [0.0, 0.02, 0.0]},
     "steps": [{
       "step": "train", "title": "3DGS 訓練", "dir": "10_train", "experimental": false, "latest": "run_…",
@@ -272,6 +274,7 @@ workspace/pipelines/<scene>/
   `kind`：`image`（檢查圖）、`table`（CSV）、`data`（JSON）、`text`（Markdown）、`gaussians`（3DGS 模型 PLY）、
   `point_cloud`、`mesh`、`model`（COLMAP 模型資料夾）、`folder`、`web`（.splat、網站）。
 - `adopted`：manifest.json 的 `adopted`，匯入的 run 看 imports.json 的 `adoptions`。
+- `measured`：驗證後的場景設定，M6c 起多 `objects`（多物體 `[{name, dims_mm}]`，沒有時為 null）。
 - `web_model`：`<params.export.web_dir>/assets/<scene>.splat` 與 `.json`；不存在時為 null。
 
 ## 12. sweep_state.json（M5：實驗步驟 sfm_sweep、train_sweep）
@@ -298,3 +301,57 @@ workspace/pipelines/<scene>/
   與它比對。原版沒有這些欄位。
 - 鍵名 `s8_run`、`s9_run`、`s10_run` 沿用原版（原版的步驟編號），以便接續原版的 sweep run。
 - 結束碼 `-1` 表示子行程沒有正常啟動或執行時發生例外（同原版）。
+
+## 13. 錄影 session（M6a：ingest 的輸入）
+
+Pi 專案 P3 的格式（`../1159999_期末專題_pi/PLAN.md` 第 8.3 節；Pi 端為準，這裡列出 ingest 用到的部分）：
+
+```
+<session>/
+  session.json            mode: "video"、scene、session、profile、t0_ns、segment_s、clock（v4l2_buffer / monotonic）、
+                          clock_check、stream{width,height,fps}、cameras[{id,name,device,opened_size}]、
+                          controls.cam<i>.readback.focus_absolute
+  session_summary.json    錄影程式正常結束時才有
+  seg_NNNN/
+    cam<i>.mjpeg          JPEG 原始 bytes 依序相接（EOI 之後補的 0 保留）
+    cam<i>.csv            frame,t_ns,t_read_ns,offset,bytes（t_ns 是採用的時間戳，兩台同一個時鐘）
+    segment.json          cameras.cam<i>.frames、ended、throttled_seen_hex、undervoltage_checks…；片段正常結束時才有
+    SHA256SUMS            路徑相對於片段資料夾；片段正常結束時才有
+```
+
+- 片段編號 = 資料夾名稱 `seg_` 後的數字；編號連續的片段視為相鄰（之間的間隔算掉幀），不連續的視為空檔。
+- 停電時最後一段沒有 `segment.json`、`SHA256SUMS`，`.csv` 最後一列可能寫一半，`.mjpeg` 可能比索引短；
+  ingest 只用索引在檔案長度內、欄位完整的影格。
+
+## 14. images.csv（M6a：影像清單）
+
+preprocess 輸出（兩種模式都有）。sfm 讀取並存一份為自己 run 的 `input_images.csv`（sfm 的 `images.csv` 是原版的
+註冊結果，格式不同）；M6b 起 align、train 沿上游讀。
+下游依這份清單辨認影像，不從檔名推斷組或時間。
+
+```
+file,cam,t_s,group,segment,frame
+cam0/group_00001.jpg,0,0.000000,group_00001,,          ← 照片模式
+cam0/000123456.jpg,0,123.456000,,3,1234                 ← 錄影模式
+```
+
+| 欄位 | 照片模式 | 錄影模式 |
+|------|----------|----------|
+| `file` | 相對於 `images/`，也是 COLMAP 的影像名稱 | 同左；檔名 = 相對於錄影開始的毫秒，補零到 9 位 |
+| `cam` | 相機編號 | 同左 |
+| `t_s` | `t_wall` − 全部影像中最早的 `t_wall`（沒有時空白） | (`t_ns` − `t0_ns`) / 1e9 |
+| `group` | 組名 | 空白 |
+| `segment`、`frame` | 空白 | 片段編號、片段內序號 |
+
+- 一般 CSV 寫法（UTF-8 不含 BOM、`\n` 換行、浮點數 6 位小數），依 `file` 排序；先寫暫存檔再改名。
+- 沒有 `images.csv` 的 run（匯入的原版 run、M6a 之前的 run）：依 `images/cam<i>/<名稱>.jpg` 重建，`group` = 檔名主幹，
+  `t_s` 空白（`steps/_runs.image_table_of`）；結果與原本依檔名分組相同。
+
+## 15. 桌面高度（M6a：board.yaml 的 thickness_mm）
+
+- `configs/board.yaml` 的 `thickness_mm`：板子厚度（mm，預設 0）。
+- `params.evaluate.table_y_m`：
+  - 有填數值時照用（場景可覆寫）。
+  - `null`（預設）時，`align.mode: charuco` 的場景用 −`thickness_mm` / 1000（板面是 y = 0，桌面比板面低一個板厚），
+    `align.mode: none` 用 0。
+- evaluate、dense 都經由 `steps/_runs.table_y_of` 取得，並在 log 與 evaluate 的 summary.md 寫出來源。

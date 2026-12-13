@@ -36,7 +36,7 @@ where = ["src"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
-src = ["src", "tests", "tools"]
+src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH"]
@@ -63,7 +63,7 @@ disallow_untyped_defs = true
 
 [[tool.mypy.overrides]]
 # GPU / 影像套件視為 Any：只檢查本套件自己的型別（torch、cv2 的型別註記會讓 mypy 很慢且誤報多）
-module = ["cv2.*", "torch.*", "gsplat.*", "scipy.*", "sklearn.*", "imageio_ffmpeg.*", "tensorly.*"]
+module = ["cv2.*", "torch.*", "torchvision.*", "gsplat.*", "scipy.*", "sklearn.*", "imageio_ffmpeg.*", "tensorly.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

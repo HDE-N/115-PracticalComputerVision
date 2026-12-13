@@ -39,6 +39,9 @@ stats.json 的鍵：
 - （charuco）`scale, square_median_mm, square_err_pct, n_square_pairs, resid_rms_mm, resid_max_mm, board_flatness_mm`
 - （charuco）`corner_views_median, corner_reproj_mean_px, baseline_from_model_mm, baseline_measured_mm, baseline_err_pct`
 - `camera_height_median_m, camera_height_range_m, n_points3D, mean_reproj_px, dataset_dir, sparse_aligned`
+- （`crop: auto`，M6c）`crop, crop_auto`：由本次對齊後的稀疏點算出的自動裁切框與計算紀錄（docs/steps/cleanup.md），
+  畫在 `align_check.jpg`。桌面點不足時只警告（align 照常輸出，之後用到 crop 的步驟會停止），檢查圖不畫框。
+  手填方框時沒有這兩個鍵（stats 與原版相同）。
 
 ## 檢查
 

@@ -3,12 +3,15 @@
 做法：
   桌面以上的點 → 俯視（x–z）格點 → 閉運算 → 8 連通區域 → 依點數排序 → 最小外接矩形求方向 → 長寬高取百分位。
 輸入可以是 3DGS 的高斯中心（evaluate）或 MVS 稠密點（dense），座標都是 align 後的公尺、Y 朝上。
+多物體（M6c）：match_objects 把場景檔列出的物體與量到的區域依尺寸一對一配對。
 
 程式來源：
-  ① OpenCV cv2.morphologyEx、cv2.connectedComponentsWithStats、cv2.minAreaRect / cv2.boxPoints、繪圖函式；NumPy
+  ① OpenCV cv2.morphologyEx、cv2.connectedComponentsWithStats、cv2.minAreaRect / cv2.boxPoints、繪圖函式；NumPy；
+     scipy.optimize.linear_sum_assignment（多物體配對）
   ② 移植自原資料夾 common/core/measure.py（2026-12-12）：量測與分割的計算不變；
      draw_check 改成回傳影像（原版直接寫檔），由步驟以 core/images.py 的 imwrite 寫出
-  ③ 自行撰寫（原資料夾 S11 撰寫）：物體分割、百分位尺寸量測、物體周圍桌面高度、量測檢查圖
+  ③ 自行撰寫（原資料夾 S11 撰寫）：物體分割、百分位尺寸量測、物體周圍桌面高度、量測檢查圖；
+     M6c（2026-12-13）：dims_err_pct、match_objects、draw_check 的 matched 參數
 """
 
 from __future__ import annotations
@@ -86,6 +89,34 @@ def segment_objects(pts: np.ndarray, table_y: float, cell: float, min_cnt: int, 
     return comps, best, chosen_mask
 
 
+def dims_err_pct(measured_mm: Sequence[float], ref_mm: Sequence[float]) -> list[float]:
+    """兩邊各自由大到小排序後逐一比較的誤差（%，相對於實測）。"""
+    mm = sorted((float(x) for x in measured_mm), reverse=True)
+    r = sorted((float(x) for x in ref_mm), reverse=True)
+    return [abs(a - b) / b * 100 for a, b in zip(mm, r, strict=True)]
+
+
+def match_objects(refs_mm: Sequence[Sequence[float]],
+                  comps_mm: Sequence[Sequence[float]]) -> list[tuple[int | None, list[float] | None]]:
+    """多物體配對（M6c）：每個實測物體對到一個量到的區域。
+
+    成本 = 排序後三邊誤差的最大值（%）；以 scipy linear_sum_assignment 求總成本最小的一對一配對。
+    回傳與 refs_mm 同順序的（區域索引, 三邊誤差 %）；區域比物體少時，沒配到的物體為（None, None）。
+    """
+    from scipy.optimize import linear_sum_assignment
+
+    out: list[tuple[int | None, list[float] | None]] = [(None, None)] * len(refs_mm)
+    if not refs_mm or not comps_mm:
+        return out
+    errs = [[dims_err_pct(c, r) for c in comps_mm] for r in refs_mm]
+    cost = np.array([[max(e) for e in row] for row in errs], float)
+    # [引用] scipy.optimize.linear_sum_assignment：矩形成本矩陣的最小總成本一對一配對（匈牙利法的變形）
+    rows, cols = linear_sum_assignment(cost)
+    for i, j in zip(rows, cols, strict=True):
+        out[int(i)] = (int(j), errs[int(i)][int(j)])
+    return out
+
+
 def box_distance(xz: np.ndarray, best: Mapping[str, Any]) -> np.ndarray:
     """俯視平面上各點到量測外接矩形的距離（矩形外為正、矩形內為負或 0，以兩軸較大者計）。"""
     du = np.abs(xz @ best["axis_long_xz"] - np.mean(best["u_range"])) - best["length_m"] / 2
@@ -96,11 +127,13 @@ def box_distance(xz: np.ndarray, best: Mapping[str, Any]) -> np.ndarray:
 def draw_check(sel_pts: np.ndarray, sel_rgb: np.ndarray, chosen_mask: np.ndarray,
                comps: Sequence[Mapping[str, Any]], best: Mapping[str, Any], ctx_pts: np.ndarray,
                ctx_rgb: np.ndarray, table_y: float, crop: Mapping[str, Any] | None, panel: int = 800,
-               unit: str = "gaussians") -> np.ndarray:
+               unit: str = "gaussians", matched: Sequence[int] | None = None) -> np.ndarray:
     """量測檢查圖（BGR uint8），由呼叫端寫檔。
 
     左：俯視（x 右、z 下），所有物體灰色、選到的一團彩色 + 綠框；右：沿長邊的側視（含周圍桌面），桌面線與頂面線。
+    matched（M6c 多物體）：配對到實測物體的區域索引（comps 的位置），這些區域也畫綠框；None = 同原版。
     """
+    green = set(matched or ())
     # ---- 俯視
     if crop:
         lo = np.array([crop["min"][0], crop["min"][2]], float)
@@ -126,8 +159,8 @@ def draw_check(sel_pts: np.ndarray, sel_rgb: np.ndarray, chosen_mask: np.ndarray
     top[v[order], u[order]] = bgr[order]
     for i, c in enumerate(comps):
         cu, cv_ = uv(np.vstack([c["corners_xz_m"], c["corners_xz_m"][:1]]))
-        col = (0, 220, 0) if c is best else (0, 200, 255)
-        cv2.polylines(top, [np.stack([cu, cv_], 1).astype(np.int32)], False, col, 2 if c is best else 1)
+        col = (0, 220, 0) if c is best or i in green else (0, 200, 255)
+        cv2.polylines(top, [np.stack([cu, cv_], 1).astype(np.int32)], False, col, 2 if c is best or i in green else 1)
         cv2.putText(top, f"#{i + 1}", (int(cu[0]) + 3, int(cv_[0]) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1,
                     cv2.LINE_AA)
     bar = round(0.1 * sc)

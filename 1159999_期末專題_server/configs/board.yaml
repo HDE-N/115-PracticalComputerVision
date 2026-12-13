@@ -9,3 +9,5 @@ squares_y: 9               # 縱向方格數；板子大小 360 × 270 mm
 square_length_mm: 30.0     # 方格邊長（實測）
 marker_length_mm: 22.5     # ArUco 邊長（實測），必須小於方格邊長
 legacy_pattern: false      # 用 OpenCV 4.6 以前產生的板子（且方格數為偶數）時設 true
+thickness_mm: 2.4          # 板子厚度（選填，預設 0）：平放在桌上時桌面比板面低這麼多，evaluate / dense 的桌面高度由此推得
+                           # （params.evaluate.table_y_m: null 時）；2.4 = 2026-12-12 以 dense 稠密點量到的桌面高度（板厚約 2.4–2.9 mm）

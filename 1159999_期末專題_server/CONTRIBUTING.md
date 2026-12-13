@@ -14,6 +14,8 @@ pytest -m parity                 # 與原資料夾 box_001 結果比對（需要
 ```
 
 numpy、PyTorch、gsplat、OpenCV 已在 gs3d 環境中，版本與 CUDA 相關，**不由 pip 依賴自動安裝或升級**（numpy 固定 1.26.4）。
+- 環境的版本寫在 `envs/gs3d.yml`、`envs/colmap.yml`（M6a）。換套件版本時同時改環境檔；
+  `tests/unit/test_environment.py` 會比對已安裝版本與 `envs/gs3d.yml`。
 
 ## 2. 結構與分層
 
@@ -101,6 +103,10 @@ src/gs3d_pipeline/
   - `tests/gpu/`（`@pytest.mark.gpu`）：需要 CUDA。
   - `tests/parity/`（`@pytest.mark.parity`）：與原資料夾 box_001 的結果比對；找不到原資料夾的輸出時自動跳過。
 - 測試只寫入 `tmp_path`，不寫入工作區或專案資料夾。
+- 單元測試用 `tests/conftest.py` 的合成場景 `SCENE`（`unit_scene`）與合成的 board.yaml、rig.yaml，不依賴實際場景
+  （例：box_001.yaml）的數值；實際的 `configs/` 只檢查是否合法（`test_config.py` 的 `test_real_configs_valid`）。
+  實際資料集只用在 parity 測試與使用者驗收，**不為了某個資料集的結果調整程式、參數或文件**。
+- 需要 GPU 的程式在單元測試中改用 CPU（例：把 `pick_device` 換成回傳 `cpu`），GPU 與 CPU 一致另寫在 `tests/gpu/`。
 - 修 bug 時，先寫一個會失敗的測試，再修。
 
 ## 7. 新增一個步驟的清單

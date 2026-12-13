@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import COLMAP_OPTIONS
+from conftest import COLMAP_OPTIONS, SCENE
 from gs3d_pipeline.adapters.colmap import (
     FUSION_PROGRESS_RE,
     PATCH_MATCH_PROGRESS_RE,
@@ -45,7 +45,7 @@ P1 = [2000.0, 2001.0, 1020.0, 760.0, *([0.0] * 8)]
 
 def _settings(project: ProjectPaths, *sets: str, scene_type: str = "object", calibrated: bool = True,
               use_rig: bool = False, vocab: Path | None = None) -> SfmSettings:
-    cfg = load_config(project, "box_001", list(sets)).model
+    cfg = load_config(project, SCENE, list(sets)).model
     return sfm_settings(cfg.pipeline.colmap, colmap=BIN, scene_type=scene_type, calibrated=calibrated,
                         use_rig=use_rig, vocab_tree=vocab)
 
@@ -188,7 +188,7 @@ CROP_PLY = Path("/w/runs/11_dense/box_001/run_d/fused_crop.ply")
 
 
 def _dense(project: ProjectPaths, *sets: str, meshers: list[str] | None = None) -> DenseCommands:
-    dp = load_config(project, "box_001", list(sets)).model.pipeline.dense
+    dp = load_config(project, SCENE, list(sets)).model.pipeline.dense
     return DenseCommands(BIN, dp, DS, WS, CROP_PLY, dp.meshers if meshers is None else meshers)
 
 
@@ -235,6 +235,6 @@ def test_dense_progress_lines() -> None:
 
 
 def test_dense_check_plan_with_fake_colmap(project: ProjectPaths, fake_colmap: Path, tmp_path: Path) -> None:
-    dp = load_config(project, "box_001").model.pipeline.dense
+    dp = load_config(project, SCENE).model.pipeline.dense
     c = DenseCommands(fake_colmap, dp, DS, WS, CROP_PLY, dp.meshers)
     assert check_plan(fake_colmap, c.plan(), tmp_path / "logs") == {}

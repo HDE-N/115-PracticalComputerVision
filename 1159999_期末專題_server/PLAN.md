@@ -2,6 +2,40 @@
 
 > 狀態：**使用者同意（2026-12-12）。M0、M1（核心模組）、M2（前段步驟）、M3（後段步驟）、M4（流程與前端準備）、
 > M5（實驗工具）驗收通過**，細節見第 5.1–5.5 節。網頁檢視器已由使用者確認可正常開啟（M3）。
+> **M6（錄影 / 大資料集）：計劃書使用者同意（2026-12-13：「同意，七項都照建議，先做 M6c」）**，見第 5.6 節。
+> 子階段順序改成 M6c → M6a → M6b（Pi 暫時不能用，M6c 不需要錄影）。
+> **M6c 細節（第 5.7 節）使用者同意（2026-12-13：「同意，四項都照建議，開始寫 M6c」）；驗收通過（2026-12-13：「同意，標成驗收通過」）**。
+> **M6a 細節（第 5.8 節）：使用者同意（2026-12-13：「同意，六項都照建議，開始寫 M6a」）；程式驗收通過（2026-12-13，第 1、2、4 項），
+> 實際錄影待驗（第 3 項，等 Pi 能用時隨 M6b 一起驗收，決定 4）**。2026-12-13 專案檢查後加入第 0 項「共通整理」
+> （影像清單 `images.csv`、板子厚度、單元測試合成場景、拆開 `run()`、環境檔、小項；使用者：「同意，六項都照建議，先寫進 M6a 計劃書」）。
+> - M6a 驗收（2026-12-13，使用者執行；輸出在 `workspace/m6a_*.log`）：
+>   - `bash scripts/check.sh`：第一次 ruff 5 項（`os.replace` 改 `Path.replace`、時間軸圖內部函式綁定迴圈變數、多餘的 `int()`、
+>     兩個測試的 import 排序）與 mypy 2 項（`torchvision` 沒有型別資訊，加進 pyproject 的忽略清單）未過，
+>     修正（只改寫法與設定，數值不變）後全過（447 個單元測試）。
+>   - `pytest -m parity`：20 passed；`pytest -m gpu`：15 passed（含 `test_jpeg_gpu.py` 3 項）。
+>   - `gs3d run preprocess --scene box_001 --no-latest`（run_20261213_224722）：多出 `images.csv`（120 列，`t_s` 有值）；
+>     `images/`、`frames.csv`、`groups.csv`、`checks.json`、`stats.json`、`rejected_p01.jpg` 與 latest（run_20261213_052356）逐位元組相同；
+>     `manifest.json`、`config_used.yaml` 只差 run 名稱、時間、旗標、git commit 與新增的設定項。
+>   - 網頁：不加 `?scene=` 顯示提示，`?scene=box_001` 正常顯示（使用者確認）。
+>   - `find ../1159999_期末專題 -newermt "2026-12-13 14:00"`：沒有結果。
+> - M6c 驗收（2026-12-13，使用者執行；都加 `--no-latest`，latest 不變）：
+>   - `bash scripts/check.sh`：全部通過（395 個單元測試）；`pytest -m parity`、`pytest -m gpu`：沒有失敗。
+>   - `crop: auto`：
+>     - align run_20261213_134724 通過；自動裁切框 x −0.237～+0.685、y −0.030～+0.217、z −0.525～+0.232 m
+>       （桌面點 14,921），`align_check.jpg` 畫出框。
+>     - cleanup run_20261213_134727 通過（用 train 的 align run_20261213_041415 算框，與上面相差 < 1 cm）：
+>       保留 1,940,321 顆（62.2%；手填框 45.9%），不透明區域 PSNR 下降 0.29 dB（手填框 0.10 dB），預估 .splat 62.1 MB；
+>       「裁切框邊界」只警告（x_max 1.12%；手填框也只警告，z_min 1.13%）。
+>     - evaluate run_20261213_135344：物體尺寸未過（觀察紀錄，不修改）。
+>       自動框包住整張桌面，桌上的雜物連成最大的一團（718.7 × 504.3 × 204.5 mm），單一物體模式量的是最大的一團；
+>       盒子是第 2 團，213.3 × 141.3 × 105.4 mm，與手填框相同。
+>       使用者說明：box_001 只用於小規模測試，不為這份資料集做優化。
+>   - 多物體（evaluate run_20261213_134845，`objects=[box]`）：「物體尺寸：box」配到 #1，誤差 1.55% / 0.89% / 0.37%，與 latest 相同；
+>     沒配到的 2 個區域只列出。
+>   - export 裁減（run_20261213_134846，`max_size_mb=20`，輸出到 `workspace/m6c_web`）：
+>     1,432,319 → 625,000 顆，20,000,000 bytes；「裁減到大小上限」警告出現；讀回通過；
+>     不透明區域 PSNR（vs 實拍）cleaned.ply 24.94 dB → .splat 21.32 dB。
+>   - `find ../1159999_期末專題 -newermt "2026-12-13 13:35"`：沒有結果。
 > - M5 驗收（2026-12-13，使用者執行），輸出在 `workspace/m5_*.log`：
 >   - `bash scripts/check.sh`：第一次 ruff 3 項（多餘的 `int(round(...))`、可用 `dict.get` 的寫法、測試 `match=` 中未跳脫的 `.`）
 >     與 mypy 2 項（sfm_sweep 的變數 `m` 先後存字串與 dict）未過，修正（只改寫法與名稱，數值不變）後全過：
@@ -719,6 +753,526 @@ architecture 第 4 節；README 的使用方式；migration（原版沒有 run_p
 - 兩個步驟共用 `--presets`、`--resume`；`--reuse` 只有 train_sweep 支援（sfm_sweep 指定時報錯）。
 - md 比較表的標題與欄名改用本專案的步驟名稱（S8 → sfm、S9 → align、S10 → train），資料列不變。
 - `sweep_state.json` 每組多記 `pid`（子行程），與 run 的 manifest 對照；原版的 sweep run 沒有這個欄位，接續時照樣可讀。
+
+### 5.6 M6 計劃書（2026-12-13，**使用者同意**；M6c 先做，細節見第 5.7 節）
+
+**目標**：拍攝方式改成錄影，拍桌上所有物體。伺服器從錄影挑出清晰的影格，完成 ingest → export 的完整流程。
+時間不限，只求成果最好。現有的 Pi「組」資料（box_001）照舊可用，結果不能改變（既有 parity 全部要通過）。
+
+**現況**（2026-12-13 檢查）
+- 伺服器上還沒有任何錄影資料。
+- Pi 端錄影在 Pi 專案 P3 完成：2026-12-13 伺服器檢查通過（commit 12a26ba），待 Pi 實機驗收（`../1159999_期末專題_pi/PLAN.md` 第 8 節）。
+- 已有、可以沿用：
+  - sfm 的「自產配對清單 + `matches_importer`」與 `vocab_tree_matcher`（迴路偵測）；
+  - 訓練設定組的 `steps_scaler`（gsplat `--steps-scaler`）；
+  - `doctor` 已檢查 ffmpeg；gs3d 環境有 imageio-ffmpeg、scipy。
+- gsplat 的測試視角固定是「影像名稱排序後，索引 % test_every == 0」（`examples/datasets/colmap.py`），沒有參數可指定清單。
+
+**分成三個子階段**（各自驗收，通過後才做下一個）
+
+| 子階段 | 內容 | 驗收資料 |
+|--------|------|----------|
+| M6a 錄影與匯入 | ingest 錄影模式（多個片段）、preprocess 挑影格 | Pi 專案 P3 錄的測試錄影 |
+| M6b 位姿與訓練 | sfm 依時間配對 + 迴路偵測、align 相機間距檢查、train 步數縮放與整段留出測試 | 第一份正式錄影（繞桌 3 圈以上） |
+| M6c 清理、量測、匯出 | cleanup `crop: auto`、evaluate 多物體量測、export 超過大小上限時裁減 | 先用 box_001（第 5.7 節）；多物體的實際驗收等第一份正式錄影 |
+
+- 2026-12-13 使用者決定：Pi 暫時不能用，**先做 M6c**，順序改成 M6c → M6a → M6b。
+
+#### M6a 錄影與匯入
+
+**1. 錄影來源**（2026-12-13 使用者決定）：Pi 端程式單獨放在 `../1159999_期末專題_pi/`，以一個網頁整合拍照、標定、錄影、串流、檔案管理。
+- 一個片段最多 1 分鐘，自動切換；一次錄影是一個 session，含多個片段。
+- 格式以 Pi 專案 PLAN.md 第 2.2、8.3 節為準（P3 已實作）：
+  ```
+  <session>/
+  ├── session.json             mode: video、scene、profile、segment_s、t0_ns、clock（v4l2_buffer 或 monotonic）與檢查結果、
+  │                            相機（by-path、解析度、fps）與控制項讀回、開始時的標定狀態
+  ├── seg_0001/
+  │   ├── cam0.mjpeg、cam1.mjpeg   原始 JPEG 依序相接（EOI 之後補的 0 保留）
+  │   ├── cam0.csv、cam1.csv       frame,t_ns,t_read_ns,offset,bytes（t_ns 是採用的時間戳，兩台同一個時鐘）
+  │   ├── segment.json             各台影格數、fps、掉幀、最大間隔、和上一段的間隔、佇列滿丟掉的張數、重新連線；
+  │   │                            最高溫度、電壓旗標；結束原因（segment_end / stopped / disk_low / write_error）
+  │   └── SHA256SUMS               本片段各檔（路徑相對於片段資料夾）
+  ├── seg_0002/ …
+  ├── notes.txt
+  └── session_summary.json         片段數、總長、各台統計、停止原因
+  ```
+- 片段沒有 `segment.json` 表示沒有正常結束（例：斷電）；以 CSV 中 offset + bytes 不超過檔案長度的列為準。
+- 使用者可以在 Pi 上刪除單一片段，所以片段編號可能不連續。
+- Pi 端的掉幀算法：相鄰間隔 > 1.5 T 時，掉幀數 = round(間隔 / T) − 1；比例 = 掉幀數 / (影格數 + 掉幀數)。
+- 資料量估計：2048×1536、30 fps、兩台，約 16 MB/s，10 分鐘約 10 GB、36,000 個影格。
+
+**2. ingest 錄影模式**（`session.json` 的 `mode: video` 時）
+- 匯入方式同現在：硬連結到 `data/raw/`（`.mjpeg`、`.csv` 與 json，不拆檔）。
+  - 依各片段的 `SHA256SUMS` 驗證傳輸；依索引逐張檢查影格（大小、JPEG 結構、解碼）。
+- 片段：依時間戳串起所有片段；片段之間有空檔（使用者刪除片段，或停止後再錄）時照常匯入，記錄空檔長度。
+  沒有 `segment.json` 的片段照常匯入（只用完整的列），列為警告。
+- 新增的檢查：
+  - 時間戳遞增；
+  - 實際 fps；
+  - 掉幀比例（算法同 Pi 端）；
+  - 兩台錄影時間重疊的比例；
+  - 解析度、對焦與標定相同（同現在）。
+- 輸出：`manifest.csv` 多兩欄 `segment`、`t_s`（相對於錄影開始的秒數），沒有 `groups.csv`；縮圖總覽改成每 N 秒一張。
+
+**3. preprocess 挑影格**（錄影模式取代「整組剔除」與「與上一組比較」）
+1. 每台相機依時間切成小窗（預設 0.25 秒），每窗挑最清晰的一張（縮圖上的 Laplacian 變異數）。
+2. 和同一台上一張保留的影格比，畫面差異太小的不要（相機停著不動時，只留最清晰的一張）。
+3. 清晰度低於「前後 10 秒的中位數 × 比例」的不要：用局部中位數，光線或畫面內容改變時也不會誤判。
+4. 保留張數超過上限（預設每台 1500 張）時，自動加大小窗。
+- 輸出：`images/cam{i}/<時間 ms>.jpg`（依索引從 `.mjpeg` 切出的原始 bytes，不重新壓縮）與 `frames.csv`
+  （每張的片段、時間、清晰度、選 / 不選與原因）。
+- 新增檢查：
+  - 每台保留張數 ≥ 下限；
+  - 時間覆蓋：連續 N 秒以上沒有保留影格時只警告，代表那段太模糊。
+
+#### M6b 位姿與訓練
+
+**4. sfm**
+- 配對：影像數 ≤ `exhaustive_max_images`（預設 400）時照舊用 exhaustive，box_001 不變；超過時改用依時間配對。
+  - 依時間配對用自產清單 + `matches_importer`：同一台前後 N 張；兩台之間時間差 ≤ 視窗的影格。
+  - 再加 `vocab_tree_matcher` 做迴路偵測，接上繞圈回到起點的部分。
+- COLMAP 4.2.1 的詞彙樹格式與官方下載位置，實作前先查官方文件，並請使用者執行 `colmap vocab_tree_matcher -h` 確認。
+- 固定內參、不使用 rig（兩台沒有硬體同步）；mapper 維持 incremental，影像多時較慢，但時間不限。
+
+**5. align**
+- 相機間距檢查只比「兩台時間差 ≤ `baseline_pair_max_dt_ms`（預設 5 ms）」的影格對：錄影時兩台不同步，而且相機在移動。
+- 其他不變；偵測 ChArUco 的影像上限 `max_images` 改成依時間平均取樣。
+
+**6. train**
+- 步數：`max(max_steps, steps_per_image × 訓練影像數)`，換算成 `--steps-scaler`，增密排程跟著縮放；上限 `max_steps_scaler`。
+  - 預設 `steps_per_image` 讓 box_001 不變（105 張時仍是 30000 步）。
+  - 估計：2000 張、每張 200 步，約 40 萬步，訓練約 6 小時（以 box_001 每 30000 步 27 分鐘推估）。
+- 測試視角（決定 4）：錄影模式改成整段留出，例如每 30 秒取 1 秒；前後各 0.5 秒的影格也不拿來訓練，避免和測試影格幾乎相同。
+  - gsplat 不能指定測試清單：train 另建一份訓練資料夾（影像硬連結），依新的檔名順序，讓測試影格剛好落在 `% test_every == 0` 的位置。
+  - 新的檔名寫回模型的 images.bin。gsplat 不需修改，它算出的指標就是整段留出的指標。
+  - 測試清單寫進 train run（`test_views.txt`）。cleanup、export、train_sweep、dense 都從 train run 讀這份清單，取代「每 N 張取 1 張」。
+  - 照片模式（box_001）不變。
+
+#### M6c 清理、量測、匯出
+
+**7. cleanup `crop: auto`**
+- 用 align 後的稀疏點，找 y ≈ 0 的點（桌面與板子），取 xz 的範圍（百分位）外擴，作為裁切方框。
+- 高度上限取桌面以上稀疏點的高百分位再外擴。
+- 結果畫在檢查圖上，給使用者確認；手填方框照舊可用，場景檔寫 `crop: auto` 才啟用。
+
+**8. evaluate 多物體量測**
+- 量所有高於桌面的連通區域，依大小列出，而不是只量最大的一團。每個區域用 minAreaRect 與百分位求長、寬、高。
+- 場景檔新增 `measured.objects: [{name, dims_mm}]`。用最佳配對（scipy `linear_sum_assignment`）對上量到的物體，逐一檢查誤差（門檻同現在 3%）。
+- 檢查圖上標每個物體的編號與名稱。
+- 舊的 `measured.object_dims_mm`（只量最大的一個）照舊可用，box_001 結果不變。
+- dense 這次不改：仍然只量最大的物體。
+
+**9. export 超過大小上限時**
+- 依重要度（現有排序）只保留到上限內的高斯數。記錄捨棄比例，並用現有的「.splat vs .ply」渲染比較記錄損失。
+- 門檻不變（< 100 MB）；裁減時另加一項只警告的檢查。
+- 保留 SH 的壓縮格式不在 M6 做（決定 6）。
+
+**共通**
+- 新的參數與檢查全部寫在 `params.yaml` 與 schema。錄影模式才用到的鍵，照片模式不讀。
+- 場景範本 `_template_tabletop.yaml` 更新：錄影用的覆寫、`measured.objects`、`crop` 的兩種寫法。
+- 文件：各步驟的 docs、data_contracts（錄影 session 格式、`frames.csv`、`test_views.txt`）、README、migration、CHANGELOG。
+- 測試：
+  - 單元測試用合成資料：小張 JPEG 相接成 `.mjpeg` + 索引 CSV（多個片段、片段空檔、未正常結束的片段）、配對清單、
+    資料夾重新命名、crop auto、多物體配對、裁減。
+  - 既有 parity 全部要通過，證明 box_001 不變。
+  - 錄影的實際驗收由使用者執行，不再安排手動中斷測試。
+
+**使用者驗收**（每個子階段）
+- `bash scripts/check.sh`、`pytest -m parity`、`pytest -m gpu` 全過。
+- M6a：Pi 專案 P3 的測試錄影（多個片段）傳到伺服器後，執行 `gs3d run ingest`、`gs3d run preprocess`：
+  檢查全過；看縮圖總覽與挑出的影格是否清晰。
+- M6b：第一份正式錄影執行 `gs3d pipeline run --to train`：
+  - sfm 註冊率與重投影誤差達門檻；
+  - align 尺度誤差達門檻；
+  - 記錄訓練時間與整段留出的測試指標。
+- M6c：`gs3d pipeline run --from cleanup`：逐一列出各物體的尺寸誤差；網頁可以正常開啟。
+
+**需要使用者決定**（建議值寫在前面）
+1. **分成 M6a / M6b / M6c 三個子階段**：建議分開，每個都先驗收。也可以一次做完再驗收，但錄影資料的問題會到最後才發現。
+2. **錄影格式**：已由使用者決定（Pi 專案 PLAN.md 第 4 節決定 1：每台每個片段一個 `.mjpeg` + 索引 CSV；欄位見第 8.3 節）。
+3. **新的門檻**（不是改既有門檻，而是錄影模式新增的；建議值）：
+   - ingest：每台實際 fps ≥ 24（同 S1 門檻）；掉幀比例 ≤ 1%（同 Pi 專案 P3 驗收，2026-12-13 使用者決定）；兩台錄影時間重疊 ≥ 95%。
+   - preprocess：每台保留 ≥ 200 張；超過 5 秒沒有保留影格只警告。
+   - export 裁減：只警告。
+4. **測試視角**：
+   - 建議：錄影模式整段留出（每 30 秒取 1 秒，前後 0.5 秒不訓練）。分數會比每 N 張取 1 張低，但比較誠實。
+   - 另一個選項：維持每 N 張取 1 張，與 box_001 可比，但相鄰影格幾乎相同，分數會偏高。
+5. **train 的門檻與步數**（錄影場景用範本的覆寫，`params.yaml` 預設值不改）：
+   - 訓練時間：建議錄影場景改成只警告（時間不限）。
+   - PSNR：建議先維持 25 dB，看到第一份錄影的結果後再由你決定。
+   - 步數：建議 `steps_per_image` 200、`max_steps_scaler` 20（最多 60 萬步，約 9 小時）。
+6. **網頁格式**：建議 M6 只做「依重要度裁到上限內」；保留 SH 的壓縮格式（要換格式或檢視器）之後再說。
+7. **多物體量測的判定**：
+   - 建議：場景檔列出的物體都要配對到且誤差 < 3% 才算通過；多量到的區域（雜物、碎片）只列出。
+   - 另一個選項：只列出、全部只警告。
+
+**使用者的決定**（2026-12-13：「同意，七項都照建議，先做 M6c」）
+1. 分成 M6a / M6b / M6c 三個子階段，各自驗收；順序改成 **M6c → M6a → M6b**。
+2. 錄影格式依 Pi 專案（已決定）。
+3. 錄影模式新增的門檻照建議值：fps ≥ 24、掉幀 ≤ 1%、重疊 ≥ 95%、每台保留 ≥ 200 張、5 秒沒有保留影格只警告、export 裁減只警告。
+4. 錄影模式的測試視角整段留出（每 30 秒取 1 秒，前後 0.5 秒不訓練）。
+5. 錄影場景：訓練時間只警告、PSNR 先維持 25 dB、`steps_per_image` 200、`max_steps_scaler` 20。
+6. 網頁格式只做「依重要度裁到上限內」。
+7. 多物體：列出的物體都要配對到且誤差 < 3%；多量到的區域只列出。
+
+### 5.7 M6c 細節（2026-12-13，**使用者同意；驗收通過**，結果見開頭狀態列）
+
+**目標**：做第 5.6 節第 7–9 項。三項都先用 box_001 驗收；多物體的實際驗收等第一份正式錄影（M6b 之後補做）。
+box_001 的場景檔不改（手填 crop、`object_dims_mm`），所有 parity 結果不變。
+
+**1. `crop: auto`**
+- 場景檔的 `crop` 可以寫方框（現在的寫法）或 `auto`。`auto` 只能搭配 `align.mode: charuco`（schema 檢查）。
+- 計算（`core/crop.py` 的 `auto_crop`，純函式，沒有隨機）：輸入是 align 後的稀疏點（公尺、Y 朝上、板面 y = 0）。
+  1. 桌面點：|y| ≤ `table_band_m` 的點（桌面與板子）。少於 `min_table_points` 時報錯，請改用手填方框。
+  2. x、z 範圍：桌面點的 `xz_percentile` 百分位，外擴 `xz_margin_m`。
+  3. 高度上限：x、z 在範圍內、y 在 (`table_band_m`, `max_height_m`] 之間的點，取 `height_percentile` 百分位，
+     再加 `height_margin_m`。沒有這種點時用 `max_height_m`。高於 `max_height_m` 的點不用（天花板、燈）。
+  4. y 下限固定 `y_min_m`（−0.03，同 box_001 與範本：3DGS 常把桌面重建在 y = −1~−2 cm）。
+- **誰來算**：用到 crop 的步驟都從同一個 align run 的稀疏點算，結果相同。
+  - align、train、train_sweep、cleanup、dense 共用 `steps/_runs.py` 的 `crop_of`；evaluate 用 cleanup stats.json 記錄的 crop。
+  - 好處：舊的 align run 不用重跑，也能用 `crop: auto`。
+- **記錄與確認**：
+  - align：log 印出自動裁切框與點數；stats.json 記 `crop` 與 `crop_auto`（各步驟的點數、百分位結果）；
+    `align_check.jpg` 畫出這個框（現在已經畫場景的 crop）。
+  - train、train_sweep、cleanup、dense 的 stats.json 記錄實際使用的 crop 與來源（`scene` / `auto`）。`cleanup_check.jpg` 已經畫 crop。
+- 不新增檢查。物體被切到時，由 cleanup 既有的「裁切框邊界」（只警告）發現。
+  桌面沒有紋理時，桌面點只剩板子附近，框會太小；此時改用手填方框（寫進範本的說明）。
+- 新參數（`params.yaml` 新區段 `crop_auto:`，不是門檻；建議值）：
+  `table_band_m` 0.01、`min_table_points` 200、`xz_percentile` [1, 99]、`xz_margin_m` 0.05、
+  `max_height_m` 1.0、`height_percentile` 99、`height_margin_m` 0.05、`y_min_m` −0.03。
+
+**2. evaluate 多物體量測**
+- 場景檔新增 `measured.objects: [{name, dims_mm}]`。名稱不可重複；和 `object_dims_mm` 只能擇一（schema 檢查）。
+  - 只寫 `object_dims_mm`，或兩者都沒寫：同現在，box_001 結果不變。
+- `objects` 模式：
+  - 候選 = 所有 ≥ 100 顆高斯的連通區域（不受 `list_components` 限制），全部列在 log 與 `components.csv`。
+  - 配對成本 = 兩邊各自由大到小排序後，三邊誤差的最大值（%）。
+    用 scipy `linear_sum_assignment` 求總成本最小的配對（`core/measure.py` 的 `match_objects`）。
+  - 每個物體一項檢查「物體尺寸：<名稱>」：配對到且最大誤差 ≤ `max_dim_err_pct`（3%）才通過。
+    候選比物體少時，沒配到的物體不通過。多出來的區域只列出（決定 7）。
+  - 輸出：
+    - `components.csv` 加 `name`、`err_pct_max` 欄；`metrics.json` 加 `objects`；`summary.md` 加「各物體」表；
+    - 目標達成表的「物體尺寸誤差」改成所有物體的最大誤差與配對數。
+  - `measure_check.jpg`：配對到的區域畫綠框與編號 #n。
+    OpenCV 的 `putText` 不能畫中文，所以圖上只畫編號；編號與名稱的對照寫在 `summary.md`、`components.csv`
+    （第 5.6 節原寫「標名稱」，改成這樣）。
+  - 側視圖、物體周圍的桌面高度仍以最大的一團為準。
+    `metrics.json` 的 `object` 不變，網頁仍只顯示它（網頁顯示多物體不在 M6 範圍）。
+- 物體之間要隔開約 2 cm 以上（俯視格點 5 mm + 閉運算），否則會連成一團、配對失敗；寫進範本的 `capture_plan`。
+
+**3. export 超過大小上限時裁減**
+- 新參數 `export.trim_to_max_size: true`。
+- .splat 會超過 `max_size_mb` 時，依重要度排序保留前 ⌊`max_size_mb` × 10⁶ / 32⌋ 顆。
+  `sort_by_importance: false` 時不裁減（同現在：大小檢查不通過），log 說明原因。
+- 新增只警告的檢查「裁減到大小上限」：捨棄的顆數與比例（決定 3）。
+- 讀回驗證改成和保留的部分比較。渲染比較照舊用 `cleaned.ply`（未裁減）vs `.splat`，差異包含裁減的損失，記在 stats.json 的 `render_compare`。
+- stats.json 加 `trim`（裁減前後顆數、捨棄比例）；網頁設定 json 的 `n_gaussians` 是裁減後的顆數。
+- box_001 的 .splat 45.8 MB，不會觸發，結果不變。
+
+**模組**
+- 新增 `core/crop.py`（`auto_crop`）。
+- `core/measure.py`：加 `match_objects`；`draw_check` 加參數 `matched`（配對到的區域編號，預設 None = 同現在）。
+- `core/splat.py`：加 `trim_count(n, max_mb)`（保留顆數）。
+- `config/schema.py`：`crop` 接受 `"auto"`、`MeasuredObject`、`CropAutoParams`、`ExportParams.trim_to_max_size`。
+- `steps/_runs.py`：`crop_of`。
+- 步驟：align、train、train_sweep、cleanup、dense、evaluate、export（只改讀 crop 的地方與上面的功能）。
+- 設定：`params.yaml`（`crop_auto`、`export.trim_to_max_size`）、`_template_tabletop.yaml`（`crop` 的兩種寫法、`measured.objects`、物體間距）。
+- 文件：`docs/steps/` 的 align、train、cleanup、dense、evaluate、export，`data_contracts.md`、README、CHANGELOG。
+
+**測試**
+- 單元測試（合成資料）：
+  - `auto_crop`：桌面 + 盒子 + 牆 + 天花板的點，框要包住盒子、不含牆與天花板；桌面點不足時報錯。
+  - schema：`crop: auto`；`auto` + `align.mode: none` 報錯；`objects` 與 `object_dims_mm` 同時寫報錯；名稱重複報錯。
+  - `match_objects`：兩個物體順序對調、候選不足、多出雜物。
+  - evaluate：合成兩個盒子的 PLY，`objects` 模式兩項檢查都通過；尺寸寫錯時不通過。
+  - export：合成高斯、很小的 `max_size_mb`，裁減後大小 ≤ 上限、讀回通過、警告有出現；`sort_by_importance: false` 時不裁減。
+- 既有 parity 全部要通過（box_001 不變）。
+
+**使用者驗收（box_001）**
+1. `bash scripts/check.sh`、`pytest -m parity`、`pytest -m gpu` 全過。
+2. `crop: auto`（都加 `--no-latest`，latest 不變）：
+   - `gs3d run align --scene box_001 --set scene.crop=auto --no-latest`：看 `align_check.jpg` 的自動裁切框是否包住桌上的盒子與板子。
+   - `gs3d run cleanup --scene box_001 --set scene.crop=auto --no-latest`：「裁切框邊界」通過；看 `cleanup_check.jpg`。
+   - `gs3d run evaluate --scene box_001 --input-run <上一步的 cleanup run> --set scene.crop=auto --no-latest`：
+     物體尺寸通過，與目前 latest 的量測相近。
+3. 多物體（單一物體寫成清單）：
+   `gs3d run evaluate --scene box_001 --no-latest --set scene.measured.object_dims_mm=null --set 'scene.measured.objects=[{name: box, dims_mm: [210, 140, 105]}]'`：
+   「物體尺寸：box」通過，誤差與目前 latest 相同。
+4. export 裁減（輸出到另一個資料夾，不動 `web/assets/`）：
+   `gs3d run export --scene box_001 --no-latest --set params.export.max_size_mb=20 --set params.export.web_dir=workspace/m6c_web --set params.export.site=false`：
+   .splat ≤ 20 MB、出現「裁減到大小上限」警告、讀回通過、log 列出渲染比較。
+5. 原資料夾沒有被寫入（`find -newer`）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **自動裁切框由誰算**：
+   - 建議：各步驟從 align run 的稀疏點各自算（純函式，結果相同），舊的 align run 也能用。
+   - 另一個選項：只在 align 算一次、寫進 `alignment.json`，其他步驟讀它；之前的 align run 要重跑才能用 `auto`。
+2. **`crop_auto` 的參數**：照上面的建議值。
+3. **檢查圖只畫編號**（OpenCV 不能畫中文），名稱對照寫在 `summary.md`。
+4. **驗收**：照上面的 5 步，都用 box_001、`--no-latest`，約 10 分鐘（align、cleanup 用 GPU 渲染比較）。
+
+**使用者的決定**（2026-12-13：「同意，四項都照建議，開始寫 M6c」）
+1. 自動裁切框由各步驟從 align run 的稀疏點各自算。
+2. `crop_auto` 用上面的建議值。
+3. 檢查圖只畫編號，名稱對照寫在 `summary.md`、`components.csv`。
+4. 驗收照上面的 5 步。
+
+**撰寫時補充的細節**（不影響上面的行為）
+- 新功能只在使用時才加鍵或欄位（`crop_auto`、`objects`、`trim`、`components.csv` 的 `name, err_pct_max`），
+  手填方框、`object_dims_mm`、沒有裁減時，所有輸出與原版相同（parity 比對鍵名）。
+- align 以 `crop: auto` 執行但桌面點不足時只警告（align 本身的結果沒有問題），之後用到 crop 的步驟才停止。
+- train 在訓練前先算裁切框，算不出來時不開始訓練（不浪費訓練時間）。
+- `max_size_mb` 小到連一顆都放不下（< 32 bytes）時不裁減。
+- 既有單元測試 `test_export_fails_size_keeps_web` 測的是「大小檢查不通過」，改成加 `trim_to_max_size=false`。
+
+### 5.8 M6a 細節（2026-12-13，**使用者同意；程式驗收通過，實際錄影待驗**）
+
+**目標**：
+- 先做第 0 項「共通整理」：2026-12-13 專案檢查發現的 6 個問題（使用者：「同意，六項都照建議，先寫進 M6a 計劃書」）。
+- 再做第 5.6 節第 1–3 項：ingest 讀 Pi 錄影 session，preprocess 從錄影挑出清晰的影格，輸出給 sfm。
+- 照片模式（`session.json` 的 `mode: scene`，box_001）的輸出不變，既有 parity 全部要通過；
+  例外只有第 0.6 項的網頁一行（決定 6）。
+
+**現況**（2026-12-13 檢查）
+- Pi 端錄影格式以 Pi 專案 PLAN.md 第 8.3 節與 `pi_rig/recorder.py` 為準：
+  - `session.json`：`mode: "video"`、`t0_ns`、`segment_s`、`clock`、`cameras[].id / device / opened_size`、
+    `controls.cam<i>.readback`（含 `focus_absolute`）、`stream`（width、height、fps）、`profile`；
+  - `seg_NNNN/cam<i>.csv`：`frame,t_ns,t_read_ns,offset,bytes`；
+  - `segment.json` 的 `cameras.cam<i>`：frames、fps、drops、drop_ratio、max_gap_ms、gap_from_prev_ms、non_increasing；
+  - `SHA256SUMS` 每個片段一份（路徑相對於片段資料夾），和 `segment.json` 一起在片段結束時寫入。
+- 伺服器還沒有錄影資料；Pi 暫時不能用。
+- gs3d 環境的 torchvision 0.26（cu128）內含 nvJPEG：`torchvision.io.decode_jpeg(list, device="cuda")` 可以在 GPU 上批次解碼。
+- 錄影不需要 ffmpeg：Pi 保存原始 JPEG 與索引，直接依索引切出 bytes。第 3 節預定的 `adapters/ffmpeg.py` 不做。
+- 專案檢查（2026-12-13）的結果：
+  - 程式碼沒有寫死 box_001。
+  - 下游靠「組」與檔名辨認影像：sfm 用檔名主幹（`group_00001`）把兩台配成組；align 依組比相機間距；
+    train 依檔名排序每 8 張取 1 張當測試視角。錄影時兩台的檔名不會相同，這些都接不上。
+  - 新場景範本帶著 box_001 量到的桌面高度；單元測試用真的 `configs/scenes/box_001.yaml`；
+    ingest 約 300 行、preprocess 約 150 行的 `run()` 難以單獨測試；沒有環境檔；網頁沒有指定場景時載入 box_001。
+
+**0. 共通整理**（先做；照片模式的輸出不變）
+
+0.1 **不分模式的影像清單 `images.csv`**
+- preprocess 在兩種模式都輸出 `images.csv`（run 資料夾根目錄），每張保留的影像一列，依 `file` 排序：
+  | 欄位 | 照片模式 | 錄影模式 |
+  |------|----------|----------|
+  | `file` | `cam0/group_00001.jpg`（相對於 `images/`，也是 COLMAP 的影像名稱） | `cam0/000123456.jpg` |
+  | `cam` | 相機編號 | 相機編號 |
+  | `t_s` | `manifest.csv` 的 `t_wall` − 全部影像中最早的 `t_wall`（秒）；沒有 `t_wall` 時空白 | 相對於 `session.json` 的 `t0_ns` 的秒數 |
+  | `group` | 組名 | 空白 |
+  | `segment`、`frame` | 空白 | 片段編號、片段內序號 |
+- 新增 `core/image_table.py`：
+  - `ImageRow`（dataclass）、`save_table`；
+  - `load_table(run_dir)`：讀 `images.csv`。沒有這個檔時（從原資料夾匯入的 run、M6a 之前的 run），依 `images/cam<i>/<名稱>.jpg` 重建：
+    `group` = 檔名主幹，`t_s` 空白；結果和現在依檔名判斷相同。
+  - `groups(rows)` → `{組名: {相機: file}}`；`by_cam(rows)`。
+- 下游改讀這份清單，不再從檔名推斷：
+  - M6a：sfm 的「組」（rig 檢查、sequential 配對清單、log 與 stats 的組數）改用 `groups(load_table(...))`。
+    sfm 把清單存一份到自己的 run，給 align、train 沿上游讀。照片模式結果不變。
+    - 檔名用 `input_images.csv`（實作時發現 sfm 原本就輸出 `images.csv`，是每張影像的註冊結果，格式不同，沿用原版不改名）。
+  - M6b：align（相機間距：照片依組，錄影依 `t_s` 時間差）、train（錄影的整段留出）、`core/views.py` 改讀這份清單。
+    錄影模式不再需要另一套「依檔名」的程式。
+- 照片模式只多一個 `images.csv` 檔，既有檔案與 stats 鍵不變（parity 比對的是既有檔案與鍵）。
+
+0.2 **板子厚度放在 `board.yaml`**（範本不再帶 box_001 量到的桌面高度）
+- `board.yaml` 新增 `thickness_mm`（板子厚度，選填，預設 0）；本專案的板子填 2.4
+  （CLAUDE.md 第 3 節：box_001 的 dense 量到桌面比板面低約 2.4 mm，即板子厚度）。
+- `params.evaluate.table_y_m` 改成可以是 `null`（新預設）：
+  - `null`：`align.mode: charuco` 時桌面高度 = −`thickness_mm` / 1000（板子平放在桌上）；`mode: none` 時 = 0。
+  - 寫數值時照舊用該數值。
+- evaluate 與 dense 用同一個函式取得桌面高度（`steps/_runs.py` 的 `table_y_of`），log 註明來源（場景檔 / 板子厚度）。
+- box_001 場景檔保留自己的 `table_y_m: -0.0024`，結果不變。
+- 範本移除 `evaluate.table_y_m` 的覆寫，改成說明「桌面高度由 board.yaml 的板子厚度決定」。
+- 只改說明文字、數值不變：`crop_auto.y_min_m` 與範本 crop 註解中「同 box_001」的字樣，改成一般理由（3DGS 常把桌面重建在桌面下 1–2 cm）。
+
+0.3 **單元測試改用合成場景**
+- `tests/conftest.py` 的 `project`：`configs/scenes/` 不再複製真的場景檔，改寫一個合成場景 `unit_scene.yaml`
+  （數值寫在 conftest，配合合成資料，和 `configs/scenes/` 無關）。
+- 單元測試中約 86 處 `box_001` 改用 conftest 的常數 `SCENE`。
+- `params.yaml`、`pipeline.yaml` 照舊複製真的檔案：單元測試要驗證程式的預設設定。
+- parity 測試照舊用 box_001（它就是和原資料夾的 box_001 比較）。
+
+0.4 **拆開過長的 `run()`**
+- M6a：ingest、preprocess 的照片模式拆成小函式（讀來源、檢查、匯入、逐組整理、門檻、stats），行為不變，由 parity 驗證。
+  錄影模式一開始就寫成小函式。
+- 其他步驟（sfm、align、train、dense…）等到要修改時再拆（M6b 會改到 sfm、align、train）。
+
+0.5 **環境檔**
+- 新增 `envs/gs3d.yml`（conda：Python 3.12；pip 套件與版本）與 `envs/colmap.yml`（COLMAP 4.2.1，conda-forge）。
+  - 版本以目前環境實際安裝的為準：Claude 讀 site-packages 的 dist-info（唯讀）。
+  - gsplat 不在套件庫：文件寫明從 `~/gsplat` 的 commit 937e299 安裝。
+- 新增單元測試 `test_environment.py`：已安裝的版本與 `envs/gs3d.yml` 不同時不通過，並列出差異（換機器或升級套件時會提醒更新環境檔）。
+- README 的安裝說明改成用這兩個檔建立環境。
+
+0.6 **小項**
+- `pyproject.toml`：ruff 的 `src` 移除不存在的 `tools`。
+- `.gitignore` 加 `*.egg-info/`（`pip install -e` 產生）。
+- 網頁 `web/index.html`：`<meta name="default-scene">` 改成空白；沒有 `?scene=` 也沒有預設場景時，顯示「請在網址加 ?scene=<名稱>」，
+  不再載入 box_001。
+  - export 產生 `site/` 時照舊把 meta 改成該場景，部署的網站行為不變。
+  - 但 `site/index.html` 的 JS 會和原版不同：預設場景這一行，加上「沒有場景時顯示提示」的一行（site/ 的 meta 一定有場景，這行不會執行）。
+    parity「`site/index.html` 逐位元組相同」要改成「把這兩行換回原版後逐位元組相同」（決定 6）。
+
+**1. ingest 錄影模式**（`session.json` 的 `mode: video`；`mode: scene` 走現在的程式，不變）
+- 匯入：沿用現在的「只增不刪」規劃與硬連結（`.mjpeg`、`.csv`、json、`SHA256SUMS` 原樣連結，不拆檔），
+  衝突整批停止、session 層級 json 的舊版移到 `_history/`，規則同照片模式。
+- 片段：`seg_*` 資料夾依編號排序。編號可以不連續（使用者在 Pi 上刪了片段）。
+- 逐片段、逐台檢查：
+  1. `SHA256SUMS`：片段有 `segment.json` 就要有 `SHA256SUMS`，而且全部相符。
+     沒有 `segment.json` 的片段（沒有正常結束）沒有 `SHA256SUMS`，照常匯入，列為警告。
+  2. 索引：CSV 每列 offset + bytes ≤ `.mjpeg` 長度；超過的列（斷電時最後幾張）不用，記錄張數。
+     相鄰兩列要首尾相接（下一張的 offset = 上一張的 offset + bytes），中間不能有空洞或重疊。
+  3. 影格數和 `segment.json` 記錄的相同（有 `segment.json` 時）。
+  4. 每張影格：
+     - JPEG 結構：開頭 SOI、有 EOI、EOI 之後只有 0（同照片模式的 `analyze_image` 規則）；
+     - 解碼：**GPU 批次解碼**（nvJPEG），尺寸 = session 的解析度。
+       GPU 解碼失敗的批次逐張重試，找出壞的那張；GPU 不能用時改用 CPU（OpenCV），記錄在 stats.json。
+- 時間（用 CSV 的 `t_ns`，兩台同一個時鐘）：
+  - 每台的時間戳遞增；
+  - 每台每個片段的實際 fps =（影格數 − 1）/（最後一張 − 第一張）；
+  - 掉幀：算法同 Pi 端（相鄰間隔 > 1.5 T 時，掉幀數 = round(間隔 / T) − 1；比例 = 掉幀數 /（影格數 + 掉幀數）；T = 1 / `stream.fps`）。
+    相鄰編號的片段之間照樣算；編號不連續的地方記為「空檔」，不算掉幀。
+  - 兩台時間重疊比例 = 兩台都在錄的時間 / 任一台在錄的時間（空檔不算在錄）。
+- 對焦、解析度與標定的比對同照片模式；對焦讀回改讀 `session.json` 的 `controls.cam<i>.readback.focus_absolute`。
+- 檢查（門檻是第 5.6 節決定 3 已同意的值）：
+  - 影像檔案完整（索引、JPEG 結構、解碼、解析度）：不通過就停止；
+  - 與 Pi 端 `SHA256SUMS` 比對、匯入後驗證：同照片模式；
+  - 時間戳遞增；
+  - 每台每個片段 fps ≥ 24；
+  - 每台掉幀比例 ≤ 1%；
+  - 兩台時間重疊 ≥ 95%；
+  - 只警告：沒有正常結束的片段、索引超過檔案長度而不用的影格、片段之間的空檔、`clock` 不是 `v4l2_buffer`、
+    電壓 / 降頻旗標（`segment.json` 的 `throttled_seen`）、`session_summary.json` 不存在；
+  - 解析度、對焦、設定檔與標定相同：同照片模式（`require_calib_match`）。
+- 輸出：
+  - `manifest.csv`：每張影格一列，錄影專用欄位
+    `segment, cam, frame, t_ns, t_s, offset, bytes, pad_bytes, status, reason, width, height`
+    （`t_s` = 相對於 `session.json` 的 `t0_ns` 的秒數）。第 5.6 節原寫「多兩欄」，照片模式的欄位（組、重拍、時間差）在錄影沒有意義，改成這樣。
+  - `segments.csv`：每片段每台一列（影格數、fps、掉幀、最大間隔、和上一段的間隔、是否正常結束、不用的影格數）。
+    取代照片模式的 `groups.csv`。
+  - 縮圖總覽：每 `contact_every_s`（10 秒）一列，兩台並排，標時間（沿用 `core/plots.py` 的 `draw_contact_sheets`）。
+  - stats.json：`mode: "video"`、片段數、總長、每台影格數 / fps / 掉幀、重疊比例、空檔、時鐘、解碼裝置。
+- 時間估計（10 分鐘、兩台、約 10 GB、36,000 張）：SHA-256 約 10–20 秒（8 個執行緒）；GPU 解碼約 1 分鐘（以讀檔速度為準）。
+
+**2. preprocess 挑影格**（ingest stats 的 `mode: video` 時；照片模式不變）
+1. **量測**每台每張有效影格（GPU 批次解碼）：
+   - 轉灰階、縮到 `thumb_width`（640，同照片模式）算 Laplacian 變異數（清晰度）、平均亮度、過曝比例；
+   - 另存一張寬 `diff_width`（160）的灰階小圖，給第 4 步比較畫面差異。
+   - GPU 不能用時改用 CPU，記錄在 stats.json。
+2. **小窗**：每台依 `t_s` 切成 `window_s`（0.25 秒）的小窗，每窗取最清晰的一張當候選。
+3. **局部清晰度**：候選的清晰度 < `blur_abs_min`（15，同照片模式），或 < 同一台前後 `local_window_s`（10 秒）內所有影格的清晰度中位數 × `local_ratio`（0.5），就不要。
+   用局部中位數：光線或畫面內容改變時不會誤判；整段都模糊時由第 6 步的「時間覆蓋」警告發現。
+4. **去重複**：和同一台上一張保留的影格比，小圖的平均灰階絕對差 < `dedupe_min_diff`（1.5，同照片模式）時視為畫面沒變（相機停著）：
+   兩張只留較清晰的那張（決定 2）。
+5. **上限**：任一台保留張數 > `max_per_cam`（1500）時，小窗乘 1.25 倍，從第 2 步重算，直到不超過；記錄最後的小窗長度。
+6. **曝光**：過曝、過暗只標記，不剔除（同照片模式）。
+- 輸出：
+  - `images/cam<i>/<t_ms>.jpg`：`t_ms` 補零到 9 位（依檔名排序 = 依時間排序）。內容是從 `.mjpeg` 依索引切出的原始 bytes（含 EOI 後的 0），不重新壓縮。
+    錄影是新寫入的檔案，不是硬連結（`.mjpeg` 是整段一個檔）。
+  - `frames.csv`：每張有效影格一列（含沒保留的）：`cam, segment, frame, t_s, window, lap_var, lap_rel_local, mean, sat_ratio, flags, keep, reason, file`。
+  - `images.csv`：保留的影像（第 0.1 項），M6b 的依時間配對、相機間距檢查、整段留出都讀這份。
+  - `timeline.jpg`：每台一列，橫軸時間；畫清晰度、局部中位數 × 比例、保留的影格、沒有保留影格的區段（`core/plots.py` 新增 `draw_timeline`）。
+  - stats.json：`mode: "video"`、每台的有效影格數 / 保留張數、最後的小窗長度、各原因的剔除數、最長無保留區段、量測裝置。
+- 檢查（第 5.6 節決定 3 已同意的值）：
+  - 每台保留 ≥ 200 張；
+  - 時間覆蓋：每台最長「沒有保留影格」的區段 > 5 秒只警告，列出時間位置；
+  - 過曝、過暗：只警告（同照片模式）。
+  - 照片模式的「保留比例」不適用（錄影本來就只留一小部分）。
+- 時間估計：GPU 解碼與量測約 1–2 分鐘；寫出 3000 張約 3 GB。
+
+**3. 下游的保護**（M6b 之前）
+- sfm 讀到 `mode: video` 的 preprocess run 時停止，訊息「錄影模式的 sfm 在 M6b 實作」。
+  錄影沒有「組」，sfm 的配對方式（依時間）在 M6b 才做。
+- `runs list` / `catalog` 的摘要欄位補上錄影模式的鍵（片段數、總長、保留張數），沒有的鍵照舊顯示空白。
+
+**模組**
+- 第 0 項：
+  - 新增 `core/image_table.py`；`steps/preprocess.py` 輸出 `images.csv`；`steps/sfm.py` 改用清單（`steps/_runs.image_table_of`）並存一份為自己 run 的 `input_images.csv`。
+  - `config/schema.py`：`BoardConfig.thickness_mm`、`EvaluateParams.table_y_m: float | None`；`steps/_runs.py` 加 `table_y_of`；
+    evaluate、dense 改用它。`configs/board.yaml`、`params.yaml`、範本、`crop_auto` 註解。
+  - `tests/conftest.py` 與各單元測試（場景名稱）。
+  - `steps/ingest.py`、`steps/preprocess.py` 拆成小函式。
+  - 新增 `envs/gs3d.yml`、`envs/colmap.yml`、`tests/unit/test_environment.py`。
+  - `pyproject.toml`、`.gitignore`、`web/index.html`、`tests/parity/test_parity_back.py`（決定 6）。
+- 新增 `core/video.py`（純函式，沒有隨機）：
+  - `read_index(csv, mjpeg_size)`：讀索引，分出可用與超過檔案長度的列，檢查首尾相接；
+  - `count_drops(t_ns, period_ns)`：同 Pi 端算法；
+  - `overlap_ratio(spans_by_cam)`：兩台重疊比例；
+  - `select_frames(t_s, lap, small, ...)`：第 2–5 步（輸入是量測結果，不讀檔）；
+  - `longest_gap(t_kept, t_start, t_end)`：時間覆蓋。
+- 新增 `core/jpeg_gpu.py`：`measure_jpegs(byte_list, thumb_w, diff_w, device)`、`check_decode(byte_list, size, device)`；
+  GPU 用 torchvision `decode_jpeg`，CPU 用 OpenCV `imdecode`；兩者回傳相同欄位。
+- `steps/ingest.py`、`steps/preprocess.py`：依 `mode` 分到新函式 `run_video`（新檔 `steps/ingest_video.py`、`steps/preprocess_video.py`），
+  照片模式只拆成小函式（第 0.4 項），行為不變。
+- `steps/sfm.py`：第 3 項的保護。
+- `core/plots.py`：`draw_timeline`。
+- 設定：`params.yaml` 新增 `ingest.video:`、`preprocess.video:`（只有錄影模式讀）；schema 對應的類別。
+  - `ingest.video`：`min_fps` 24、`max_drop_ratio` 0.01、`min_overlap_ratio` 0.95、`contact_every_s` 10、`decode_batch` 64。
+  - `preprocess.video`：`window_s` 0.25、`diff_width` 160、`local_window_s` 10、`local_ratio` 0.5、`max_per_cam` 1500、
+    `min_kept_per_cam` 200、`max_gap_warn_s` 5、`decode_batch` 64。
+  - 照片模式的鍵沿用（`thumb_width`、`blur_abs_min`、`dedupe_min_diff`、`saturated_max_ratio`、`dark_mean_min`、`workers`、`link_mode`）。
+- 文件：`docs/steps/ingest.md`、`preprocess.md`、`sfm.md`、`evaluate.md`、`dense.md`、
+  `data_contracts.md`（錄影 session 格式、錄影的 `manifest.csv`、`segments.csv`、`frames.csv`、`images.csv`、`board.yaml` 的 `thickness_mm`）、
+  `architecture.md`（影像清單）、CONTRIBUTING（單元測試用合成場景、環境檔）、README、CHANGELOG。
+
+**測試**
+- 第 0 項的單元測試：
+  - `image_table`：讀寫往返；沒有 `images.csv` 時依檔名重建，結果和現在 sfm 的分組相同；照片模式的 `t_s` 取自 `t_wall`。
+  - preprocess（照片模式）輸出的 `images.csv` 正確；sfm 用 `images.csv` 分組、存一份為 `input_images.csv`。
+  - `table_y_of`：`null` + charuco → −厚度；`null` + none → 0；寫數值 → 該數值。`thickness_mm` 不可為負（schema）。
+  - `test_environment.py`。
+- 錄影的單元測試（合成資料，CPU）：
+  - 測試工具：用 OpenCV 產生小張 JPEG（64×48，部分加模糊），EOI 後補 0，相接成 `.mjpeg` + 索引 CSV + `segment.json` + `SHA256SUMS`，組成錄影 session。
+  - `read_index`：正常；最後幾列超過檔案長度；中間有空洞。
+  - `count_drops`：和 Pi 端的單元測試用同樣的例子，結果相同。
+  - `overlap_ratio`、`longest_gap`。
+  - `select_frames`：每窗取最清晰；局部中位數剔除模糊段；相機停著時只留最清晰的一張；超過上限時小窗加大。
+  - ingest：正常 session 通過；片段編號不連續（空檔、不算掉幀）；沒有正常結束的片段（警告、只用完整的列）；
+    `SHA256SUMS` 不符時不通過；掉幀超過 1%、fps 不足、時間戳不遞增時不通過；JPEG 壞掉時不通過。
+  - preprocess：輸出的影像 bytes 與 `.mjpeg` 切出的完全相同；檔名依時間排序；檢查與 stats 正確。
+  - sfm 讀到錄影的 preprocess run 時停止。
+- GPU 測試（`pytest -m gpu`）：同一批 JPEG 用 GPU 與 CPU 量測，尺寸相同、清晰度相對差 < 5%（解碼器不同，數值不會完全一樣）。
+- 既有 parity 全部要通過（照片模式不變；`site/index.html` 依決定 6）。
+  拆開 ingest、preprocess 的 `run()` 之後，由 parity 確認 box_001 的 ingest、preprocess 輸出與原版相同。
+
+**使用者驗收**
+1. `bash scripts/check.sh`、`pytest -m parity`、`pytest -m gpu` 全過（含新的 `test_environment.py`：環境與 `envs/gs3d.yml` 相同）。
+2. 第 0 項：
+   - `gs3d run preprocess --scene box_001 --no-latest`：多出 `images.csv`（120 列，`t_s` 有值），其他輸出同 latest；
+   - 網頁：`cd web && python -m http.server 8080`，開 `http://localhost:8080/`（不加 `?scene=`）顯示提示；加 `?scene=box_001` 正常顯示。
+3. 實際錄影（決定 4）：等 Pi 能用、P3 實機驗收的錄影傳到伺服器後：
+   - `gs3d run ingest --scene <scene> --source <session 資料夾>`：檢查全過；看縮圖總覽；
+   - `gs3d run preprocess --scene <scene>`：每台保留 ≥ 200 張；看 `timeline.jpg` 與 `images/cam0/` 挑出的影格是否清晰。
+4. 原資料夾沒有被寫入。
+
+**需要使用者決定**（建議值寫在前面）
+1. **新參數的值**（不是門檻）：照上面的建議值（小窗 0.25 秒、局部 10 秒 × 0.5、去重複 1.5、每台上限 1500、縮圖總覽每 10 秒）。
+2. **相機停著時**：
+   - 建議：畫面幾乎相同的兩張只留較清晰的一張（新的比較清晰就換掉舊的）。
+   - 另一個選項：只留先出現的那張（較簡單，但可能留下較模糊的）。
+3. **解碼與量測用 GPU**（nvJPEG）：建議 ingest 每一張都用 GPU 解碼檢查，preprocess 也用 GPU 量測；GPU 不能用時才改 CPU 並記錄。
+   另一個選項：ingest 只抽樣解碼（例：每秒 1 張），其餘只檢查 JPEG 結構。
+4. **驗收**：Pi 暫時不能用。
+   - 建議：先以單元測試（合成錄影）與 parity 驗收程式，標成「程式驗收通過，實際錄影待驗」；之後依序做 M6b 的程式，
+     等 Pi 能用時再用實際錄影一起驗收 M6a、M6b（同 M6c 多物體的做法）。
+   - 另一個選項：M6a 等實際錄影驗收後才開始 M6b。
+5. **`table_y_m` 的新預設**：
+   - 建議：預設 `null` = 由 `board.yaml` 的板子厚度推得（charuco 時 −厚度），`thickness_mm` 填 2.4。
+   - 另一個選項：預設維持 0，每個場景自己寫 `table_y_m`（範本只移除 box_001 的值、改成說明）。
+6. **網頁預設場景與 parity**：
+   - 建議：拿掉 box_001 的預設；parity 的 `site/index.html` 比對改成「把預設場景那一行換回原版後逐位元組相同」（只放寬這一行）。
+   - 另一個選項：`web/index.html` 不改（只有沒加 `?scene=` 時才會載入 box_001），parity 不變。
+
+**使用者的決定**
+- 2026-12-13：「同意，六項都照建議，先寫進 M6a 計劃書」：第 0 項的 6 個問題都照建議處理（影像清單、板子厚度、單元測試合成場景、拆開 `run()`、環境檔、小項）。
+- 2026-12-13：「同意，六項都照建議，開始寫 M6a」：
+  1. 新參數照建議值。
+  2. 相機停著時只留較清晰的一張。
+  3. ingest 每張都用 GPU 解碼檢查，preprocess 用 GPU 量測；GPU 不能用時改 CPU 並記錄。
+  4. 先以合成錄影的單元測試與 parity 驗收程式（標「實際錄影待驗」），實際錄影等 Pi 能用時與 M6b 一起驗收。
+  5. `table_y_m` 預設 `null`，由 `board.yaml` 的 `thickness_mm`（2.4）推得。
+  6. 網頁拿掉 box_001 預設；parity 的 `site/index.html` 比對只放寬預設場景那一行。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

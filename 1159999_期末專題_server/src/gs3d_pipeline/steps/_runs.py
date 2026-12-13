@@ -3,16 +3,19 @@
 - board_outline_of_run(board_cfg, align_run)：ChArUco 對齊時的板子外框（世界座標），否則 None
 - test_views(align_run, test_every)：測試視角（同 gsplat：依攤平後的檔名排序，每 test_every 張取 1 張）
 - render_mode_of(train_run)：train run 的光柵化模式（classic / antialiased）
+- crop_of(scene_crop, align_run, P)：場景的裁切框；crop: auto 時由 align run 的稀疏點計算（M6c）
+- table_y_of(cfg)：桌面高度與來源；params.evaluate.table_y_m 為 null 時由 board.yaml 的板子厚度推得（M6a）
+- image_table_of(run)：preprocess run 的影像清單 images.csv（sfm run 是 input_images.csv）；沒有時依 images/ 重建（M6a）
 
-這三個函式原本在原資料夾的 common/core/，但它們知道 run 資料夾的結構（alignment.json、stats.json 的鍵、
+前三個函式原本在原資料夾的 common/core/，但它們知道 run 資料夾的結構（alignment.json、stats.json 的鍵、
 gsplat/cfg.yml），依本專案的分層屬於 steps/（core 不知道 run 資料夾）。匯入的原版 run 也照樣可讀。
 
 程式來源：
   ② 移植自原資料夾（2026-12-12，行為不變）：common/core/plots.py 的 board_outline_of_run、
      common/core/views.py 的 test_views、common/core/gs_render.py 的 render_mode_of；
      本專題 core/plots.py（board_outline_world）、core/views.py（select_test_views）、
-     core/render.py（render_mode_from）、core/colmap_model.py（read_model）
-  ③ 自行撰寫：無
+     core/render.py（render_mode_from）、core/colmap_model.py（read_model）、core/crop.py（auto_crop）
+  ③ 自行撰寫：crop_of、auto_crop_of_points（M6c，2026-12-13）；table_y_of、image_table_of（M6a，2026-12-13）
 """
 
 from __future__ import annotations
@@ -23,10 +26,14 @@ from typing import Any
 
 import numpy as np
 
+from gs3d_pipeline.config.schema import CropAutoParams, Gs3dConfig
 from gs3d_pipeline.core.colmap_model import read_model
+from gs3d_pipeline.core.crop import auto_crop
+from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, read_table, table_from_images
 from gs3d_pipeline.core.plots import board_outline_world
 from gs3d_pipeline.core.render import render_mode_from
 from gs3d_pipeline.core.views import TestView, select_test_views
+from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json
 
 
@@ -62,3 +69,73 @@ def render_mode_of(train_run: Path) -> str:
     cfg = train_run / "gsplat" / "cfg.yml"
     return render_mode_from(_stats(train_run) if st.exists() else None,
                             cfg.read_text(encoding="utf-8", errors="replace") if cfg.exists() else None)
+
+
+def auto_crop_of_points(points: np.ndarray, P: CropAutoParams, where: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """align 後的稀疏點 → 自動裁切框與計算紀錄（info 含 source: auto）；桌面點不足時 InputError。"""
+    try:
+        crop, info = auto_crop(points, table_band_m=P.table_band_m, min_table_points=P.min_table_points,
+                               xz_percentile=P.xz_percentile, xz_margin_m=P.xz_margin_m, max_height_m=P.max_height_m,
+                               height_percentile=P.height_percentile, height_margin_m=P.height_margin_m,
+                               y_min_m=P.y_min_m)
+    except ValueError as e:
+        raise InputError(f"crop: auto 無法計算（{where}）：{e}；請在場景檔改用手填方框（crop.min / crop.max）") from e
+    return crop, {"source": "auto", **info}
+
+
+def crop_of(scene_crop: Mapping[str, Any] | str, align_run: Path,
+            P: CropAutoParams) -> tuple[dict[str, Any], dict[str, Any]]:
+    """場景的裁切框與來源。
+
+    - 手填方框：原樣回傳，info = {"source": "scene"}。
+    - crop: auto：讀 align run 的 sparse_aligned 稀疏點計算（同一個 align run 一定得到同一個框），
+      info 含 source: auto、align_run 與 core/crop.py 的計算紀錄。
+    """
+    if not isinstance(scene_crop, str):
+        return dict(scene_crop), {"source": "scene"}
+    if scene_crop != "auto":
+        raise InputError(f"不認得的 crop：{scene_crop!r}（只能是方框或 auto）")
+    align_run = Path(align_run)
+    model = read_model(align_run / _stats(align_run).get("sparse_aligned", "sparse_aligned"))
+    pts = np.array([p.xyz for p in model.points.values()], float).reshape(-1, 3)
+    crop, info = auto_crop_of_points(pts, P, f"align {align_run.name}")
+    return crop, {**info, "align_run": align_run.name}
+
+
+def image_table_of(run: Path, images_dir: str | None = None, name: str = IMAGE_TABLE) -> list[ImageRow]:
+    """run 資料夾的影像清單：有清單檔就讀它；沒有時（匯入的原版 run、M6a 之前的 run）依 images/ 重建。
+
+    images_dir：影像資料夾（相對於 run）；None = stats.json 的 images_dir，沒有時 images。
+    name：清單檔名；preprocess 是 images.csv，sfm 是 input_images.csv（sfm 的 images.csv 是原版的註冊結果）。
+    """
+    run = Path(run)
+    p = run / name
+    if p.exists():
+        return read_table(p)
+    return table_from_images(run / (images_dir or _stats(run).get("images_dir", "images")))
+
+
+def table_y_of(cfg: Gs3dConfig) -> tuple[float, str]:
+    """桌面高度（公尺，align 後座標）與來源說明（evaluate、dense 共用）。
+
+    - params.evaluate.table_y_m 寫數值：用該數值。
+    - null：align.mode: charuco 時 = −board.yaml 的 thickness_mm / 1000（板子平放在桌上，板面 y = 0）；
+      align.mode: none（沒有場景時同）= 0。
+    """
+    v = cfg.params.evaluate.table_y_m
+    if v is not None:
+        return float(v), "params evaluate.table_y_m"
+    if cfg.scene is not None and cfg.scene.align.mode == "charuco":
+        return -cfg.board.thickness_mm / 1000.0, f"board.yaml 板子厚度 {cfg.board.thickness_mm:g} mm"
+    return 0.0, "align.mode: none → 0"
+
+
+def describe_crop(crop: Mapping[str, Any], info: Mapping[str, Any]) -> str:
+    """log 用的一行：裁切框範圍與來源。"""
+    lo, hi = crop["min"], crop["max"]
+    box = f"x {lo[0]:+.3f}～{hi[0]:+.3f}、y {lo[1]:+.3f}～{hi[1]:+.3f}、z {lo[2]:+.3f}～{hi[2]:+.3f} m"
+    if info.get("source") != "auto":
+        return f"裁切框（場景檔）：{box}"
+    src = f"align {info['align_run']}" if info.get("align_run") else "本次 align"
+    return (f"自動裁切框（crop: auto，{src} 的稀疏點）：{box}；桌面點 {info['n_table']}、"
+            f"框內桌面以上 {info['n_above']}、高於上限而不用 {info['n_above_max_height']}（共 {info['n_points']} 點）")

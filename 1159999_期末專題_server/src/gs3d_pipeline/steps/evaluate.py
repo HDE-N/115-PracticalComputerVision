@@ -6,16 +6,20 @@
    彙整各步的通過與否、主要指標、耗時，以及「完成的定義」各目標是否達成，輸出 metrics.json 與 summary.md。
 2. 從 cleanup 的 cleaned.ply（公尺、Y 朝上）找出桌上的物體：不透明且高於桌面的高斯 → 俯視格點 →
    連通區域取最大一團 → 最小外接矩形求方向 → 長、寬、高取百分位範圍；有實測尺寸時檢查誤差。
+3. 多物體（M6c，場景檔 measured.objects）：所有 ≥ 100 顆的區域都量，依尺寸與列出的物體一對一配對，
+   每個物體一項檢查（誤差門檻同 max_dim_err_pct）；多出來的區域只列出。單一物體時輸出與原版相同。
 
 GPU：不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 工作在 train / cleanup，不重算）。
 
 程式來源：
-  ① OpenCV（經 core/measure.py）；NumPy
+  ① OpenCV（經 core/measure.py）；NumPy；scipy linear_sum_assignment（經 core/measure.py 的 match_objects）
   ② 移植自原資料夾 S11/evaluate.py（2026-12-12，追溯、彙整、量測、目標達成表、summary.md 的內容不變）：
      CHAIN、fmt、trace_runs、step_metrics、adopted_note、write_summary（拆成純函式 summary_text）、main()；
-     core/gs_ply.py（read_ply）、core/measure.py（segment_objects、box_distance、draw_check）、
+     core/gs_ply.py（read_ply）、core/measure.py（segment_objects、box_distance、draw_check、match_objects）、
      runtime（StepContext、read_latest、resolve_run、save_csv、write_json_atomic、write_text_atomic）
-  ③ 自行撰寫：無（原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
+  ③ 自行撰寫：M6c（2026-12-13）多物體的配對、逐一檢查、各物體表；crop: auto 時檢查圖用 cleanup 記錄的框；
+     M6a（2026-12-13）桌面高度改由 steps/_runs.table_y_of 取得（table_y_m: null 時由板子厚度推得），來源寫進 summary.md
+     （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
 from __future__ import annotations
@@ -32,16 +36,18 @@ import numpy as np
 from gs3d_pipeline.config.schema import Gs3dConfig
 from gs3d_pipeline.core.gs_ply import read_ply
 from gs3d_pipeline.core.images import imwrite
-from gs3d_pipeline.core.measure import box_distance, draw_check, segment_objects
+from gs3d_pipeline.core.measure import box_distance, draw_check, match_objects, segment_objects
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_json_atomic, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.run import read_latest, resolve_run
+from gs3d_pipeline.steps._runs import table_y_of
 from gs3d_pipeline.steps.base import StepDef
 
 # cleanup 往回追溯的順序：(步驟名, 顯示名稱)；顯示名稱沿用原版（metrics.json 的 runs、summary.md 用）
 CHAIN = [("cleanup", "S12"), ("train", "S10"), ("align", "S9"), ("sfm", "S8"), ("preprocess", "S7"), ("ingest", "S6")]
+MIN_OBJECT_N = 100          # 「找到物體」與多物體配對候選的最少高斯數（原版寫在程式中的 100）
 
 
 def fmt(v: Any, spec: str = ".2f", unit: str = "") -> str:
@@ -121,8 +127,12 @@ def adopted_note(by_tag: Mapping[str, Mapping[str, Any]], tag: str) -> str:
 
 def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str, Any], s10: Mapping[str, Any],
                   s12st: Mapping[str, Any], by_tag: Mapping[str, Mapping[str, Any]], dims: Sequence[float] | None,
-                  dim_err: Sequence[float] | None, lim: float) -> list[dict[str, Any]]:
-    """目標達成表（pr = 設定的 params 區段）。"""
+                  dim_err: Sequence[float] | None, lim: float,
+                  objects: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """目標達成表（pr = 設定的 params 區段）。
+
+    objects（M6c 多物體）：各物體的配對結果；None = 單一物體（同原版）。
+    """
     targets: list[dict[str, Any]] = []
 
     def target(name: str, value: str, ok: bool | None, goal: str, note: str = "") -> None:
@@ -152,9 +162,17 @@ def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str,
     v = s10.get("lpips")
     target("測試視角 LPIPS", fmt(v, ".3f"), None if v is None else v <= pr["train"]["lpips_max"],
            f"≤ {pr['train']['lpips_max']}")
-    target("物體尺寸誤差", "—" if dim_err is None else f"最大 {max(dim_err):.2f}%",
-           None if dim_err is None else max(dim_err) <= lim, f"< {lim}%",
-           "" if dim_err is not None else ("沒有實測值" if dims else "沒有量到物體"))
+    if objects is None:
+        target("物體尺寸誤差", "—" if dim_err is None else f"最大 {max(dim_err):.2f}%",
+               None if dim_err is None else max(dim_err) <= lim, f"< {lim}%",
+               "" if dim_err is not None else ("沒有實測值" if dims else "沒有量到物體"))
+    elif dims is None:
+        target("物體尺寸誤差", "—", None, f"< {lim}%", "沒有量到物體")
+    else:
+        errs = [max(o["err_pct"]) for o in objects if o.get("err_pct")]
+        n_ok = sum(1 for o in objects if o.get("component") is not None)
+        target("物體尺寸誤差", (f"最大 {max(errs):.2f}%" if errs else "—") + f"（配對 {n_ok}/{len(objects)}）",
+               n_ok == len(objects) and all(e <= lim for e in errs), f"< {lim}%", f"{len(objects)} 個物體（各自配對）")
     v = s12st.get("splat_mb_estimate")
     max_mb = pr["export"]["max_size_mb"]
     # 原版直接印設定檔的值（params.yaml 寫 100 → 「100」）；本專案的 schema 一律轉成浮點數，以 :g 印出相同的文字
@@ -163,8 +181,11 @@ def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str,
     return targets
 
 
-def summary_text(m: Mapping[str, Any]) -> str:
-    """summary.md 的內容（metrics.json 的資料 → Markdown）。"""
+def summary_text(m: Mapping[str, Any], table_y_source: str = "params evaluate.table_y_m") -> str:
+    """summary.md 的內容（metrics.json 的資料 → Markdown）。
+
+    table_y_source：桌面高度的來源（steps/_runs.table_y_of）。
+    """
     L = [f"# {m['scene']} 評估摘要", "",
          f"- 產生時間：{m['generated']}（S11 {m['s11_run']}）",
          "- 使用的 run：" + "、".join(f"{k} {v}" for k, v in m["runs"].items()), "",
@@ -180,15 +201,28 @@ def summary_text(m: Mapping[str, Any]) -> str:
             r = sorted([float(x) for x in ref], reverse=True)
             L += [f"| 實測（mm，由大到小） | {r[0]:.1f} | {r[1]:.1f} | {r[2]:.1f} |",
                   "| 誤差 | " + " | ".join(f"{e:.2f}%" for e in o["err_pct"]) + " |"]
-        else:
+        elif not m.get("objects"):
             L += ["| 實測（mm） | 未提供 | 未提供 | 未提供 |"]
         L += ["", "方法：不透明度 ≥ 0.5、高於桌面的高斯 → 俯視格點連通區域取最大一團"
               f"（{o['n_gaussians']} 顆）→ 最小外接矩形求方向 → "
               f"長寬高取 {o['percentile'][0]}–{o['percentile'][1]} 百分位；"
-              f"高度以桌面 y = {o['table_y_m'] * 1000:.1f} mm 為準（params evaluate.table_y_m）。"
+              f"高度以桌面 y = {o['table_y_m'] * 1000:.1f} mm 為準（{table_y_source}）。"
               "有實測值時兩邊各自由大到小排序後比較。"]
     else:
         L += ["沒有量到物體。"]
+    if m.get("objects"):                                 # M6c 多物體（場景檔 measured.objects）
+        L += ["", "## 各物體", "", "| 名稱 | 編號 | 量測（mm，由大到小） | 實測（mm，由大到小） | 誤差 | 判定 |",
+              "|------|------|------|------|------|------|"]
+        for x in m["objects"]:
+            ref = " × ".join(f"{v:.1f}" for v in sorted(x["dims_mm"], reverse=True))
+            if x["component"] is None:
+                L.append(f"| {x['name']} | — | — | {ref} | — | 沒有配對到 |")
+                continue
+            got = " × ".join(f"{v:.1f}" for v in sorted(x["measured_mm"], reverse=True))
+            err = " / ".join(f"{e:.2f}%" for e in x["err_pct"])
+            L.append(f"| {x['name']} | #{x['component']} | {got} | {ref} | {err} | {'達成' if x['ok'] else '未達'} |")
+        L += ["", "配對：量到的區域（≥ 100 顆高斯）與場景檔列出的物體，"
+              "以「排序後三邊誤差的最大值」為成本求一對一配對；編號同 measure_check.jpg 與 components.csv。"]
     L += ["", "## 各步驟", "", "| 步驟 | run | 狀態 | 主要指標 | 耗時 |", "|------|-----|------|---------|------|"]
     L += [f"| {s['tag']} | {s['run']} | {s['status']} | {s['metrics_line']} | {fmt(s['total_s'], '.0f', ' s')} |"
           for s in reversed(m["steps"])]
@@ -232,34 +266,58 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         g = read_ply(ply)
     log.info(f"輸入：{ctx.paths.rel(ply)}，{len(g)} 顆高斯")
     min_a, min_h = P.object_min_alpha, P.object_min_height_m
-    table_y, cell = P.table_y_m, P.grid_cell_m
+    (table_y, table_y_src), cell = table_y_of(cfg), P.grid_cell_m
+    log.info(f"桌面高度 y = {table_y * 1000:.1f} mm（{table_y_src}）")
     min_cnt, n_list = P.grid_min_count, P.list_components
     pct = (float(P.dim_percentile[0]), float(P.dim_percentile[1]))
+    measured = scene_cfg.get("measured") or {}
+    objs: list[dict[str, Any]] | None = measured.get("objects")   # M6c 多物體；None = 單一物體（同原版）
+    lim = P.max_dim_err_pct
 
     with ctx.stage("量測物體"):
         alpha = g.alpha()
         sel = (alpha >= min_a) & (g.means[:, 1] > table_y + min_h)
         pts, rgb = g.means[sel], g.rgb()[sel]
         log.info(f"   不透明度 ≥ {min_a}、高於桌面 {min_h * 100:.0f} cm 的高斯：{len(pts)} 顆")
-        comps, best, chosen_mask = segment_objects(pts, table_y, cell, min_cnt, n_list, pct)
-        ok_obj = ctx.check("找到物體", best is not None and best["n"] >= 100,
-                           f"最大的一團 {best['n'] if best else 0} 顆高斯（≥ 100）；共 {len(comps)} 團列入"
-                           if best else "高於桌面的不透明高斯不足 100 顆或沒有連通區域")
+        # 多物體：所有連通區域都量（不受 list_components 限制），只留 ≥ MIN_OBJECT_N 顆的當配對候選
+        n_seg = max(len(pts), 1) if objs else n_list
+        comps, best, chosen_mask = segment_objects(pts, table_y, cell, min_cnt, n_seg, pct)
+        if objs:
+            comps = [c for c in comps if c["n"] >= MIN_OBJECT_N]
+        ok_obj = ctx.check("找到物體", best is not None and best["n"] >= MIN_OBJECT_N,
+                           f"最大的一團 {best['n'] if best else 0} 顆高斯（≥ {MIN_OBJECT_N}）；共 {len(comps)} 團列入"
+                           if best else f"高於桌面的不透明高斯不足 {MIN_OBJECT_N} 顆或沒有連通區域")
+
+    # ---- 多物體配對（M6c）：排序後三邊誤差的最大值為成本，一對一配對
+    objects_out: list[dict[str, Any]] | None = None
+    if objs:
+        comp_mm = [[c["length_m"] * 1000, c["width_m"] * 1000, c["height_m"] * 1000] for c in comps]
+        pairs: list[tuple[int | None, list[float] | None]] = (
+            match_objects([o["dims_mm"] for o in objs], comp_mm) if ok_obj else [(None, None)] * len(objs))
+        objects_out = [{"name": o["name"], "dims_mm": list(o["dims_mm"]),
+                        "component": None if j is None else j + 1,
+                        "measured_mm": None if j is None else comp_mm[j], "err_pct": e,
+                        "ok": e is not None and max(e) <= lim} for o, (j, e) in zip(objs, pairs, strict=True)]
+    name_of = {x["component"] - 1: x for x in objects_out or [] if x["component"] is not None}
+
     rows: list[dict[str, Any]] = []
     for i, c in enumerate(comps):
-        rows.append({"rank": i + 1, "n": c["n"], "center_x_m": c["center_xz_m"][0], "center_z_m": c["center_xz_m"][1],
-                     "length_mm": c["length_m"] * 1000, "width_mm": c["width_m"] * 1000,
-                     "height_mm": c["height_m"] * 1000, "yaw_deg": c["yaw_deg"], "measured": c is best})
+        row = {"rank": i + 1, "n": c["n"], "center_x_m": c["center_xz_m"][0], "center_z_m": c["center_xz_m"][1],
+               "length_mm": c["length_m"] * 1000, "width_mm": c["width_m"] * 1000,
+               "height_mm": c["height_m"] * 1000, "yaw_deg": c["yaw_deg"], "measured": c is best}
+        if objs:                                         # 多物體才加這兩欄（單一物體時 components.csv 同原版）
+            x = name_of.get(i)
+            row.update({"name": x["name"] if x else "", "err_pct_max": max(x["err_pct"]) if x else None})
+        rows.append(row)
         log.info(f"   #{i + 1}：{c['n']} 顆，中心 x {c['center_xz_m'][0]:+.3f}、z {c['center_xz_m'][1]:+.3f} m，"
                  f"{c['length_m'] * 1000:.1f} × {c['width_m'] * 1000:.1f} × 高 {c['height_m'] * 1000:.1f} mm"
-                 + ("  ← 量測對象" if c is best else ""))
+                 + ("  ← 量測對象" if c is best else "") + (f"  ← {name_of[i]['name']}" if i in name_of else ""))
     save_csv(run_dir / "components.csv", rows)
 
     dims: list[float] | None = None
     dim_err: list[float] | None = None
     ring = None
-    ref = (scene_cfg.get("measured") or {}).get("object_dims_mm")
-    lim = P.max_dim_err_pct
+    ref = measured.get("object_dims_mm")
     if ok_obj and best is not None:
         dims = [best["length_m"] * 1000, best["width_m"] * 1000, best["height_m"] * 1000]
         log.info(f"物體尺寸（量測）：長 {dims[0]:.1f}、寬 {dims[1]:.1f}、高 {dims[2]:.1f} mm"
@@ -275,7 +333,22 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
             log.info(f"   （只列出）物體周圍 1–3 cm 桌面高斯 {ring['n']} 顆，"
                      f"y 中位數 {ring['y_median_m'] * 1000:+.1f} mm"
                      f"（高度以桌面 y = {table_y * 1000:.1f} mm 為準）")
-        if ref:
+        if objects_out is not None:                      # 多物體：每個物體一項檢查（M6c，決定 7）
+            for x in objects_out:
+                ref_s = " / ".join(f"{v:.1f}" for v in sorted(x["dims_mm"], reverse=True))
+                if x["component"] is None:
+                    ctx.check(f"物體尺寸：{x['name']}", False,
+                              f"沒有配對到量測區域（實測 {ref_s} mm；≥ {MIN_OBJECT_N} 顆的區域只有 {len(comps)} 個，"
+                              "物體之間要隔開約 2 cm，否則會連成一團）")
+                    continue
+                got = " / ".join(f"{v:.1f}" for v in sorted(x["measured_mm"], reverse=True))
+                ctx.check(f"物體尺寸：{x['name']}", x["ok"],
+                          f"#{x['component']}：量測（由大到小）{got} mm vs 實測 {ref_s} mm，誤差 "
+                          + " / ".join(f"{e:.2f}%" for e in x["err_pct"]) + f"（最大 ≤ {lim}%）")
+            extra = len(comps) - len(name_of)
+            if extra > 0:
+                log.info(f"   （只列出）沒有配對到物體的區域 {extra} 個（雜物、碎片或場景檔沒列的物體）")
+        elif ref:
             r = sorted([float(x) for x in ref], reverse=True)
             mm = sorted(dims, reverse=True)
             dim_err = [abs(a - b) / b * 100 for a, b in zip(mm, r, strict=True)]
@@ -294,13 +367,17 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         chosen_full = np.zeros(len(g), bool)
         chosen_full[np.flatnonzero(sel)[chosen_mask]] = True
         near &= ~chosen_full
+        # 裁切框：場景檔的方框；crop: auto 時用 cleanup 記錄的框（M6c）
+        crop_draw = scene_cfg.get("crop")
+        if not isinstance(crop_draw, Mapping):
+            crop_draw = s12st.get("crop") if isinstance(s12st.get("crop"), Mapping) else None
         imwrite(run_dir / "measure_check.jpg",
-                draw_check(pts, rgb, chosen_mask, comps, best, g.means[near], g.rgb()[near], table_y,
-                           scene_cfg.get("crop")))
+                draw_check(pts, rgb, chosen_mask, comps, best, g.means[near], g.rgb()[near], table_y, crop_draw,
+                           matched=sorted(name_of) if objs else None))
 
     # ---- 目標達成表
     s8, s9, s10 = (by_tag.get(t, {}).get("stats", {}) for t in ("S8", "S9", "S10"))
-    targets = build_targets(ctx.config["params"], s8, s9, s10, s12st, by_tag, dims, dim_err, lim)
+    targets = build_targets(ctx.config["params"], s8, s9, s10, s12st, by_tag, dims, dim_err, lim, objects_out)
     for t in targets:
         note = f"（{t['note']}）" if t["note"] else ""
         log.info(f"   目標 {t['item']}：{t['value']}（{t['goal']}）→ {t['result']}{note}")
@@ -313,11 +390,16 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                    "center_xz_m": best["center_xz_m"], "yaw_deg": best["yaw_deg"], "top_y_m": best["top_y_m"],
                    "table_y_m": table_y, "percentile": pct, "measured_mm": ref, "err_pct": dim_err, "table_ring": ring},
                "components": rows, "pipeline_total_s": total_s}
+    if objects_out is not None:                          # 多物體才加鍵（單一物體時 metrics.json 同原版）
+        metrics["objects"] = objects_out
     write_json_atomic(run_dir / "metrics.json", metrics)
-    write_text_atomic(run_dir / "summary.md", summary_text(metrics))
+    write_text_atomic(run_dir / "summary.md", summary_text(metrics, table_y_src))
     log.info(f"S6–S12 合計 {total_s / 60:.1f} 分鐘；輸出：metrics.json、summary.md、measure_check.jpg、components.csv")
-    return {"input_run": s12.name, "runs": metrics["runs"], "object": metrics["object"],
-            "targets": targets, "pipeline_total_s": total_s}
+    out = {"input_run": s12.name, "runs": metrics["runs"], "object": metrics["object"],
+           "targets": targets, "pipeline_total_s": total_s}
+    if objects_out is not None:
+        out["objects"] = objects_out
+    return out
 
 
 STEP = StepDef("evaluate", run, description="評估與物體量測（原 S11 evaluate）")

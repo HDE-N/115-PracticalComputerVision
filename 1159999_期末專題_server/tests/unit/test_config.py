@@ -1,17 +1,21 @@
 """config/：schema 驗證、場景覆寫、--set、錯誤訊息。
 
-本專案 configs/ 的 pipeline.yaml、params.yaml、scenes/ 必須全部通過（PLAN.md M0 驗收條件）。
+本專案 configs/ 的 pipeline.yaml、params.yaml、scenes/ 必須全部通過（PLAN.md M0 驗收條件；test_real_configs_valid）。
+其他測試用 conftest 的合成場景 SCENE（M6a 第 0.3 項）。
 
 程式來源：
-  ① pytest
+  ① pytest；Python 標準函式庫 shutil
   ③ 自行撰寫
 """
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 import pytest
 
-from conftest import read_yaml, write_yaml
+from conftest import REAL_CONFIGS, SCENE, read_yaml, write_yaml
 from gs3d_pipeline.config.loader import apply_overrides, deep_merge, list_scenes, load_config, scene_path
 from gs3d_pipeline.config.schema import TrainerConfig
 from gs3d_pipeline.runtime.errors import ConfigError
@@ -26,31 +30,45 @@ def test_shared_config_valid(project: ProjectPaths) -> None:
     assert m.pipeline.colmap.preset == "default"
     assert m.pipeline.trainer.preset == "bilagrid_aa"
     assert m.params.train.psnr_min == 25.0
-    assert m.params.evaluate.table_y_m == 0.0
+    assert m.params.evaluate.table_y_m is None                 # M6a：null = 由板子厚度推得（table_y_of）
+    assert m.board.thickness_mm == 2.4
     assert set(cfg.sources) == {"pipeline", "params", "board", "rig"}
     assert len(cfg.hash) == 64
 
 
-def test_box_001_overrides_merged(project: ProjectPaths) -> None:
-    cfg = load_config(project, "box_001")
+def test_scene_overrides_merged(project: ProjectPaths) -> None:
+    cfg = load_config(project, SCENE)
     p = cfg.model.params
     assert p.train.psnr_min == 28.0 and p.train.max_minutes == 20
     assert p.train.ssim_min == 0.85                             # 沒覆寫的鍵保留
     assert p.cleanup.max_scale_m == 0.05
-    assert p.evaluate.table_y_m == -0.0024
+    assert p.evaluate.table_y_m is None                         # 合成場景不覆寫
     assert p.sfm.use_rig is False
     assert cfg.model.scene is not None
     assert cfg.model.scene.measured.object_dims_mm == (210, 140, 105)
     assert cfg.data["params"]["train"]["psnr_min"] == 28.0
     assert cfg.data["pipeline"]["colmap"]["mapper_gpu_args"]["global"][0] == "--GlobalMapper.gp_use_gpu"
-    assert cfg.sources["scene"].path == "configs/scenes/box_001.yaml"
+    assert cfg.sources["scene"].path == f"configs/scenes/{SCENE}.yaml"
 
 
-def test_all_real_scenes_valid(project: ProjectPaths) -> None:
-    scenes = list_scenes(project)
-    assert "box_001" in scenes and "_template_tabletop" not in scenes
+def test_list_scenes_skips_templates(project: ProjectPaths) -> None:
+    assert list_scenes(project) == [SCENE]                      # 範本（_ 開頭）不列
+
+
+def test_real_configs_valid(tmp_path: Path) -> None:
+    """本專案實際的 configs/（board.yaml、rig.yaml、每個場景）都合法（PLAN.md M0 驗收條件）。
+
+    M6a 起其他測試改用合成場景，這裡另外檢查實際設定檔；不檢查場景的數值內容。
+    """
+    root = tmp_path / "proj"
+    shutil.copytree(REAL_CONFIGS, root / "configs")
+    (root / "pyproject.toml").write_text("[project]\nname = 'test'\n", encoding="utf-8")
+    real = ProjectPaths.discover(root, tmp_path / "workspace")
+    load_config(real)
+    scenes = list_scenes(real)
+    assert scenes and not any(s.startswith("_") for s in scenes)
     for s in scenes:
-        load_config(project, s)
+        load_config(real, s)
 
 
 def test_template_valid_after_rename(project: ProjectPaths) -> None:
@@ -59,14 +77,14 @@ def test_template_valid_after_rename(project: ProjectPaths) -> None:
     data["name"] = "table_001"
     write_yaml(scene_path(project, "table_001"), data)
     cfg = load_config(project, "table_001")
-    assert cfg.model.params.evaluate.table_y_m == -0.0024
+    assert cfg.model.params.evaluate.table_y_m is None          # M6a：範本不覆寫，由板子厚度推得
     with pytest.raises(ConfigError, match="必須等於檔名"):
         load_config(project, "_template_tabletop")
 
 
 def test_set_overrides(project: ProjectPaths) -> None:
-    base = load_config(project, "box_001")
-    cfg = load_config(project, "box_001", ["params.cleanup.max_scale_m=0.1", "pipeline.trainer.preset=mcmc",
+    base = load_config(project, SCENE)
+    cfg = load_config(project, SCENE, ["params.cleanup.max_scale_m=0.1", "pipeline.trainer.preset=mcmc",
                                            "scene.crop.max=[0.5, 0.5, 0.5]"])
     assert cfg.model.params.cleanup.max_scale_m == 0.1          # --set 在場景覆寫之後
     assert cfg.model.pipeline.trainer.preset == "mcmc"
@@ -74,7 +92,7 @@ def test_set_overrides(project: ProjectPaths) -> None:
     assert cfg.overrides == ["params.cleanup.max_scale_m = 0.1", "pipeline.trainer.preset = 'mcmc'",
                              "scene.crop.max = [0.5, 0.5, 0.5]"]
     assert cfg.hash != base.hash
-    assert load_config(project, "box_001").hash == base.hash      # 同設定 → 同雜湊
+    assert load_config(project, SCENE).hash == base.hash      # 同設定 → 同雜湊
 
 
 @pytest.mark.parametrize(("item", "msg"), [
@@ -116,12 +134,12 @@ def test_missing_key_and_range(project: ProjectPaths) -> None:
 
 
 def test_scene_override_typo_is_caught(project: ProjectPaths) -> None:
-    p = scene_path(project, "box_001")
+    p = scene_path(project, SCENE)
     data = read_yaml(p)
     data["params_override"]["cleanup"]["max_scale"] = 0.05
     write_yaml(p, data)
     with pytest.raises(ConfigError, match="params_override"):
-        load_config(project, "box_001")
+        load_config(project, SCENE)
 
 
 @pytest.mark.parametrize(("over", "msg"), [
@@ -139,7 +157,35 @@ def test_scene_override_typo_is_caught(project: ProjectPaths) -> None:
 ])
 def test_cross_and_range_checks(project: ProjectPaths, over: str, msg: str) -> None:
     with pytest.raises(ConfigError, match=msg):
-        load_config(project, "box_001", [over])
+        load_config(project, SCENE, [over])
+
+
+@pytest.mark.parametrize(("overs", "msg"), [
+    (["scene.crop=box"], "crop"),
+    (["scene.crop=auto", "scene.align.mode=none"], "charuco"),
+    (["params.crop_auto.xz_percentile=[99, 1]"], "xz_percentile"),
+    (["params.crop_auto.y_min_m=0.01"], "y_min_m < 0"),
+    (["params.crop_auto.max_height_m=0.005"], "table_band_m < max_height_m"),
+    (["scene.measured.objects=[{name: a, dims_mm: [1, 2, 3]}]"], "只能擇一"),
+    (["scene.measured.objects=[]"], "空清單"),
+    (["scene.measured.object_dims_mm=null", "scene.measured.objects=[{name: a, dims_mm: [1, 2, 3]}, "
+      "{name: a, dims_mm: [4, 5, 6]}]"], "名稱重複"),
+    (["scene.measured.object_dims_mm=null", "scene.measured.objects=[{name: a, dims_mm: [1, 2]}]"], "dims_mm"),
+])
+def test_m6c_scene_errors(project: ProjectPaths, overs: list[str], msg: str) -> None:
+    """M6c 的設定檢查（crop: auto、crop_auto 參數、measured.objects）。"""
+    with pytest.raises(ConfigError, match=msg):
+        load_config(project, SCENE, overs)
+
+
+def test_m6c_scene_accepts_auto_and_objects(project: ProjectPaths) -> None:
+    cfg = load_config(project, SCENE, ["scene.crop=auto", "scene.measured.object_dims_mm=null",
+                                           "scene.measured.objects=[{name: 盒子, dims_mm: [210, 140, 105]}]"])
+    assert cfg.model.scene is not None and cfg.model.scene.crop == "auto"
+    assert cfg.data["scene"]["crop"] == "auto"
+    objs = cfg.data["scene"]["measured"]["objects"]
+    assert len(objs) == 1 and objs[0]["name"] == "盒子" and list(objs[0]["dims_mm"]) == [210.0, 140.0, 105.0]
+    assert cfg.model.params.crop_auto.y_min_m == -0.03 and cfg.model.params.export.trim_to_max_size is True
 
 
 def test_colmap_default_preset_may_be_absent(project: ProjectPaths) -> None:

@@ -147,6 +147,16 @@ class PipelineConfig(Section):
 
 
 # ================================================================ params.yaml
+class IngestVideoParams(Section):
+    """ingest 錄影模式（M6a；session.json 的 mode: video 時才讀）。"""
+
+    min_fps: PosFloat                            # 每台每個片段的實際 fps 下限（門檻）
+    max_drop_ratio: Ratio                        # 每台掉幀比例上限（門檻）
+    min_overlap_ratio: Ratio                     # 兩台錄影時間重疊比例下限（門檻）
+    contact_every_s: PosFloat                    # 縮圖總覽每幾秒一列
+    decode_batch: PosInt                         # GPU 批次解碼的張數
+
+
 class IngestParams(Section):
     raw_root: str                                # 相對於工作區
     link_mode: Literal["hardlink", "copy"]
@@ -159,6 +169,20 @@ class IngestParams(Section):
     contact_sheet: bool
     contact_thumb_width: PosInt
     contact_groups_per_page: PosInt
+    video: IngestVideoParams
+
+
+class PreprocessVideoParams(Section):
+    """preprocess 錄影模式挑影格（M6a；不是門檻的參數與兩項門檻）。"""
+
+    window_s: PosFloat                           # 小窗長度：每窗取最清晰的一張
+    diff_width: PosInt                           # 比較畫面差異的灰階小圖寬度
+    local_window_s: PosFloat                     # 局部中位數的範圍（前後各此秒數）
+    local_ratio: Ratio                           # 清晰度 < 局部中位數 × 此比例 = 模糊
+    max_per_cam: PosInt                          # 每台保留上限（超過時小窗乘 1.25 倍重算）
+    min_kept_per_cam: PosInt                     # 每台保留下限（門檻）
+    max_gap_warn_s: PosFloat                     # 連續這麼久沒有保留影格時警告
+    decode_batch: PosInt                         # GPU 批次解碼的張數
 
 
 class PreprocessParams(Section):
@@ -171,6 +195,7 @@ class PreprocessParams(Section):
     dark_mean_min: NonNegFloat
     reject_flagged: bool
     min_keep_ratio: Ratio
+    video: PreprocessVideoParams
 
 
 class SfmParams(Section):
@@ -243,7 +268,7 @@ class EvaluateParams(Section):
     max_dim_err_pct: PosFloat
     object_min_alpha: Ratio
     object_min_height_m: NonNegFloat
-    table_y_m: float
+    table_y_m: float | None                      # None（M6a）：由 board.yaml 的 thickness_mm 推得
     grid_cell_m: PosFloat
     grid_min_count: PosInt
     dim_percentile: tuple[float, float]
@@ -254,6 +279,29 @@ class EvaluateParams(Section):
         lo, hi = self.dim_percentile
         if not 0.0 <= lo < hi <= 100.0:
             raise ValueError(f"dim_percentile 必須 0 ≤ 下限 < 上限 ≤ 100：{list(self.dim_percentile)}")
+        return self
+
+
+class CropAutoParams(Section):
+    """場景 crop: auto 的自動裁切框（M6c，core/crop.py；不是門檻）。"""
+
+    table_band_m: PosFloat
+    min_table_points: PosInt
+    xz_percentile: tuple[float, float]
+    xz_margin_m: NonNegFloat
+    max_height_m: PosFloat
+    height_percentile: Annotated[float, Field(ge=0.0, le=100.0)]
+    height_margin_m: NonNegFloat
+    y_min_m: float
+
+    @model_validator(mode="after")
+    def _ranges(self) -> CropAutoParams:
+        lo, hi = self.xz_percentile
+        if not 0.0 <= lo < hi <= 100.0:
+            raise ValueError(f"xz_percentile 必須 0 ≤ 下限 < 上限 ≤ 100：{list(self.xz_percentile)}")
+        if not self.y_min_m < 0.0 < self.table_band_m < self.max_height_m:
+            raise ValueError(f"必須 y_min_m < 0 < table_band_m < max_height_m：{self.y_min_m}、{self.table_band_m}、"
+                             f"{self.max_height_m}")
         return self
 
 
@@ -278,6 +326,7 @@ class ExportParams(Section):
     render_views: PosInt
     splat_alpha_threshold: Annotated[int, Field(ge=0, le=255)]
     site: bool
+    trim_to_max_size: bool                       # M6c：超過 max_size_mb 時依重要度只保留上限內的高斯
 
 
 class ParamsConfig(Section):
@@ -289,6 +338,7 @@ class ParamsConfig(Section):
     train: TrainParams
     sweep: TrainSweepParams
     cleanup: CleanupParams
+    crop_auto: CropAutoParams
     evaluate: EvaluateParams
     dense: DenseParams
     export: ExportParams
@@ -311,8 +361,29 @@ class Crop(Section):
         return self
 
 
+class MeasuredObject(Section):
+    """多物體量測的一個物體（M6c）：名稱與長、寬、高（mm，順序不限）。"""
+
+    name: Annotated[str, Field(min_length=1)]
+    dims_mm: tuple[PosFloat, PosFloat, PosFloat]
+
+
 class Measured(Section):
     object_dims_mm: tuple[PosFloat, PosFloat, PosFloat] | None = None   # None = 跳過尺寸門檻（只警告）
+    objects: list[MeasuredObject] | None = None  # M6c 多物體；與 object_dims_mm 擇一
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> Measured:
+        if self.objects is not None:
+            if not self.objects:
+                raise ValueError("objects 不能是空清單（不量尺寸時寫 null）")
+            if self.object_dims_mm is not None:
+                raise ValueError("object_dims_mm 與 objects 只能擇一（多物體用 objects，單一物體可用任一種）")
+            names = [o.name for o in self.objects]
+            dup = sorted({n for n in names if names.count(n) > 1})
+            if dup:
+                raise ValueError(f"objects 的名稱重複：{dup}")
+        return self
 
 
 class Viewer(Section):
@@ -327,11 +398,18 @@ class SceneConfig(Section):
     profile: str | None = None                   # rig.yaml 的設定檔；None 或沒有標定 = COLMAP 自行估計內參
     description: str = ""
     align: SceneAlign
-    crop: Crop
+    crop: Crop | Literal["auto"]                 # auto（M6c）：由 align 後的稀疏點自動計算（params.crop_auto）
     measured: Measured = Field(default_factory=Measured)
     params_override: dict[str, dict[str, Any]] = Field(default_factory=dict)   # 合併後以 ParamsConfig 驗證
     viewer: Viewer | None = None
     capture_plan: str = ""
+
+    @model_validator(mode="after")
+    def _crop_auto(self) -> SceneConfig:
+        if self.crop == "auto" and self.align.mode != "charuco":
+            raise ValueError("crop: auto 需要 align.mode: charuco（以板面 y = 0 找桌面）；"
+                             "align.mode: none 時請手填方框")
+        return self
 
 
 # ================================================================ board.yaml、rig.yaml
@@ -343,6 +421,7 @@ class BoardConfig(Section):
     square_length_mm: PosFloat
     marker_length_mm: PosFloat
     legacy_pattern: bool
+    thickness_mm: NonNegFloat = 0.0              # 板子厚度（M6a，選填）：平放在桌上時桌面比板面低這麼多
 
     @model_validator(mode="after")
     def _marker(self) -> BoardConfig:

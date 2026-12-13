@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from conftest import SCENE
 from gs3d_pipeline.cli import main
 from gs3d_pipeline.config.loader import load_config
 from gs3d_pipeline.runtime.commands import CommandResult
@@ -34,7 +35,6 @@ from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import create_run_dir, read_latest, set_latest
 from gs3d_pipeline.steps import _sweep, sfm_sweep, train_sweep
 
-SCENE = "box_001"
 CORNER = {"default": 0.515, "feat16k": 0.523, "guided": 0.541, "affine_dsp": 0.510, "hq": 0.597}
 PSNR = {"baseline": 21.0, "mcmc": 22.5, "bilagrid": 22.4, "bilagrid_aa": 22.5}
 

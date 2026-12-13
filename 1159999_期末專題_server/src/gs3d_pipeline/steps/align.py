@@ -14,8 +14,10 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
   ② 移植自原資料夾 S9/align.py 的 main()（2026-12-12，流程、檢查、門檻、CSV 欄位與 stats 鍵不變）；
      core/alignment.py、core/charuco.py、core/geometry.py、core/colmap_model.py、core/plots.py、core/images.py、
      core/views.py（flat_name：攤平的檔名，與測試視角共用）、
-     runtime（StepContext、save_csv、link_or_copy、write_json_atomic）
-  ③ 自行撰寫（原資料夾撰寫）：偵測流程與像素座標慣例換算、目標座標、各項檢查、dataset 改名
+     runtime（StepContext、save_csv、link_or_copy、write_json_atomic）、
+     steps/_runs.py（auto_crop_of_points、describe_crop：crop: auto，M6c）
+  ③ 自行撰寫（原資料夾撰寫）：偵測流程與像素座標慣例換算、目標座標、各項檢查、dataset 改名；
+     M6c（2026-12-13）：crop: auto 時計算自動裁切框並畫在 align_check.jpg
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from gs3d_pipeline.config.schema import Gs3dConfig
+from gs3d_pipeline.config.schema import Crop, Gs3dConfig
 from gs3d_pipeline.core.alignment import intrinsics, transform_model, triangulate_corner
 from gs3d_pipeline.core.charuco import CharucoBoard
 from gs3d_pipeline.core.colmap_model import Image, model_stats, read_model, write_model, write_model_bin
@@ -39,6 +41,7 @@ from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, read_json, save_csv, write_json_atomic
 from gs3d_pipeline.runtime.run import is_imported
+from gs3d_pipeline.steps._runs import auto_crop_of_points, describe_crop
 from gs3d_pipeline.steps.base import StepDef
 
 BOARD_STAT_KEYS = ("name", "dictionary", "squares_x", "squares_y", "square_length_mm", "marker_length_mm")
@@ -220,8 +223,23 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         else:
             log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）")
 
+    # ---- 6. 裁切框（crop: auto 時由本次對齊後的稀疏點計算，M6c；畫在檢查圖上給使用者確認）
+    crop_box: dict[str, Any] | None
+    if isinstance(scene.crop, Crop):
+        crop_box = scene.crop.model_dump()
+    else:
+        pts_w = np.array([p.xyz for p in aligned.points.values()], float).reshape(-1, 3)
+        try:
+            crop_box, crop_info = auto_crop_of_points(pts_w, cfg.params.crop_auto, "本次 align")
+        except InputError as e:
+            crop_box = None
+            ctx.warn(f"{e}（align 照常輸出；之後用到 crop 的步驟會停止）")
+        else:
+            log.info(describe_crop(crop_box, crop_info))
+            stats.update({"crop": crop_box, "crop_auto": crop_info})
+
     outline_w = board_outline_world(board_cfg, origin_mode)        # 與上面 to_world 同一個原點
-    imwrite(run_dir / "align_check.jpg", draw_align_check(aligned, corners_w, outline_w, scene.crop.model_dump()))
+    imwrite(run_dir / "align_check.jpg", draw_align_check(aligned, corners_w, outline_w, crop_box))
 
     M = np.eye(4)
     M[:3, :3], M[:3, 3] = s * R, t

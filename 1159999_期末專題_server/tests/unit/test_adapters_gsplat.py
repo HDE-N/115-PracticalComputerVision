@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from conftest import SCENE
 from gs3d_pipeline.adapters import gsplat as G
 from gs3d_pipeline.config.loader import load_config
 from gs3d_pipeline.config.schema import TrainerConfig
@@ -26,7 +27,7 @@ DATA, RES = Path("/w/align/dataset"), Path("/w/train/gsplat")
 
 
 def _tc(project: ProjectPaths, *sets: str) -> TrainerConfig:
-    return load_config(project, "box_001", list(sets)).model.pipeline.trainer
+    return load_config(project, SCENE, list(sets)).model.pipeline.trainer
 
 
 def _plan(tc: TrainerConfig, data: Path = DATA) -> G.TrainPlan:

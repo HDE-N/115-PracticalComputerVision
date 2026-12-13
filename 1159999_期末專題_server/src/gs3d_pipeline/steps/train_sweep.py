@@ -24,10 +24,10 @@ GPU：訓練由各組子行程的 gsplat 執行；比較階段以 gsplat 在 GPU
   ② 移植自原資料夾 tools/train_sweep.py（2026-12-13，比較方法、比較表欄位、stats 鍵、sweep_state.json 格式不變）；
      core/compare.py（nanmean、crop_gaussians、color_fit、scale_K、downscale）、core/plots.py（draw_sweep_compare）、
      core/render.py（GaussianRenderer、psnr）、core/gs_ply.py（read_ply）、core/views.py（pick_evenly）、
-     core/gpu.py（cuda_available、release_cuda_cache）、steps/_runs.py（test_views、render_mode_of）、
-     steps/_sweep.py（設定組、子行程、以 pid 找 run、接續）
+     core/gpu.py（cuda_available、release_cuda_cache）、steps/_runs.py（test_views、render_mode_of；
+     crop_of、describe_crop：crop: auto，M6c）、steps/_sweep.py（設定組、子行程、以 pid 找 run、接續）
   ③ 自行撰寫（原資料夾撰寫）：設定組排程、接續 / 沿用、共同遮罩（交集）的物體區域 PSNR 與覆蓋率、
-     顏色校正比較、多尺度比較、比較表與對照圖
+     顏色校正比較、多尺度比較、比較表與對照圖；M6c（2026-12-13）：crop: auto 由基準組的 align run 計算
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.steps import _sweep
-from gs3d_pipeline.steps._runs import render_mode_of
+from gs3d_pipeline.steps._runs import crop_of, describe_crop, render_mode_of
 from gs3d_pipeline.steps._runs import test_views as align_test_views
 from gs3d_pipeline.steps._sweep import fmt
 from gs3d_pipeline.steps.base import StepDef
@@ -376,11 +376,15 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     roi: dict[str, dict[str, Any]] = {}
     mask_ratio: float | None = None
     modes: dict[str, str] = {}
+    crop_auto: dict[str, Any] | None = None
     if not cuda_available():
         ctx.check("物體區域比較", False, "沒有 CUDA GPU，gsplat 無法渲染，只列 gsplat 指標", warn_only=True)
     elif not ref_s9:
         ctx.check("物體區域比較", False, f"基準組 {ref} 的 stats.json 沒有 input_run（align run）", warn_only=True)
     else:
+        if crop == "auto":                               # M6c：由基準組使用的 align run 計算
+            crop, crop_auto = crop_of(crop, ctx.upstream("align", primary=False, ref=ref_s9), cfg.params.crop_auto)
+            log.info(describe_crop(crop, crop_auto))
         roi, mask_ratio, modes = compare_roi(ctx, P, crop, runs, comparable, ref, ref_s9, ref_te, scales)
 
     # ---- 5. 比較表
@@ -393,10 +397,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     log.info(f"輸出：{ctx.paths.rel(run_dir)}（sweep_summary.md、compare_<名稱>.jpg）；各組 train run 在 "
              f"{ctx.paths.rel(s10_dir)}/，latest.txt 未改動")
     log.info(f"選定設定後，正式執行：gs3d run train --scene {scene} --set pipeline.trainer.preset=<名稱>")
-    return {"presets": names, "ref_preset": ref, "s9_run": ref_s9, "test_every": ref_te,
-            "mask_mode": P.mask_mode, "mask_ratio": mask_ratio, "eval_scales": scales, "rasterize_modes": modes,
-            "state": state, "summary": rows,
-            "gpu_used": {"train": "各組 train 步驟（gsplat GPU）", "compare": bool(roi)}}
+    out: dict[str, Any] = {
+        "presets": names, "ref_preset": ref, "s9_run": ref_s9, "test_every": ref_te,
+        "mask_mode": P.mask_mode, "mask_ratio": mask_ratio, "eval_scales": scales, "rasterize_modes": modes,
+        "state": state, "summary": rows,
+        "gpu_used": {"train": "各組 train 步驟（gsplat GPU）", "compare": bool(roi)}}
+    if crop_auto is not None:                            # 手填方框時不加鍵（stats 與原版相同）
+        out.update({"crop": crop, "crop_auto": crop_auto})
+    return out
 
 
 STEP = StepDef("train_sweep", run, add_arguments=_sweep.add_arguments,

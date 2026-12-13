@@ -52,6 +52,8 @@ stats.json 的鍵（同原版）：
 - `train_minutes, wall_minutes, peak_gpu_mem_gb, render_s_per_image, ply, ply_from, ply_mb`
 - `opacity_gt_0p5_ratio, axis_max_median_m, axis_max_p99_m, means_p1_m, means_p99_m, in_sparse_bounds_ratio, in_crop_ratio`
 - `normalize_world_space, val_compare_images, gpu, gpu_used{train,eval}, gsplat_dir, gsplat_commit, command, gsplat_exit_code`
+- （`crop: auto`，M6c）`crop, crop_auto`：由 align run 算出的自動裁切框（訓練前先算，算不出來時結束碼 1、不開始訓練）；
+  只用在 `in_crop_ratio` 與 `gaussians_check.jpg`。手填方框時沒有這兩個鍵。
 - `dataset_dir` 相對於工作區（原版相對於原資料夾根目錄）。
 - `--dry-run` 時為 `input_run, dry_run: true, command, preset, strategy, max_steps_effective, data_factor, test_every`。
 

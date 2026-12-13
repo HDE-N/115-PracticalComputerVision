@@ -20,11 +20,21 @@
 | M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | **驗收通過（2026-12-13）** |
 | M4 | 一行執行整個流程、前端銜接（status / events / catalog） | **驗收通過（2026-12-13）** |
 | M5 | 實驗工具（SfM / 訓練設定比較） | 驗收通過（2026-12-13） |
-| M6 | 錄影 / 大型資料集 | — |
+| M6 | 錄影 / 大型資料集 | 計劃書已同意（2026-12-13，PLAN.md 第 5.6 節）；順序 M6c → M6a → M6b。M6c（`crop: auto`、多物體量測、export 裁減）驗收通過（第 5.7 節）；M6a（錄影匯入、挑影格）程式驗收通過，實際錄影待 Pi 能用時隨 M6b 驗收（第 5.8 節） |
 
 詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
 
 ## 安裝（伺服器，conda 環境 gs3d）
+
+環境檔在 `envs/`（M6a）：`envs/gs3d.yml`（Python 套件的版本）、`envs/colmap.yml`（COLMAP）。
+新機器從環境檔建立，步驟寫在 `envs/gs3d.yml` 開頭（含 gsplat 從原始碼安裝）：
+
+```bash
+conda env create -f envs/gs3d.yml
+conda env create -f envs/colmap.yml
+```
+
+已有環境時：
 
 ```bash
 conda activate gs3d
@@ -32,7 +42,7 @@ cd ~/115-PracticalComputerVision/1159999_期末專題_server
 pip install -e ".[dev]"       # 套件本身 + 開發工具（pytest、ruff、mypy）；numpy / torch / gsplat / OpenCV 沿用環境中已安裝的版本
 gs3d --version
 gs3d doctor                   # 檢查 Python 套件、GPU、COLMAP、gsplat、ffmpeg、硬碟空間
-bash scripts/check.sh         # ruff lint、mypy、單元測試
+bash scripts/check.sh         # ruff lint、mypy、單元測試（含 tests/unit/test_environment.py：已安裝版本 = envs/gs3d.yml）
 ```
 
 `configs/rig.yaml`、`configs/board.yaml` 由原資料夾複製（Pi 重新標定後再複製一次）：
@@ -41,8 +51,9 @@ bash scripts/check.sh         # ruff lint、mypy、單元測試
 cp ../1159999_期末專題/config/rig.yaml ../1159999_期末專題/config/board.yaml configs/
 ```
 
+複製 `board.yaml` 後要補回 `thickness_mm: 2.4`（板子厚度，M6a；原資料夾沒有這個鍵，沒有時視為 0）。
+
 COLMAP 在另一個 conda 環境（`colmap`），路徑寫在 `configs/pipeline.yaml` 的 `colmap.bin`。
-環境的完整安裝步驟見原資料夾的 `PATH.md`。
 
 ## 使用
 

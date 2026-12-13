@@ -109,3 +109,31 @@ def test_draw_check_returns_image(crop: dict | None) -> None:
     img = measure.draw_check(pts, rgb, chosen, comps, best, table, np.full((500, 3), 0.5), 0.0, crop, panel=400)
     assert img.dtype == np.uint8
     assert img.shape == (400, 806, 3)
+    img2 = measure.draw_check(pts, rgb, chosen, comps, best, table, np.full((500, 3), 0.5), 0.0, crop, panel=400,
+                              matched=[1])
+    assert img2.shape == img.shape and not np.array_equal(img2, img)          # 配對到的 #2 改畫綠框
+
+
+# ---------------------------------------------------------------- 多物體配對（M6c）
+def test_dims_err_pct_sorts_both_sides() -> None:
+    assert measure.dims_err_pct([100, 200, 50], [50, 100, 200]) == [0.0, 0.0, 0.0]
+    np.testing.assert_allclose(measure.dims_err_pct([210, 105, 140], [200, 100, 150]), [5.0, 100 / 15, 5.0])
+
+
+def test_match_objects_order_and_extra() -> None:
+    comps = [[205.0, 138.0, 104.0], [31.0, 29.0, 10.0], [79.0, 61.0, 50.5]]      # 大盒子、雜物、小盒子
+    refs = [[60, 80, 50], [210, 140, 105]]                                       # 順序與量到的不同
+    out = measure.match_objects(refs, comps)
+    assert [j for j, _ in out] == [2, 0]                                         # 雜物（#2）沒有被配對
+    e0 = out[0][1]
+    assert e0 is not None and max(e0) == pytest.approx(100 / 60)                 # 60 → 61
+    e1 = out[1][1]
+    assert e1 is not None and max(e1) == pytest.approx(5 / 210 * 100)
+
+
+def test_match_objects_fewer_components() -> None:
+    refs = [[210, 140, 105], [80, 60, 50], [30, 30, 30]]
+    out = measure.match_objects(refs, [[208.0, 141.0, 104.0], [79.0, 60.0, 50.0]])
+    assert [j for j, _ in out] == [0, 1, None] and out[2] == (None, None)
+    assert measure.match_objects([[1, 2, 3]], []) == [(None, None)]
+    assert measure.match_objects([], [[1.0, 2.0, 3.0]]) == []

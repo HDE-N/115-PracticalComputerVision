@@ -164,3 +164,11 @@ def test_splat_to_gaussians_inverts_quantization() -> None:
         R1, R2 = qvec_to_R(q[i]), qvec_to_R(back.quats[i])
         ang = np.degrees(np.arccos(np.clip((np.trace(R1.T @ R2) - 1) / 2, -1, 1)))
         assert ang < 3.0
+
+
+def test_trim_count() -> None:
+    """M6c：大小上限內最多幾顆（每顆 32 bytes，MB = 10⁶ bytes）。"""
+    assert splat.trim_count(1000, 100) == 1000                     # 沒超過：不裁減
+    assert splat.trim_count(10_000_000, 100) == 3_125_000
+    assert splat.trim_count(25_000, 0.32) == 10_000
+    assert splat.trim_count(25_000, 0.00001) == 0                  # 一顆都放不下

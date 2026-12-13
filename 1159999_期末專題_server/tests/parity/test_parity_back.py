@@ -12,7 +12,7 @@
   - components.csv 逐位元組相同。
   - summary.md 把產生時間與 run 名稱換掉後相同。
 - export（GPU）：匯入原版 cleanup（+ 它記錄的 train、align）與 evaluate 後執行。
-  - .splat、site/index.html 逐位元組相同。
+  - .splat 逐位元組相同；site/index.html 把 M6a 決定 6 的兩行（預設場景、沒有場景的提示）換回原版後逐位元組相同。
   - 網頁設定除了 created、export_run 以外相同。
 - dense：匯入原版的 dense 工作區 run，以 `--reuse-dense` 執行（不跑 COLMAP；同原版加 `params.evaluate.table_y_m=0.0`）。
   - fused_crop.ply、mesh_*_crop.ply、components.csv 逐位元組相同。
@@ -81,6 +81,23 @@ def _check_marks(run: Path) -> list[tuple[str, bool, bool]]:
 def _same_files(a: Path, b: Path, names: list[str]) -> None:
     for n in names:
         assert filecmp.cmp(a / n, b / n, shallow=False), f"{n} 與原版不同"
+
+
+# M6a 決定 6：web/index.html 拿掉 box_001 預設場景（改了 1 行、加了 1 行；site/ 的 meta 一定有場景，加的那行不會執行）
+WEB_DEFAULT_NEW = b"""?.content || "";\n"""
+WEB_DEFAULT_ORIG = b"""?.content || "box_001";\n"""
+WEB_HINT_LINE_START = b"""    if (!scene) throw new Error("""
+
+
+def _site_index_as_original(p: Path) -> bytes:
+    """site/index.html 把決定 6 的兩行換回原版（各必須剛好出現一次，其他位元組不動）。"""
+    data = p.read_bytes()
+    assert data.count(WEB_DEFAULT_NEW) == 1, "預設場景那一行不是 M6a 的寫法"
+    lines = data.split(b"\n")
+    hint = [i for i, s in enumerate(lines) if s.startswith(WEB_HINT_LINE_START)]
+    assert len(hint) == 1, "沒有場景時顯示提示的那一行不是剛好一行"
+    del lines[hint[0]]
+    return b"\n".join(lines).replace(WEB_DEFAULT_NEW, WEB_DEFAULT_ORIG)
 
 
 def _drop(d: dict[str, Any], keys: set[str]) -> dict[str, Any]:
@@ -223,7 +240,9 @@ def test_export_matches_original(cuda: None, parity_output: Path, project: Proje
     new, orig = _latest(project, "export"), _run(parity_output, "export")
 
     _same_files(new, orig, [f"{SCENE}.splat"])
-    _same_files(new / "site", orig / "site", ["index.html", f"assets/{SCENE}.splat"])
+    _same_files(new / "site", orig / "site", [f"assets/{SCENE}.splat"])
+    assert _site_index_as_original(new / "site" / "index.html") == (orig / "site" / "index.html").read_bytes(), \
+        "site/index.html 與原版不同（M6a 決定 6 的兩行以外）"
     skip_cfg = {"created", "export_run"}
     wn, wo = _json(new / f"{SCENE}.json"), _json(orig / f"{SCENE}.json")
     assert wn["export_run"] == new.name

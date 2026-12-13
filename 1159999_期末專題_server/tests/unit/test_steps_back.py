@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import BOARD, REPO_ROOT
+from conftest import BOARD, REPO_ROOT, SCENE
 from gs3d_pipeline.cli import main
 from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, write_model, write_model_bin
 from gs3d_pipeline.core.gs_ply import SH_C0, Gaussians, read_ply, write_ply
@@ -42,7 +42,6 @@ from gs3d_pipeline.steps import export as EX
 
 W, H = 32, 24
 N_IMG = 16                                  # 2 台相機 × 8 組 → test_every 8 → 2 張測試影像
-SCENE = "box_001"
 FAKE_GPU = {"torch": "test", "torch_cuda": "test", "cuda": True, "name": "FakeGPU", "memory_gb": 1.0,
             "capability": "0.0", "n_gpus": 1}
 
@@ -95,9 +94,26 @@ def _box_points(rng: np.random.Generator, n: int, center_z: float = 0.0) -> np.n
     return np.c_[rng.uniform(-0.105, 0.105, n), rng.uniform(0.0, 0.105, n), rng.uniform(-0.07, 0.07, n) + center_z]
 
 
+def _table_sparse(rng: np.random.Generator) -> np.ndarray:
+    """crop: auto（M6c）用的稀疏點：桌面 0.6 × 0.6 m（y ≈ 0）+ 盒子。
+
+    自動裁切框約 x、z ±0.344、y −0.03～0.154 m。
+    """
+    table = np.c_[rng.uniform(-0.3, 0.3, 1000), rng.normal(0.0, 0.001, 1000), rng.uniform(-0.3, 0.3, 1000)]
+    return np.vstack([table, _box_points(rng, 300)])
+
+
+def _small_box_points(rng: np.random.Generator, n: int, center_z: float) -> np.ndarray:
+    """小盒子（長 80、寬 60、高 52 mm），體積內均勻分布。"""
+    return np.c_[rng.uniform(-0.04, 0.04, n), rng.uniform(0.0, 0.052, n), rng.uniform(-0.03, 0.03, n) + center_z]
+
+
 # ---------------------------------------------------------------- 合成的上游 run
-def _align_run(project: ProjectPaths, name: str = "run_20261212_090000") -> Path:
-    """align 的輸出：dataset/images（攤平檔名）、dataset/sparse/0（二進位）、sparse_aligned（文字）、alignment.json。"""
+def _align_run(project: ProjectPaths, name: str = "run_20261212_090000", pts: np.ndarray | None = None) -> Path:
+    """align 的輸出：dataset/images（攤平檔名）、dataset/sparse/0（二進位）、sparse_aligned（文字）、alignment.json。
+
+    pts：稀疏點（預設 50 個隨機點；crop: auto 的測試傳入桌面 + 盒子的點）。
+    """
     run = _sdir(project, "align") / name
     img_dir = run / "dataset" / "images"
     img_dir.mkdir(parents=True)
@@ -111,7 +127,8 @@ def _align_run(project: ProjectPaths, name: str = "run_20261212_090000") -> Path
         assert ok
         (img_dir / f"cam{c}__group_{grp:05d}.jpg").write_bytes(buf.tobytes())
         images[k + 1] = Image(k + 1, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, -0.2, 0.6 + 0.01 * k]), 1, name_k)
-    pts = rng.uniform(-0.1, 0.1, (50, 3))
+    if pts is None:
+        pts = rng.uniform(-0.1, 0.1, (50, 3))
     points = {i + 1: Point3D(i + 1, p, np.array([128, 128, 128]), 0.5, []) for i, p in enumerate(pts)}
     model = Model(cams, images, points)
     (run / "dataset" / "sparse" / "0").mkdir(parents=True)
@@ -230,7 +247,7 @@ def fake_gsplat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tpl / "mode.txt").write_text("normal", encoding="utf-8")
     rng = np.random.default_rng(3)
     means = np.c_[rng.uniform(-0.1, 0.1, 1000), rng.uniform(0.0, 0.1, 1000), rng.uniform(-0.1, 0.1, 1000)]
-    write_ply(tpl / "point_cloud.ply", _gaussians(means))                # 全部在 box_001 的裁切框內
+    write_ply(tpl / "point_cloud.ply", _gaussians(means))                # 全部在合成場景的裁切框內
     ok, buf = cv2.imencode(".png", rng.integers(0, 256, (H, 2 * W, 3), dtype=np.uint8))
     assert ok
     (tpl / "render.png").write_bytes(buf.tobytes())
@@ -311,6 +328,20 @@ def test_train_no_gpu_and_failure(project: ProjectPaths, fake_gsplat: Path, monk
     assert read_latest(_sdir(project, "train")) is None
 
 
+def test_train_crop_auto(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M6c：crop: auto 在訓練前由 align run 計算；算不出來時不開始訓練。"""
+    _gpu(monkeypatch)
+    _align_run(project)                                      # 50 個隨機點：桌面點不足
+    assert main(_train_args(project, fake_gsplat, "--set", "scene.crop=auto")) == 1
+    run = _last_run(project, "train")
+    assert "crop: auto 無法計算" in read_json(run / "manifest.json")["error"] and not (run / "gsplat").exists()
+    align = _align_run(project, "run_20261212_090001", pts=_table_sparse(np.random.default_rng(9)))
+    assert main(_train_args(project, fake_gsplat, "--set", "scene.crop=auto")) == 0
+    st = read_json(_latest(project, "train") / "stats.json")
+    assert st["input_run"] == align.name and st["crop_auto"]["align_run"] == align.name
+    assert st["crop"]["min"][1] == -0.03 and st["in_crop_ratio"] == pytest.approx(1.0)
+
+
 def test_train_checkpoint_fallback(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     torch = pytest.importorskip("torch")
     _align_run(project)
@@ -386,6 +417,34 @@ def test_cleanup_missing_recorded_align(project: ProjectPaths, monkeypatch: pyte
     assert "run_20991231_000000" in err and "gs3d runs import" in err
 
 
+def test_cleanup_crop_auto(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M6c：crop: auto 由 train 使用的 align run 的稀疏點計算；高處的孤立點在裁切時就被去掉。"""
+    _no_gpu(monkeypatch, "cleanup")
+    align = _align_run(project, pts=_table_sparse(np.random.default_rng(9)))
+    _train_run(project, align, _dirty_model(np.random.default_rng(5)))
+    assert main([*_g(project), "run", "cleanup", "--scene", SCENE, "--set", "scene.crop=auto",
+                 "--set", "params.cleanup.knn_verify_samples=0"]) == 0
+    run = _latest(project, "cleanup")
+    st = read_json(run / "stats.json")
+    assert st["crop_auto"]["source"] == "auto" and st["crop_auto"]["align_run"] == align.name
+    lo, hi = np.array(st["crop"]["min"]), np.array(st["crop"]["max"])
+    np.testing.assert_allclose([lo[0], hi[0], lo[2], hi[2]], [-0.344, 0.344, -0.344, 0.344], atol=0.01)
+    assert lo[1] == -0.03 and 0.145 < hi[1] < 0.165
+    rows = load_csv(run / "filter_steps.csv")
+    assert int(rows[1]["removed"]) == N_OUT + N_ISO                       # 框下方的點 + 高處的孤立點
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["裁切框邊界"]["ok"]
+
+
+def test_cleanup_crop_auto_without_table_points(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_gpu(monkeypatch, "cleanup")
+    align = _align_run(project)                              # 50 個隨機點：桌面點不足
+    _train_run(project, align, _gaussians(np.zeros((10, 3))))
+    assert main([*_g(project), "run", "cleanup", "--scene", SCENE, "--set", "scene.crop=auto"]) == 1
+    err = read_json(_last_run(project, "cleanup") / "manifest.json")["error"]
+    assert "crop: auto 無法計算" in err and align.name in err and "手填方框" in err
+
+
 # ---------------------------------------------------------------- evaluate
 def _chain(project: ProjectPaths, *, train_passed: bool = False) -> tuple[Path, Path, Path]:
     """ingest → preprocess → sfm → align → train → cleanup 的 run 鏈（cleanup 有合成盒子的 cleaned.ply）。"""
@@ -437,6 +496,43 @@ def test_evaluate_chain_and_measure(project: ProjectPaths) -> None:
     assert load_csv(run / "components.csv")[0]["measured"] == "True" and (run / "measure_check.jpg").is_file()
     st = read_json(run / "stats.json")
     assert st["input_run"] == cleanup.name and st["object"]["n_gaussians"] == o["n_gaussians"]
+
+
+def test_evaluate_multi_objects(project: ProjectPaths) -> None:
+    """M6c：場景檔 measured.objects —— 兩個盒子各自配對與檢查；尺寸寫錯、多列一個物體時不通過。"""
+    _, _, cleanup = _chain(project)
+    rng = np.random.default_rng(13)
+    write_ply(cleanup / "cleaned.ply", _cat(read_ply(cleanup / "cleaned.ply"),
+                                            _gaussians(_small_box_points(rng, 8000, 0.25))))
+    base = [*_g(project), "run", "evaluate", "--scene", SCENE, "--set", "scene.measured.object_dims_mm=null"]
+    # 實測高度含板子厚度（合成板子 thickness_mm 2.4 → table_y_m = −2.4 mm）：小盒子 52 + 2.4 ≈ 54 mm
+    objs = "[{name: big, dims_mm: [210, 140, 105]}, {name: small, dims_mm: [60, 80, 54]}]"
+    assert main([*base, "--set", f"scene.measured.objects={objs}"]) == 0
+    run = _latest(project, "evaluate")
+    m = read_json(run / "metrics.json")
+    out = {o["name"]: o for o in m["objects"]}
+    assert (out["big"]["component"], out["small"]["component"]) == (1, 2)
+    assert out["big"]["ok"] and out["small"]["ok"] and max(out["small"]["err_pct"]) < 2.0
+    assert m["object"]["measured_mm"] is None and m["object"]["n_gaussians"] > 10000      # 側視圖仍是最大的一團
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["物體尺寸：big"]["ok"] and checks["物體尺寸：small"]["ok"] and "物體尺寸" not in checks
+    assert [r["name"] for r in load_csv(run / "components.csv")] == ["big", "small"]
+    target = next(t for t in m["targets"] if t["item"] == "物體尺寸誤差")
+    assert target["result"] == "達成" and "配對 2/2" in target["value"]
+    summary = (run / "summary.md").read_text(encoding="utf-8")
+    assert "## 各物體" in summary and "| small | #2 |" in summary and "未提供" not in summary
+
+    objs = ("[{name: big, dims_mm: [210, 140, 105]}, {name: small, dims_mm: [60, 80, 80]}, "
+            "{name: ghost, dims_mm: [30, 30, 30]}]")
+    assert main([*base, "--set", f"scene.measured.objects={objs}"]) == 2
+    run = _last_run(project, "evaluate")
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["物體尺寸：big"]["ok"] and not checks["物體尺寸：small"]["ok"]
+    assert not checks["物體尺寸：ghost"]["ok"] and "沒有配對到" in checks["物體尺寸：ghost"]["detail"]
+    m = read_json(run / "metrics.json")
+    assert next(o for o in m["objects"] if o["name"] == "ghost")["component"] is None
+    target = next(t for t in m["targets"] if t["item"] == "物體尺寸誤差")
+    assert target["result"] == "未達" and "配對 2/3" in target["value"]
 
 
 def test_evaluate_broken_chain(project: ProjectPaths) -> None:
@@ -501,12 +597,38 @@ def test_export_fails_size_keeps_web(project: ProjectPaths, tmp_path: Path, monk
     _chain(project)
     web = _web_dir(tmp_path)
     assert main([*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}",
-                 "--set", "params.export.max_size_mb=0.0001"]) == 2
+                 "--set", "params.export.max_size_mb=0.0001", "--set", "params.export.trim_to_max_size=false"]) == 2
     run = _last_run(project, "export")
     assert not (web / "assets").exists() and not (run / "site").exists()
     st = read_json(run / "stats.json")
     assert st["web_assets"] is None and st["site"] is None and (run / f"{SCENE}.json").is_file()
     assert read_latest(run.parent) is None
+
+
+def test_export_trims_to_max_size(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M6c：超過大小上限時依重要度只保留前 ⌊上限 / 32 bytes⌋ 顆（只警告）；不依重要度排序時不裁減。"""
+    _no_gpu(monkeypatch, "export")
+    _, _, cleanup = _chain(project)
+    web = _web_dir(tmp_path)
+    args = [*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}",
+            "--set", "params.export.max_size_mb=0.32"]
+    assert main(args) == 0
+    run = _latest(project, "export")
+    g = read_ply(cleanup / "cleaned.ply")
+    arr, _, _, _ = to_splat(g, True)
+    assert len(g) == 25000 and (run / f"{SCENE}.splat").stat().st_size == 320000
+    assert read_splat(run / f"{SCENE}.splat").tobytes() == arr[:10000].tobytes()
+    st = read_json(run / "stats.json")
+    assert st["trim"] == {"n_before": 25000, "n_after": 10000, "dropped": 15000, "dropped_ratio": pytest.approx(0.6),
+                          "max_size_mb": 0.32}
+    assert st["n_gaussians"] == st["web_config"]["n_gaussians"] == 10000 and st["readback"]["pos_err_m"] == 0.0
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["裁減到大小上限"]["warn_only"] and not checks["裁減到大小上限"]["ok"]
+    assert checks[".splat 大小"]["ok"] and checks["讀回：檔案長度"]["ok"] and checks["讀回：位置"]["ok"]
+
+    assert main([*args, "--set", "params.export.sort_by_importance=false"]) == 2
+    st = read_json(_last_run(project, "export") / "stats.json")
+    assert "trim" not in st and st["n_gaussians"] == 25000
 
 
 def test_export_site_helpers(tmp_path: Path) -> None:
@@ -572,6 +694,18 @@ def test_dense_reuse(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> 
     checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
     assert checks["板子平面高度（S9 對齊驗證）"]["ok"] and checks["網格"]["ok"] and checks["找到物體"]["ok"]
     assert "COLMAP 參數名稱" not in checks
+
+
+def test_dense_reuse_crop_auto(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M6c：crop: auto 由 align run 計算（約 ±0.344 m、高 0.154 m），同樣裁掉框外的 300 點。"""
+    _no_gpu(monkeypatch, "dense")
+    align = _align_run(project, pts=_table_sparse(np.random.default_rng(9)))
+    prev = _dense_ws(project, align)
+    assert main([*_g(project), "run", "dense", "--scene", SCENE, "--reuse-dense", prev.name,
+                 "--set", "params.dense.min_points_in_crop=100", "--set", "scene.crop=auto"]) == 0
+    st = read_json(_latest(project, "dense") / "stats.json")
+    assert (st["n_fused"], st["n_crop"]) == (10300, 10000)
+    assert st["crop_auto"]["align_run"] == align.name and st["crop"]["min"][1] == -0.03
 
 
 def test_dense_reuse_errors(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:

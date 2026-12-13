@@ -9,7 +9,8 @@
        以 NumPy 重寫（顏色改為四捨五入，原程式為無條件捨去）
   ② 移植自原資料夾 S14/export.py 的 SPLAT_DTYPE、unit_quats、to_splat、splat_to_gaussians（2026-12-12，數值運算不變）；
      core/gs_ply.py（Gaussians、SH_C0）
-  ③ 自行撰寫：write_splat、read_splat（原本在 S14 主程式中以 tofile / fromfile 直接寫）
+  ③ 自行撰寫：write_splat、read_splat（原本在 S14 主程式中以 tofile / fromfile 直接寫）；
+     M6c（2026-12-13）：trim_count（大小上限內最多幾顆）
 """
 
 from __future__ import annotations
@@ -26,6 +27,11 @@ SPLAT_DTYPE = np.dtype([("pos", "<f4", (3,)), ("scale", "<f4", (3,)), ("rgba", "
 SPLAT_ITEMSIZE = 32
 if SPLAT_DTYPE.itemsize != SPLAT_ITEMSIZE:     # 原版為 assert；改成明確檢查（python -O 也會執行）
     raise RuntimeError(f"SPLAT_DTYPE 應為 {SPLAT_ITEMSIZE} bytes，實際 {SPLAT_DTYPE.itemsize}")
+
+
+def trim_count(n: int, max_mb: float) -> int:
+    """.splat 不超過 max_mb（10⁶ bytes）時最多保留幾顆：min(n, ⌊max_mb × 10⁶ / 32⌋)。"""
+    return min(int(n), int(max_mb * 1e6 // SPLAT_ITEMSIZE))
 
 
 def unit_quats(q: np.ndarray) -> np.ndarray:
