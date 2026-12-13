@@ -1,10 +1,10 @@
-# 拍攝端程式（Raspberry Pi 5）：不打包安裝，在專案資料夾以 python -m pi_rig 執行。
+# 拍攝端程式（Raspberry Pi）：不打包安裝，在專案資料夾以 python -m pi_rig 執行。
 # 本檔只放 ruff 與 pytest 的設定（規範同 ../1159999_期末專題_server）。
 
 [project]
 name = "pi-rig"
 version = "0.1.0"
-description = "1159999_期末專題 拍攝端：串流、自動調整、拍照、標定、錄影（Raspberry Pi 5）"
+description = "1159999_期末專題 拍攝端：串流、自動調整、拍照、標定、錄影（Raspberry Pi）"
 requires-python = ">=3.10"
 dependencies = ["numpy", "opencv-python-headless", "PyYAML", "Flask>=3.0"]
 
