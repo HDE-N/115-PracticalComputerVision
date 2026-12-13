@@ -1,6 +1,6 @@
 # 計劃書：拍攝端程式 `1159999_期末專題_pi`
 
-> 狀態：**使用者同意（2026-12-13：「同意，六項都照建議，開始寫 P0」）。P0（骨架、串流、自動調整）2026-12-13 驗收通過（Pi 4 實機，第 5 節）；下一步 P1（拍照、檔案管理）計劃細節待寫**。
+> 狀態：**使用者同意（2026-12-13：「同意，六項都照建議，開始寫 P0」）。P0（骨架、串流、自動調整）2026-12-13 驗收通過（Pi 4 實機，第 5 節）。P1（拍照、檔案管理，第 6 節）使用者同意（2026-12-13：「同意，五項都照建議，開始寫 P1」），程式完成，待驗收（第 6.6 節）**。
 > 第 4 節的 6 項都採用建議值。
 > 來由（2026-12-13 使用者）：
 > 1. Pi 的程式單獨放在 `1159999_期末專題_pi`。
@@ -47,7 +47,8 @@
 │   ├── photo.py              同步拍一組（照片與標定共用，移植自 S5/capture_rig.py）
 │   ├── calib.py              Pi 端標定（移植自 common/pi_calib.py，計算方式不變）
 │   ├── recorder.py           錄影：每台一個寫入執行緒、片段切換、時間戳
-│   ├── storage.py            根目錄檢查、路徑限制、剩餘空間、session 列表、刪除
+│   ├── files.py              檔案管理：session 列表、內容、縮圖、下載、備註、刪除（P1）
+│   ├── storage.py            根目錄檢查、路徑限制、剩餘空間、fsync 寫檔
 │   └── system.py             溫度、vcgencmd get_throttled、記憶體
 ├── web/index.html            單一頁面（原生 JavaScript，不用前端框架）
 └── tests/                    單元測試（假相機，不需要實際相機）
@@ -229,3 +230,161 @@ gain 不影響內參，不警告。錄影中不能執行自動調整。
      按「儲存」後重新啟動程式，對焦與 gain 讀回值相同。
      - 2026-12-13 使用者決定：原本要求「兩台都沒有警告」，改成「功能正常即可」。
        理由：「當前環境不可避免的會拍攝到玻璃或其他會反光的物品」。
+
+## 6. P1 細節：拍照與檔案管理（2026-12-13，程式完成，待驗收）
+
+### 6.1 拍照（移植原資料夾 S5/capture_rig.py 的場景模式）
+
+**session 的開始與結束**（S5 是一次執行一個 session；本專案程式常駐，改成網頁上開始 / 結束）
+1. 網頁輸入場景名稱，按「開始拍照」。
+   - 場景名稱：英數字、`_`、`-`，1–64 字，第一個字是英數字。伺服器以同名的 `configs/scenes/<scene>.yaml` 匯入。
+   - 開始前做儲存檢查（含寫入測試）。不通過就拒絕，並顯示原因。
+   - 建立 `<storage.root>/photo/<scene>/<YYYYMMDD_HHMMSS>/`，寫入 `session.json`。
+2. 按「拍攝」或空白鍵拍一組（第 6.2 節）。
+3. 按「結束拍照」：寫入 `session_summary.json` 與 `SHA256SUMS`。
+   - 程式結束（Ctrl+C、SIGTERM）時，如果還有開著的 session，會自動結束並寫入這兩個檔，`stopped_reason` 填「程式結束」。
+   - 斷電時沒有 `session_summary.json`，伺服器 ingest 只會警告，已拍的組都還在（每張都 fsync）。
+4. **接續**：檔案頁可以對已結束的拍照 session 按「接續拍攝」。組號接著編，另寫 `session_resume_<時間>.json`，`session.json` 保留第一次的內容（同 S5）。
+   結束時重寫 `session_summary.json` 與 `SHA256SUMS`。
+
+**session 開著時鎖定相機設定**：自動調整、套用設定檔、手動改對焦與 gain 都拒絕，要先結束 session。
+同一個 session 的對焦必須一致，內參和對焦綁定。
+
+**檔案格式**：和 S5 相同，伺服器 `gs3d run ingest` 可以直接讀。欄位名稱不變，只多加幾個欄位。
+```
+<storage.root>/photo/<scene>/<session>/
+├── session.json          created、mode: "scene"、scene、profile、session、stream、
+│                         cameras（id、name、device、opened_size）、controls（每台：設定值、讀回值、不同的項目）、
+│                         pi_config（設定檔快照）；新增 program: "pi_rig <版本>"
+├── session_resume_<時間>.json   接續時的紀錄（同 session.json 的欄位）
+├── group_00001/
+│   ├── cam0.jpg、cam1.jpg   相機的 MJPEG 原始影格（不解碼、不重新壓縮；EOI 之後的 0 填充保留）
+│   └── group.json        group、t_trigger_wall、time、skew_ms、
+│                         frames（cam、file、t_mono、t_wall、bytes、raw_mjpeg）、throttled、throttled_text、temp_c、
+│                         focus_readback / focus_wanted（{"cam0": …}）、retake、retake_reasons
+├── notes.txt             備註（檔案頁寫入）
+├── session_summary.json  ended、groups_total、groups_ok_this_run、groups_retake_this_run、stopped_reason、
+│                         runtime_min、camera_disconnects
+└── SHA256SUMS            結束時寫入：session 內所有檔案（不含 SHA256SUMS 本身）的 sha256sum 格式清單
+```
+- `SHA256SUMS` 是伺服器 ingest 已支援的選用檔，傳輸前後逐檔比對。
+- `notes.txt` 在結束後還可以修改，所以不列入 `SHA256SUMS`。伺服器把它當成一般檔案匯入。
+
+### 6.2 拍一組（移植 S5 `Capturer.capture`，判斷方式不變）
+1. 記下觸發時間，每台各收觸發之後的 3 張影格（`capture.frames_after_trigger`，逾時 2 秒）。
+   有相機沒有影格時，這組不存檔，網頁顯示錯誤。
+2. `pick_synchronized`（原 `common/pi_common.py`；只把 lambda 的迴圈變數改成預設參數綁定（ruff B023），測試對照原版）：以 cam0 的每張為基準，其他相機各取時間最接近的一張，
+   取時間差最小的組合。
+3. 每張原始 bytes 寫檔並 fsync，再寫 `group.json`，最後 fsync 資料夾。
+4. 標記「待重拍」的條件，同 S5：
+   - 時間差 > `capture.max_skew_ms`（20 ms）；
+   - 電壓不足（`vcgencmd get_throttled` 目前旗標）；
+   - 對焦讀回與設定不同（每組以 `v4l2-ctl` 讀回）。
+
+   待重拍的組照樣保存，伺服器 preprocess 會剔除。
+5. 連續 `power.stop_after_undervoltage`（3）組電壓不足時，這個 session 停止拍攝，網頁顯示原因。要結束 session、處理供電後再開新的。
+6. 拍攝前檢查剩餘空間，低於 `storage.min_free_gb` 時拒絕。
+7. 網頁顯示：組號、時間差、待重拍原因、溫度，以及最近一組兩台的縮圖。提示音同 S5：成功短音、警告中音、失敗低音。
+
+**不移植**：GPIO 按鈕與蜂鳴器、終端機按鍵（第 1 節「不做」）、運行時間提醒、自動關機。
+
+`pi.yaml` 新增兩段，數值複製自原資料夾 `config/pi.yaml`：
+```yaml
+capture:
+  frames_after_trigger: 3
+  timeout_s: 2.0
+  max_skew_ms: 20
+  focus_check: true
+power:
+  check_throttled: true
+  stop_after_undervoltage: 3
+```
+
+### 6.3 檔案管理（第 2.5 節；P1 做照片，標定與錄影在 P2、P3 接上同一套）
+| 功能 | 內容 |
+|------|------|
+| 列表 | `photo/<scene>/<session>`：建立時間、組數、待重拍數、大小、備註第一行、是否已結束（有 `session_summary.json`）、是否開著 |
+| 內容 | 每組：時間差、待重拍原因、兩台縮圖（1/8 尺寸解碼）。點縮圖開大圖（1/2 尺寸） |
+| 下載 | 單一檔案（jpg、json、notes.txt、SHA256SUMS），原檔原樣送出 |
+| 傳到伺服器 | 顯示可直接複製的 rsync 指令。Pi 的使用者名稱取自程式，IP 取自瀏覽器連線的位址，伺服器目的地留 `<伺服器資料夾>` 由使用者替換：`rsync -av --progress piuser@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<scene>/<session>/ <伺服器資料夾>/<scene>/<session>/` |
+| 備註 | `notes.txt`，上限 10 KB，寫入後 fsync |
+| 刪除 | 整個 session，網頁二次確認，請求要帶上 session 名稱，伺服器端核對後才刪。開著的 session 不能刪。刪除後在訊息區記錄 |
+
+- 所有路徑以 `safe_path` 限制在 `storage.root/photo/` 之內：拒絕 `..`、絕對路徑、指到外面的符號連結。
+  列表只認 `<scene>/<session>` 兩層，名稱符合規則的資料夾。
+- `storage.root` 下原資料夾 S5 留下的舊資料夾，不在 `photo/` 之下，不會列出也不會被刪。
+
+### 6.4 模組與網址
+| 模組 | 內容 |
+|------|------|
+| `photo.py` | `pick_synchronized`（移植，不改）、`PhotoSession`（開始、拍一組、結束、接續；寫檔格式第 6.1 節） |
+| `files.py` | session 列表、內容、縮圖、下載路徑檢查、備註、刪除 |
+| `app.py` | 新增下表的網址；`status` 加上拍照狀態；session 開著時拒絕改相機設定 |
+| `web/index.html` | 新增「拍照」與「檔案」兩區 |
+
+| 網址 | 內容 |
+|------|------|
+| `POST /api/photo/start` | `{scene}`：開始拍照 session |
+| `POST /api/photo/capture` | 拍一組 |
+| `POST /api/photo/end` | 結束 session |
+| `POST /api/photo/resume` | `{scene, session}`：接續拍攝 |
+| `GET /api/files` | 照片 session 列表 |
+| `GET /api/files/session?scene=&session=` | 內容（每組資訊）、rsync 指令 |
+| `GET /files/thumb?path=&scale=` | 縮圖（JPEG） |
+| `GET /files/download?path=` | 下載單一檔案 |
+| `POST /api/files/notes` | `{scene, session, text}`：寫入備註 |
+| `POST /api/files/delete` | `{scene, session, confirm}`：`confirm` 必須等於 session 名稱 |
+
+### 6.5 測試（伺服器 gs3d 環境）
+- `pick_synchronized` 對照原版：以檔案路徑唯讀載入原資料夾 `common/pi_common.py`，用隨機的候選影格比較兩版結果，必須完全相同。
+  找不到原資料夾時略過。
+- 拍照（假相機）：
+  - 開始 → 拍 3 組 → 結束：檔案齊全；`group.json` 的 `bytes` = 檔案大小；`SHA256SUMS` 與實際檔案一致。
+  - `session.json` 有伺服器 ingest 讀取的所有欄位。
+  - 待重拍：時間差（假相機時間戳錯開）、對焦讀回不同、電壓不足（替換 `get_throttled`）；連續 3 組電壓不足就停止。
+  - 接續：組號接著編，寫入 `session_resume_*.json`。
+  - 拒絕的情況：場景名稱不合規則、儲存檢查不通過、session 開著時改相機設定。
+- 檔案：
+  - 列表與內容、縮圖、下載；
+  - 路徑限制：`..`、絕對路徑、符號連結指到外面、不在 `photo/` 之下；
+  - 備註上限；
+  - 刪除：`confirm` 不符、刪除開著的 session 都會被拒絕。
+- 網址：Flask 測試用戶端跑完整流程。
+
+### 6.6 P1 驗收（使用者）
+1. 伺服器：`ruff check` 與 `pytest` 全過。
+2. Pi：`python -m pi_rig`。
+   - 場景填 `p1_test`，開始拍照，拍 5 組：每組時間差 ≤ 20 ms，沒有待重拍；結束。
+   - 檔案頁：看得到這個 session（5 組、縮圖）；下載一張 jpg；寫備註。
+   - 再開一個 session，拍 1 組、結束、刪除，列表中消失。
+   - session 開著時按「自動調整」會被拒絕。
+3. 傳到伺服器（網頁上的 rsync 指令），伺服器匯入：
+   - 新增 `configs/scenes/p1_test.yaml`：從 `_template_tabletop.yaml` 複製，`name` 改成 `p1_test`。只供驗收，之後可刪。
+   - `gs3d run ingest --scene p1_test --source <資料夾> --set params.ingest.require_calib_match=false`：
+     影像完整、與 `SHA256SUMS` 比對、時間差、`session_summary.json` 都通過。
+   - 加 `require_calib_match=false` 的原因：對焦已由自動調整改成 130 / 140，`rig.yaml` 是 150 時的標定。
+     不加的話「對焦讀回與標定相同」會失敗，這是正確的行為，要等 P2 重新標定才會一致。
+     這個覆寫只用在這次格式驗收，不改 `params.yaml`。
+
+### 6.7 需要使用者決定（建議值寫在前面）
+1. **session 開著時鎖定相機設定**：
+   - 建議鎖定（第 6.1 節）。
+   - 另一個選項：不鎖定，只靠每組的對焦讀回標記待重拍。
+2. **照片的刪除範圍**：
+   - 建議只能刪整個 session。壞的組已標記待重拍，伺服器會剔除；刪單一組會讓組號中斷，也和「原始資料只增不刪」的原則衝突。
+   - 另一個選項：也可以刪單一組。
+3. **`SHA256SUMS`**：
+   - 建議結束 session 時寫入，讓伺服器 ingest 驗證傳輸是否完整。在 Pi 4 上計算 5 組約 3 MB，不到 1 秒。
+   - 另一個選項：不寫。
+4. **接續拍攝**：
+   - 建議保留（同 S5），程式意外結束後可以接著拍同一個 session。
+   - 另一個選項：不做，每次都開新的 session。
+5. **伺服器驗收用的場景檔與覆寫**：驗收時在伺服器專案新增 `configs/scenes/p1_test.yaml`，ingest 加 `--set params.ingest.require_calib_match=false`（第 6.6 節）。
+   伺服器專案依規則只有你同意才改；這個覆寫也不改門檻定義，只用在這次驗收。
+
+**使用者的決定**（2026-12-13：「同意，五項都照建議，開始寫 P1」）
+1. session 開著時鎖定相機設定。
+2. 照片只能刪整個 session。
+3. 結束 session 時寫 `SHA256SUMS`。
+4. 保留接續拍攝。
+5. 驗收時在伺服器新增 `configs/scenes/p1_test.yaml`，ingest 加 `--set params.ingest.require_calib_match=false`。

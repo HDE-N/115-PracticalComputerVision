@@ -1,0 +1,123 @@
+"""files.py：照片 session 的列表、內容、路徑限制、縮圖、備註、刪除。
+
+程式來源：① pytest、OpenCV ③ 自行撰寫
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from conftest import FakeCamera
+from pi_rig import files
+from pi_rig.config import wanted_controls
+from pi_rig.photo import CaptureError, PhotoSession
+
+
+@pytest.fixture
+def session(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> PhotoSession:
+    """拍 2 組並結束的 session（photo/box_test/<時間>）。"""
+    for c in fake_cams:
+        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+    s = PhotoSession.start(cfg, fake_cams, "object", "box_test", throttled=lambda: 0, temp=lambda: 40.0)
+    s.capture()
+    s.capture()
+    s.end()
+    return s
+
+
+def _root(cfg: dict[str, Any]) -> Path:
+    return Path(cfg["storage"]["root"])
+
+
+def test_list_and_detail(cfg: dict[str, Any], session: PhotoSession) -> None:
+    root = _root(cfg)
+    # 不屬於照片 session 的資料夾都不列出
+    (root / "box_001" / "20261202_175718").mkdir(parents=True)          # 原資料夾 S5 的舊位置
+    (root / "photo" / "box_test" / "not_a_session").mkdir()
+    (root / "photo" / "_tmpl" / "20260101_000000").mkdir(parents=True)
+    out = files.list_sessions(root)
+    assert [(s["scene"], s["session"]) for s in out] == [("box_test", session.session)]
+    s = out[0]
+    assert s["groups"] == 2 and s["retake"] == 0 and s["ended"] and not s["open"] and s["bytes"] > 0
+    assert s["profile"] == "object"
+    assert files.list_sessions(root, ("box_test", session.session))[0]["open"] is True
+
+    d = files.session_detail(root, "box_test", session.session)
+    assert d["path"] == f"photo/box_test/{session.session}" and len(d["groups"]) == 2
+    g = d["groups"][0]
+    assert g["group"] == "group_00001" and g["images"] == [f"{d['path']}/group_00001/cam0.jpg",
+                                                           f"{d['path']}/group_00001/cam1.jpg"]
+    assert f"{d['path']}/session.json" in d["files"] and f"{d['path']}/SHA256SUMS" in d["files"]
+    assert d["summary"]["groups_total"] == 2
+
+
+def test_list_without_photo_dir(tmp_path: Path) -> None:
+    assert files.list_sessions(tmp_path) == []
+
+
+def test_resolve_file(cfg: dict[str, Any], session: PhotoSession, tmp_path: Path) -> None:
+    root = _root(cfg)
+    rel = f"photo/box_test/{session.session}/group_00001/cam0.jpg"
+    assert files.resolve_file(root, rel) == (session.session_dir / "group_00001" / "cam0.jpg")
+    outside = tmp_path / "secret.jpg"
+    outside.write_bytes(b"x")
+    (session.session_dir / "group_00001" / "evil.jpg").symlink_to(outside)
+    link_dir = root / "photo" / "box_test" / "20990101_000000"
+    link_dir.symlink_to(tmp_path)
+    bad = ["", "photo", f"photo/box_test/{session.session}", "/etc/passwd", "photo/../../etc/passwd",
+           f"photo/box_test/{session.session}/../../../x", f"other/box_test/{session.session}/session.json",
+           f"photo/box_test/{session.session}/group_00001/evil.jpg",
+           "photo/box_test/20990101_000000/secret.jpg",
+           f"photo/box_test/{session.session}/group_00001/nope.jpg",
+           f"photo/box_test/{session.session}/group_00001"]
+    for b in bad:
+        with pytest.raises((ValueError, FileNotFoundError, CaptureError)):
+            files.resolve_file(root, b)
+
+
+def test_thumbnail(cfg: dict[str, Any], session: PhotoSession) -> None:
+    p = session.session_dir / "group_00001" / "cam0.jpg"
+    img = cv2.imdecode(np.frombuffer(files.thumbnail(p, 8), np.uint8), cv2.IMREAD_COLOR)
+    assert img.shape == (192 // 8, 256 // 8, 3)
+    with pytest.raises(ValueError):
+        files.thumbnail(p, 4)
+    with pytest.raises(ValueError):
+        files.thumbnail(session.session_dir / "session.json", 8)
+
+
+def test_notes(cfg: dict[str, Any], session: PhotoSession) -> None:
+    root = _root(cfg)
+    assert files.write_notes(root, "box_test", session.session, "第一行\r\n第二行") > 0
+    assert (session.session_dir / "notes.txt").read_text(encoding="utf-8") == "第一行\n第二行"
+    assert files.list_sessions(root)[0]["notes"] == "第一行"
+    with pytest.raises(ValueError, match="太長"):
+        files.write_notes(root, "box_test", session.session, "x" * (files.NOTES_MAX_BYTES + 1))
+    with pytest.raises(FileNotFoundError):
+        files.write_notes(root, "box_test", "20000101_000000", "x")
+
+
+def test_delete(cfg: dict[str, Any], session: PhotoSession, fake_cams: list[FakeCamera]) -> None:
+    root = _root(cfg)
+    name = session.session
+    with pytest.raises(ValueError, match="確認"):
+        files.delete_session(root, "box_test", name, "wrong")
+    with pytest.raises(CaptureError, match="正在拍攝"):
+        files.delete_session(root, "box_test", name, name, open_key=("box_test", name))
+    with pytest.raises(CaptureError):
+        files.delete_session(root, "..", name, name)
+    assert session.session_dir.is_dir()
+    files.delete_session(root, "box_test", name, name)
+    assert not session.session_dir.exists()
+    assert not (root / "photo" / "box_test").exists()           # 場景資料夾空了一起刪
+    assert (root / "photo").is_dir()
+
+
+def test_rsync_command(tmp_path: Path) -> None:
+    cmd = files.rsync_command("piuser", "192.0.2.20", tmp_path, "box_test", "20261213_101500")
+    assert cmd == (f"rsync -av --progress piuser@192.0.2.20:{tmp_path.resolve().as_posix()}"
+                   f"/photo/box_test/20261213_101500/ <伺服器資料夾>/box_test/20261213_101500/")

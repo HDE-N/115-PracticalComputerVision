@@ -137,3 +137,77 @@ def test_tune_record_skipped_when_storage_bad(client: Any, rig: Rig, tmp_path: P
     s = _wait_tune(client)
     assert s["tune"]["error"] is None and s["tune"]["record"] is None
     assert any("沒有存檔" in m for m in s["messages"])
+
+
+# ---------------------------------------------------------------- 拍照與檔案（P1）
+def test_photo_and_files_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
+    for c in fake_cams:
+        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+    assert client.post("/api/photo/capture").status_code == 400            # 還沒開始
+    assert client.post("/api/photo/start", json={"scene": "bad name"}).status_code == 400
+    r = client.post("/api/photo/start", json={"scene": "box_test"}).get_json()
+    assert r["ok"] and r["path"].startswith("photo/box_test/")
+    sess = r["session"]
+    assert client.post("/api/photo/start", json={"scene": "box_test"}).status_code == 409
+
+    # session 開著時鎖定相機設定
+    assert client.post("/api/tune").status_code == 409
+    assert client.post("/api/profile", json={"profile": "room"}).status_code == 409
+    r = client.post("/api/control", json={"cam": 0, "name": "gain", "value": 5})
+    assert r.status_code == 409 and "拍照 session" in r.get_json()["error"]
+
+    shots = [client.post("/api/photo/capture").get_json() for _ in range(2)]
+    assert all(s["ok"] and not s["retake"] for s in shots), shots
+    st = client.get("/api/status").get_json()
+    assert st["photo"]["groups"] == 2 and st["photo"]["groups_ok"] == 2 and st["photo"]["session"] == sess
+    listing = client.get("/api/files").get_json()
+    assert listing["sessions"][0]["open"] is True
+    r = client.post("/api/files/delete", json={"scene": "box_test", "session": sess, "confirm": sess})
+    assert r.status_code == 400 and "正在拍攝" in r.get_json()["error"]
+
+    r = client.post("/api/photo/end").get_json()
+    assert r["ok"] and r["summary"]["groups_total"] == 2
+    assert client.get("/api/status").get_json()["photo"] is None
+    assert client.post("/api/photo/end").status_code == 400
+
+    d = client.get("/api/files/session", query_string={"scene": "box_test", "session": sess}).get_json()
+    assert d["ok"] and len(d["groups"]) == 2 and not d["open"]
+    assert d["rsync"].startswith("rsync -av --progress ") and f"/photo/box_test/{sess}/ " in d["rsync"]
+    assert client.get("/api/files/session", query_string={"scene": "box_test", "session": "20000101_000000"}
+                      ).status_code == 404
+
+    f = shots[0]["files"][0]
+    r = client.get("/files/thumb", query_string={"path": f, "scale": "8"})
+    assert r.status_code == 200 and r.mimetype == "image/jpeg"
+    r = client.get("/files/download", query_string={"path": f})
+    assert r.status_code == 200 and "attachment" in r.headers["Content-Disposition"]
+    assert r.data == (Path(cfg["storage"]["root"]).resolve() / f).read_bytes()
+    r.close()
+    assert client.get("/files/download", query_string={"path": "photo/../pi.yaml"}).status_code == 400
+    assert client.get("/files/thumb", query_string={"path": f, "scale": "x"}).status_code == 400
+
+    assert client.post("/api/files/notes", json={"scene": "box_test", "session": sess, "text": "測試"}).get_json()["ok"]
+
+    assert client.post("/api/photo/resume", json={"scene": "box_test"}).status_code == 400   # 沒給 session
+    r = client.post("/api/photo/resume", json={"scene": "box_test", "session": sess}).get_json()
+    assert r["ok"] and r["groups"] == 2
+    assert client.post("/api/photo/capture").get_json()["group"] == "group_00003"
+    assert client.post("/api/photo/end").get_json()["ok"]
+
+    r = client.post("/api/files/delete", json={"scene": "box_test", "session": sess, "confirm": "x"})
+    assert r.status_code == 400
+    assert client.post("/api/files/delete", json={"scene": "box_test", "session": sess, "confirm": sess}
+                       ).get_json()["ok"]
+    assert client.get("/api/files").get_json()["sessions"] == []
+
+
+def test_stop_ends_open_session(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
+    for c in fake_cams:
+        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+    info = rig.photo_start("box_test")
+    rig.photo_capture()
+    rig.stop()
+    d = Path(cfg["storage"]["root"]).resolve() / info["path"]
+    summary = (d / "session_summary.json").read_text(encoding="utf-8")
+    assert "程式結束" in summary and (d / "SHA256SUMS").is_file()
+    assert rig.photo is None and all(c.stopped for c in fake_cams)
