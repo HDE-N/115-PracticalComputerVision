@@ -8,7 +8,7 @@
 程式來源：
   ① Python 標準函式庫 subprocess、shlex、os.environ
   ② 逐行寫 log、關鍵字行印到主控台、保留最後 30 行的做法移植自原資料夾 common/core/step.py 的 Step.run_cmd
-  ③ 自行撰寫（CommandResult、中斷時結束子程序、結束碼與找不到指令轉成 ExternalToolError）
+  ③ 自行撰寫（CommandResult、中斷時結束子程序、結束碼與找不到指令轉成 ExternalToolError；M5：CommandResult.pid）
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ class CommandResult:
     seconds: float
     log_path: Path
     tail: list[str] = field(default_factory=list)
+    pid: int | None = None          # M5：子程序的 pid（找不到指令時 None）；實驗步驟以它找出子行程建立的 run
 
 
 def format_cmd(cmd: Sequence[str]) -> str:
@@ -95,7 +96,7 @@ def run_command(
             _terminate(proc, logger)
             raise
     seconds = round(time.monotonic() - t0, 2)
-    result = CommandResult(code, seconds, log_path, list(tail))
+    result = CommandResult(code, seconds, log_path, list(tail), pid=proc.pid)
     if code not in ok_codes:
         logger.error(f"指令失敗（{code}），最後輸出：\n   " + "\n   ".join(result.tail[-12:]))
         if check:

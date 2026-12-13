@@ -14,7 +14,9 @@ import pytest
 
 from gs3d_pipeline import __version__
 from gs3d_pipeline.cli import main
+from gs3d_pipeline.runtime.layout import STEPS_BY_NAME
 from gs3d_pipeline.runtime.paths import ProjectPaths
+from gs3d_pipeline.steps import REGISTRY
 
 
 def _g(project: ProjectPaths) -> list[str]:
@@ -80,8 +82,15 @@ def test_runs_import_missing_source(project: ProjectPaths, tmp_path: Path, capsy
     assert "找不到" in capsys.readouterr().err
 
 
-def test_run_not_ported_yet(project: ProjectPaths, capsys: pytest.CaptureFixture[str]) -> None:
-    # M3 起 cleanup 等已移植；實驗工具 sfm_sweep / train_sweep 仍未移植
+def test_all_steps_ported() -> None:
+    # M5 起 layout 的每一步（含實驗步驟 sfm_sweep、train_sweep）都已移植
+    assert set(REGISTRY) == set(STEPS_BY_NAME)
+
+
+def test_run_not_ported_yet(project: ProjectPaths, capsys: pytest.CaptureFixture[str],
+                            monkeypatch: pytest.MonkeyPatch) -> None:
+    # 新增步驟時：layout 已列出、尚未註冊的步驟以清楚的訊息拒絕（模擬 sfm_sweep 尚未註冊）
+    monkeypatch.delitem(REGISTRY, "sfm_sweep")
     assert main([*_g(project), "run", "sfm_sweep", "--scene", "box_001"]) == 1
     assert "尚未移植" in capsys.readouterr().err
     assert not project.runs_dir.exists()                          # 沒有建立任何 run

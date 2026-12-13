@@ -49,7 +49,16 @@ def test_run_command_failure(tmp_path: Path) -> None:
 def test_run_command_missing_binary(tmp_path: Path) -> None:
     with pytest.raises(ExternalToolError, match="找不到指令"):
         run_command(["/nonexistent/tool_xyz"], tmp_path / "m.log", logger=LOG)
-    assert run_command(["/nonexistent/tool_xyz"], tmp_path / "m.log", logger=LOG, check=False).code == 127
+    res = run_command(["/nonexistent/tool_xyz"], tmp_path / "m.log", logger=LOG, check=False)
+    assert res.code == 127 and res.pid is None
+
+
+def test_run_command_pid(tmp_path: Path) -> None:
+    """M5：CommandResult.pid 是子程序的 pid（實驗步驟以它比對子行程 run 的 manifest）。"""
+    lines: list[str] = []
+    res = run_command([PY, "-c", "import os; print(os.getpid())"], tmp_path / "p.log", logger=LOG,
+                      on_line=lines.append)
+    assert res.pid is not None and res.pid == int(lines[0])
 
 
 def test_run_command_env_and_cwd(tmp_path: Path) -> None:

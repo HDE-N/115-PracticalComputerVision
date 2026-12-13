@@ -15,6 +15,7 @@
      M3（2026-12-12）：S10/train.py 的 draw_val_compare、draw_gaussians；S12/cleanup.py 的 draw_views；
      S12/cleanup.py 與 S14/export.py 的 draw_compare（只差標籤，合併成 draw_render_compare）；
      S11/dense.py 的 compose_rows、to_bgr8；
+     M5（2026-12-13）：tools/train_sweep.py 的 draw_compare（改名 draw_sweep_compare）；core/compare.py（mask_bbox）；
      core/images.py（imread）、core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、
      core/colmap_model.py（Model）
   ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版
@@ -31,6 +32,7 @@ import numpy as np
 
 from gs3d_pipeline.core.charuco import CharucoBoard
 from gs3d_pipeline.core.colmap_model import Model
+from gs3d_pipeline.core.compare import mask_bbox
 from gs3d_pipeline.core.geometry import BOARD_TO_YUP
 
 CAM_COLORS = [(200, 110, 30), (30, 140, 255), (60, 170, 60), (170, 60, 170)]   # BGR：cam0 藍、cam1 橘、cam2 綠、cam3 紫
@@ -408,6 +410,34 @@ def draw_render_compare(rows: Sequence[tuple[str, np.ndarray, np.ndarray, np.nda
         sep = np.full((tiles[0].shape[0], 6, 3), 255, np.uint8)
         out.append(np.hstack([tiles[0], sep, tiles[1], sep, tiles[2]]))
         out.append(np.full((6, out[-1].shape[1], 3), 255, np.uint8))
+    res: np.ndarray = np.vstack(out)
+    return res
+
+
+# ---------------------------------------------------------------- train_sweep：物體周邊的對照（M5）
+def draw_sweep_compare(rows: Sequence[tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+                       labels: tuple[str, str], tile_w: int = 520) -> np.ndarray | None:
+    """每列「實拍 | 基準組 | 本組」（RGB uint8），裁到遮罩外框（物體周邊放大）；rows 是 (名稱, 實拍, a, b, 遮罩)。
+
+    移植自原資料夾 tools/train_sweep.py 的 draw_compare（畫法不變，改成回傳影像；沒有列時回傳 None）。
+    """
+    import cv2
+
+    out = []
+    for name, gt, a, b, m in rows:
+        y0, y1, x0, x1 = mask_bbox(m)
+        tiles = []
+        for img, lab in zip((gt, a, b), (f"GT {name}", *labels), strict=True):
+            c = img[y0:y1, x0:x1, ::-1]                                       # RGB → BGR
+            h = max(1, round(c.shape[0] * tile_w / c.shape[1]))
+            t = cv2.resize(np.ascontiguousarray(c), (tile_w, h), interpolation=cv2.INTER_AREA)  # [引用] OpenCV
+            _label(t, lab, (8, 24), 0.6, 2)
+            tiles.append(t)
+        sep = np.full((tiles[0].shape[0], 6, 3), 255, np.uint8)
+        out.append(np.hstack([tiles[0], sep, tiles[1], sep, tiles[2]]))
+        out.append(np.full((6, out[-1].shape[1], 3), 255, np.uint8))
+    if not out:
+        return None
     res: np.ndarray = np.vstack(out)
     return res
 
