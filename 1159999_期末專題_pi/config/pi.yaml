@@ -1,14 +1,15 @@
-# 拍攝端（Raspberry Pi 5）設定：python -m pi_rig 讀取本檔
+# 拍攝端（Raspberry Pi）設定：python -m pi_rig 讀取本檔
 # 相機、控制項、對焦設定檔的數值複製自原資料夾 ../1159999_期末專題/config/pi.yaml（2026-12-13）。
 # 相機一律以「實體 USB 孔」路徑（/dev/v4l/by-path/...）開啟，避免 /dev/videoN 重新開機後互換。
 
 cameras:                               # 2 台相機（左右並排，間距約 341 mm）
+  # 2026-12-13 Pi 上 ls -l /dev/v4l/by-path/ 的結果（USB 孔 1.3、1.4）；哪一台是左、哪一台是右待網頁畫面確認
   - id: 0
     name: left                         # 左側相機（rig 參考相機）
-    device: /dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0
+    device: /dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.3:1.0-video-index0
   - id: 1
     name: right
-    device: /dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0
+    device: /dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.4:1.0-video-index0
 
 stream:                                # 相機輸出格式（v4l2-ctl --list-formats-ext 實測支援）
   width: 2048                          # 決定後不可再改（內參與解析度綁定）

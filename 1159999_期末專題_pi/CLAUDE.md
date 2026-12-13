@@ -1,4 +1,4 @@
-# CLAUDE.md — 1159999_期末專題_pi（拍攝端：Raspberry Pi 5）
+# CLAUDE.md — 1159999_期末專題_pi（拍攝端：Raspberry Pi）
 
 給 Claude Code 的規則與事實。本專案是拍攝端程式：一個網頁整合即時串流、拍照、標定、錄影、檔案管理。
 伺服器端的分析程式在 `../1159999_期末專題_server/`；原資料夾 `../1159999_期末專題/` 的 Pi 程式（S1、S3、S5、common/pi_*.py）是本專案的來源，凍結不改。
@@ -30,16 +30,17 @@
 
 | 項目 | 事實 |
 |------|------|
-| 主機 | Raspberry Pi 5（2 GB），原廠散熱器 + 風扇；Raspberry Pi OS 64-bit（Debian 13 trixie，aarch64）；主機名稱 `immich-vv202` |
+| 主機 | **2026-12-13 起：Raspberry Pi 4 Model B Rev 1.5（8 GB），主機名稱 `res4`**（使用者確認）。原資料夾實測時用的是 Pi 5（2 GB，`immich-vv202`），本表其他列若是 Pi 5 時的紀錄會註明。作業系統版本待確認 |
 | Python | conda 環境 `rig`；OpenCV 5.x（`cv2.aruco` 可用）、numpy、PyYAML、Flask；**沒有 scipy** |
 | 相機 | 通用 USB 相機（USB ID `5843:e603`，「WebCamera」），預設 2 台，USB 2.0 |
 | 格式 | MJPG 2048×1536 / 1920×1080 / 1280×720 皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG 2048×1536，保存原始 JPEG bytes** |
-| 相機路徑 | cam0（左）`/dev/v4l/by-path/platform-xhci-hcd.0-usb-0:2:1.0-video-index0`；cam1（右）`/dev/v4l/by-path/platform-xhci-hcd.1-usb-0:2:1.0-video-index0`。**一律用 by-path**，`/dev/videoN` 會互換 |
+| 相機路徑 | Pi 4（2026-12-13 `ls -l /dev/v4l/by-path/`）：cam0 `/dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.3:1.0-video-index0`、cam1 `…-usb-0:1.4:1.0-video-index0`（左右待網頁畫面確認）。**一律用 by-path**，`/dev/videoN` 會互換；換主機或換 USB 孔路徑就會變，要請使用者重新查 |
+| USB 頻寬 | Pi 4 的 4 個 USB 孔都經過同一顆 VL805；兩台相機都在同一條 USB 2.0 匯流排（`lsusb` Bus 001），SSD 在 USB 3.0（Bus 002）。Pi 5 時兩台在不同控制器。**兩台同時 2048×1536@30 是否跑得動，以 P0 驗收的 fps 為準** |
 | 配置 | 左右並排，間距約 341 mm（游標卡尺實測）。2026-12-02 標定時 cam1 內轉約 11.5°，box_001 拍攝時只剩約 1°（相機被轉動過），**外參需要重新標定** |
 | 控制項 | `focus_absolute` 0–1023（只能軟體對焦；內建 AF 不可靠、不回報位置）；**曝光控制項實際無作用**（寫入值不改變亮度），亮度只能靠 `gain` 與照明；`white_balance_temperature` 只有 1–5；`power_line_frequency` 要設 2（60 Hz，台灣）；`sharpness` 0 |
 | 同步 | 兩台沒有硬體同步；同時刻的影格最多差約半個影格時間（約 17 ms） |
 | 原始檔 | JPEG 在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常，**不可裁掉**（會改變 SHA-256） |
-| 供電 | 行動電源 Aukey PB-Y37（5V 3A）；`/boot/firmware/config.txt` 已加 `usb_max_current_enable=1`；以 `vcgencmd get_throttled` 檢查電壓不足 |
+| 供電 | Pi 5 時：行動電源 Aukey PB-Y37（5V 3A）、`config.txt` 加 `usb_max_current_enable=1`（Pi 5 專用設定）。Pi 4 的供電待確認；都以 `vcgencmd get_throttled` 檢查電壓不足 |
 | 操作 | 筆電在旁，以 SSH + 瀏覽器（`http://<Pi IP>:8000`）操作 |
 
 ## 3. 儲存（SSD）
