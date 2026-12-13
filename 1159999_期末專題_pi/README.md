@@ -6,8 +6,8 @@
 | 階段 | 內容 | 狀態 |
 |------|------|------|
 | P0 | 骨架、單一串流、狀態列、相機設定、自動調整 | 驗收通過（2026-12-13，Pi 4 實機） |
-| P1 | 拍照、檔案管理 | 程式完成，待驗收（2026-12-13） |
-| P2 | 標定、重新標定、寫入 rig.yaml | — |
+| P1 | 拍照、檔案管理 | 驗收通過（2026-12-13，Pi 4 實機；伺服器 ingest 延後到第一次實際傳輸） |
+| P2 | 標定、重新標定、寫入 rig.yaml | 伺服器檢查通過（2026-12-13，ruff 全過、pytest 93 通過）；Pi 實機標定等使用者可以標定時再做 |
 | P3 | 片段錄影（每段最多 1 分鐘） | — |
 
 ## 安裝（Pi，conda 環境 `rig`）
@@ -76,13 +76,43 @@ python -m pi_rig --profile object --port 8000
   gs3d run ingest --scene <場景> --source <伺服器資料夾>/<場景>/<session>
   ```
 
-所有檔案操作都限制在 `<storage.root>/photo/` 之內。
+所有檔案操作都限制在 `<storage.root>/photo/` 與 `<storage.root>/calib/` 之內。標定 session 也列在檔案區（種類：標定）。
+
+### 標定
+
+標定和「解析度 + 每台相機的對焦值 + 兩台的相對位置」綁定：**標定後這三者都不能再改**（改了要重新標定）。
+狀態列顯示目前設定檔的標定狀態：已標定且對焦一致 / 對焦與標定時不同（需要重新標定）/ 未標定。
+
+1. 先用游標卡尺量兩台相機鏡頭中心的距離（mm）。
+2. 「標定」區按「開始標定」：用目前的設定檔建立標定 session（`<storage.root>/calib/<設定檔>/<時間>/`）。
+   拍攝期間相機設定鎖定。
+3. 拍 20–30 組 ChArUco，按「拍攝」或空白鍵，每組顯示兩台的角點數。
+   - 距離 0.4–0.9 m；
+   - 板子輪流出現在畫面四角、邊緣、中央，並且要傾斜（30–45°）；
+   - 至少一半的組兩台都拍到板子；
+   - 按下時板子要靜止。
+4. 輸入實測間距，按「執行標定」（背景計算）。
+5. 看結果：每台的 RMS、採用張數、角點分布圖（紅色格子是沒有角點的位置，要補拍），外參 RMS、基線誤差，每組的誤差。
+   - 誤差大的組可以「排除」：只記錄，不刪照片，排除後自動重算。也可以在同一個 session 補拍再算。
+   - **重新標定**：刪除這次標定的所有照片與結果，開新的 session 從頭拍（二次確認；已寫入的 rig.yaml 不受影響）。
+6. 通過門檻後按「寫入 rig.yaml」（二次確認）：舊檔先備份到 `config/rig_history/`。
+   門檻見 `config/calib.yaml`：內參 RMS < 0.5 px（≥ 10 張）、外參 RMS < 1 px（≥ 5 組）、基線誤差 < 2%。
+7. 按「結束標定」。
+
+計算、排除與寫入都只對「目前開著的標定 session」。程式重新啟動後，從檔案區對該標定 session 按「接續拍攝」，就能接著補拍與計算
+（只能接續目前設定檔的標定 session）。
+
+Pi 上寫入的 `config/rig.yaml`（與自動調整寫入的 `config/pi.yaml`）要回到倉庫時，在伺服器用網頁顯示的 scp 指令拿回來，再 commit；
+之後 Pi 上執行 `git checkout -- config/` 再 `git pull`。伺服器的 `configs/rig.yaml` 目前不換（M6 再規劃）。
 
 ## 設定檔
 
 | 檔案 | 內容 |
 |------|------|
-| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止） |
+| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止）、標定板檔名與相機間距實測值 |
+| `config/board.yaml` | ChArUco 標定板（複製原資料夾） |
+| `config/calib.yaml` | 標定門檻（原資料夾 `params.yaml` 的 `calib` 段，數值不變） |
+| `config/rig.yaml` | 標定結果（網頁「寫入 rig.yaml」更新；第一版複製原資料夾，對焦 150 時的標定）；`config/rig_history/` 是寫入前的備份 |
 
 `storage.root` 要在 SSD 上；確認方式見 CLAUDE.md 第 3 節。
 
@@ -105,6 +135,7 @@ python -m pytest
 | `pi_rig/config.py` | 原資料夾 `common/pi_common.py`（wanted_controls、write_profile_camera_controls） |
 | `pi_rig/tuning.py` | 原資料夾 `common/pi_common.py`（software_autofocus）；gain 的規則來自原資料夾 `S1/README.md` 第 4 步 |
 | `pi_rig/system.py` | 原資料夾 `common/pi_common.py`（get_throttled、read_temp_c、read_mem_used_mb） |
+| `pi_rig/calib.py` | 原資料夾 `common/pi_calib.py`（偵測、內參、外參、每組建議、分布圖、寫入 rig.yaml；計算方式不變，測試對照原版）與 `common/pi_common.py`（BoardCounter） |
 | `pi_rig/photo.py` | 原資料夾 `common/pi_common.py`（pick_synchronized；只改 lambda 的變數綁定，測試對照原版結果相同）與 `S5/capture_rig.py`（拍一組、待重拍判斷、session 檔案格式） |
 | `pi_rig/stream.py`、`storage.py`、`files.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`；拍照的提示音同 `S5/capture_rig.py`） |
 | 外部 | OpenCV（V4L2 擷取、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |

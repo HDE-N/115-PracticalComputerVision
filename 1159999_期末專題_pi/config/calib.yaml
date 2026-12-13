@@ -1,0 +1,19 @@
+# 標定門檻（PLAN.md 第 7.2 節）
+# 複製自原資料夾 ../1159999_期末專題/config/params.yaml 的 calib 段（2026-12-13，數值不變；沿用 1151125 的 intrinsic / extrinsic）。
+# 門檻不能自行修改（CLAUDE.md 第 1 節第 5 條）。
+
+max_baseline_err_pct: 2.0     # rig 相機間距：標定值 vs 實測值（實測值填在 pi.yaml rig_measured_baseline_mm，網頁上可覆寫）
+intrinsic:                    # 各相機內參（calibrateCamera）
+  min_corners: 6              # 單張照片最少角點數
+  min_images: 10              # 最少採用照片數
+  max_rms_px: 0.5             # RMS 重投影誤差門檻
+  reject_worst: true          # RMS 超過門檻時逐張剔除誤差最大的照片後重算
+  max_reject_ratio: 0.2       # 最多自動剔除的比例
+  coverage_grid: [8, 6]       # 涵蓋率的格數（寬, 高）
+  min_coverage: 0.6           # 涵蓋率低於此值時警告（提醒補拍畫面四角）
+extrinsic:                    # rig 外參（stereoCalibrate，固定內參）
+  min_common_corners: 6       # 一組中兩台共同看到的最少角點數
+  min_pairs: 5                # 最少採用組數
+  max_rms_px: 1.0             # 外參 RMS 門檻
+  reject_worst: true
+  max_reject_ratio: 0.2

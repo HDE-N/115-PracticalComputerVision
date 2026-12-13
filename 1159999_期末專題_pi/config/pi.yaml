@@ -44,8 +44,12 @@ profiles:
   outdoor:                             # 建築外觀（遠景）
     focus_absolute: 0
 
+board_yaml: board.yaml                 # 標定用的 ChArUco 板設定（相對於本檔所在資料夾；同原資料夾）
+rig_measured_baseline_mm: 341.0        # 游標卡尺實測的兩台相機鏡頭中心距離（mm），標定驗證基線用；網頁上可覆寫
+                                       # 341.0 是原資料夾的實測值；相機被轉動過，P2 驗收前請重新量（PLAN.md 第 7.7 節）
+
 camera:
-  ring_size: 6                         # 每台相機保留最近幾張影格
+  ring_size: 6                        # 每台相機保留最近幾張影格
   reconnect_after_s: 2.0               # 超過此秒數沒有新影格就重新開啟
   first_frame_timeout_s: 5.0           # 開啟後等待第一張影格的時間
   settle_before_controls_s: 0.5        # 開始串流後等多久再套用控制項（部分相機開始串流時會重設參數）

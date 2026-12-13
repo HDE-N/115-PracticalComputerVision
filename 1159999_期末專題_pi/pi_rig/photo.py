@@ -1,19 +1,23 @@
-"""拍照（PLAN.md 第 6.1、6.2 節）：兩台同步拍一組，格式同原資料夾 S5，伺服器 ingest 直接讀取。
+"""拍照與標定拍攝（PLAN.md 第 6.1、6.2、7.3 節）：兩台同步拍一組，格式同原資料夾 S5，伺服器 ingest 直接讀取。
 
-<storage.root>/photo/<scene>/<session>/
+<storage.root>/photo/<scene>/<session>/          拍照（session.json 的 mode: "scene"）
+<storage.root>/calib/<profile>/<session>/        標定（mode: "calib"、scene: "calib_<profile>"；另有 calib/ 計算結果）
   session.json、session_resume_<時間>.json、group_xxxxx/{cam0.jpg, cam1.jpg, group.json}、
   notes.txt、session_summary.json、SHA256SUMS
 
 - 每張原始 bytes 寫檔並 fsync（不解碼、不重新壓縮；EOI 之後的 0 填充保留）。
 - 待重拍（同 S5）：時間差 > capture.max_skew_ms、電壓不足、對焦讀回與設定不同。待重拍的組照樣保存。
+- 標定（同 S5 --mode calib）：每組數兩台的 ChArUco 角點（1/2 尺寸解碼），寫入 group.json 的 charuco_corners；
+  角點不足時列出原因，但不標記待重拍（標定計算時自行判斷是否採用）。
 - 連續 power.stop_after_undervoltage 組電壓不足時，這個 session 停止拍攝。
 - 結束時寫 session_summary.json 與 SHA256SUMS（sha256sum 格式；不含 SHA256SUMS 本身與 notes.txt）。
 
 程式來源：
   ① Python 標準函式庫 hashlib、json、re、threading、time
   ② pick_synchronized 複製自原資料夾 common/pi_common.py（只把 lambda 的迴圈變數改成預設參數綁定，結果相同）；
-     拍一組的流程、group.json / session.json / session_summary.json 的欄位移植自原資料夾 S5/capture_rig.py（Capturer）
-  ③ 自行撰寫：網頁上開始 / 結束 / 接續 session、SHA256SUMS、場景與 session 名稱檢查
+     拍一組的流程、group.json / session.json / session_summary.json 的欄位、標定模式的角點數移植自原資料夾
+     S5/capture_rig.py（Capturer）
+  ③ 自行撰寫：網頁上開始 / 結束 / 接續 session、SHA256SUMS、場景與 session 名稱檢查、照片與標定共用同一個類別
 """
 
 from __future__ import annotations
@@ -28,12 +32,15 @@ from pathlib import Path
 from typing import Any
 
 from pi_rig import __version__
-from pi_rig.cameras import Frame, now_iso
+from pi_rig.cameras import Frame, decode_reduced, now_iso
 from pi_rig.config import wanted_controls
 from pi_rig.storage import check_storage, fsync_dir, safe_path, write_bytes_fsync, write_json_fsync
 from pi_rig.system import decode_throttled, get_throttled, read_temp_c, undervoltage_now
 
 PHOTO_DIR = "photo"
+CALIB_DIR = "calib"
+KINDS = (PHOTO_DIR, CALIB_DIR)                        # storage.root 之下的種類資料夾
+MODES = {PHOTO_DIR: "scene", CALIB_DIR: "calib"}      # session.json 的 mode（同 S5）
 SUMS_NAME = "SHA256SUMS"
 NOTES_NAME = "notes.txt"
 SUMMARY_NAME = "session_summary.json"
@@ -57,6 +64,26 @@ def check_session_name(session: str) -> str:
     if not SESSION_RE.match(session or ""):
         raise CaptureError(f"session 名稱 {session!r} 不合規則（YYYYMMDD_HHMMSS）")
     return session
+
+
+def check_kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise CaptureError(f"種類 {kind!r} 不合規則（{'、'.join(KINDS)}）")
+    return kind
+
+
+def session_location(kind: str, scene: str, profile: str | None) -> tuple[str, str]:
+    """(種類資料夾下的資料夾名稱, session.json 的 scene)。
+
+    拍照：兩者都是場景名稱；標定：設定檔名稱與 calib_<設定檔>（同 S5）。
+    """
+    if check_kind(kind) == PHOTO_DIR:
+        s = check_scene_name(scene)
+        return s, s
+    if not profile:
+        raise CaptureError("沒有套用設定檔，無法標定（內參與設定檔的對焦值綁定）")
+    p = check_scene_name(profile)
+    return p, f"calib_{p}"
 
 
 # ---------------------------------------------------------------- 同步挑影格
@@ -98,10 +125,14 @@ def write_sha256sums(session_dir: Path) -> int:
 
 # ---------------------------------------------------------------- session
 class PhotoSession:
-    """一個拍照 session：start() 新建、resume() 接續；capture() 拍一組；end() 結束。"""
+    """一個拍照或標定 session：start() 新建、resume() 接續；capture() 拍一組；end() 結束。
+
+    kind：photo（拍照）或 calib（標定）。counter：標定時數 ChArUco 角點的物件（calib.BoardCounter），有 count(img)。
+    """
 
     def __init__(self, cfg: dict[str, Any], cams: list[Any], profile: str | None, session_dir: Path,
-                 scene: str, *, throttled: Callable[[], int | None] = get_throttled,
+                 scene: str, *, kind: str = PHOTO_DIR, counter: Any = None, min_corners: int = 6,
+                 throttled: Callable[[], int | None] = get_throttled,
                  temp: Callable[[], float | None] = read_temp_c):
         self.cfg = cfg
         self.cams = cams
@@ -109,6 +140,12 @@ class PhotoSession:
         self.session_dir = session_dir
         self.scene = scene
         self.session = session_dir.name
+        self.kind = check_kind(kind)
+        self.mode = MODES[kind]
+        self.folder = session_dir.parent.name             # 拍照：場景名稱；標定：設定檔名稱
+        self.rel = f"{kind}/{self.folder}/{self.session}"   # 相對於 storage.root（網頁與檔案區用）
+        self.counter = counter
+        self.min_corners = int(min_corners)
         self._throttled = throttled
         self._temp = temp
         self._lock = threading.Lock()
@@ -125,36 +162,41 @@ class PhotoSession:
 
     # -- 建立
     @staticmethod
-    def photo_root(cfg: dict[str, Any]) -> Path:
-        return safe_path(cfg["storage"]["root"], PHOTO_DIR)
+    def kind_root(cfg: dict[str, Any], kind: str = PHOTO_DIR) -> Path:
+        return safe_path(cfg["storage"]["root"], check_kind(kind))
 
     @classmethod
-    def start(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str,
-              **kw: Any) -> PhotoSession:
-        scene = check_scene_name(scene)
+    def start(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str, *,
+              kind: str = PHOTO_DIR, **kw: Any) -> PhotoSession:
+        """開新的 session。標定時 scene 不使用（資料夾是設定檔名稱，scene 是 calib_<設定檔>）。"""
+        folder, scene = session_location(kind, scene, profile)
         _require_storage(cfg)
-        d = safe_path(cls.photo_root(cfg), scene, time.strftime("%Y%m%d_%H%M%S"))
+        d = safe_path(cls.kind_root(cfg, kind), folder, time.strftime("%Y%m%d_%H%M%S"))
         if d.exists():
             raise CaptureError(f"{d.name} 已存在（同一秒內重複開始？），請再按一次")
         d.mkdir(parents=True)
-        s = cls(cfg, cams, profile, d, scene, **kw)
+        s = cls(cfg, cams, profile, d, scene, kind=kind, **kw)
         write_json_fsync(d / "session.json", s._session_info())
         fsync_dir(d)
         fsync_dir(d.parent)
         return s
 
     @classmethod
-    def resume(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str, session: str,
-               **kw: Any) -> PhotoSession:
-        scene, session = check_scene_name(scene), check_session_name(session)
+    def resume(cls, cfg: dict[str, Any], cams: list[Any], profile: str | None, scene: str, session: str, *,
+               kind: str = PHOTO_DIR, **kw: Any) -> PhotoSession:
+        """接續已有的 session（組號接著編）。標定時 scene 不使用（用目前的設定檔找資料夾）。"""
+        folder, scene = session_location(kind, scene, profile)
+        session = check_session_name(session)
         _require_storage(cfg)
-        d = safe_path(cls.photo_root(cfg), scene, session)
+        d = safe_path(cls.kind_root(cfg, kind), folder, session)
         if not (d / "session.json").is_file():
-            raise CaptureError(f"沒有 photo/{scene}/{session}（或缺少 session.json）")
+            raise CaptureError(f"沒有 {kind}/{folder}/{session}（或缺少 session.json）")
         first = json.loads((d / "session.json").read_text(encoding="utf-8"))
         if first.get("profile") != profile:
             raise CaptureError(f"這個 session 的設定檔是 {first.get('profile')}，目前是 {profile}；請開新的 session")
-        s = cls(cfg, cams, profile, d, scene, **kw)
+        if first.get("mode") != MODES[kind]:
+            raise CaptureError(f"這個 session 的 mode 是 {first.get('mode')}，不是 {MODES[kind]}")
+        s = cls(cfg, cams, profile, d, scene, kind=kind, **kw)
         old = {k: (v.get("wanted") or {}).get("focus_absolute") for k, v in (first.get("controls") or {}).items()}
         diff = [f"cam{i} {old[f'cam{i}']} → {fv}" for i, fv in s.focus_wanted.items()
                 if f"cam{i}" in old and old[f"cam{i}"] != fv]
@@ -172,7 +214,7 @@ class PhotoSession:
             mismatch = {k: {"wanted": int(v), "readback": rb.get(k)} for k, v in wanted.items()
                         if v is not None and rb.get(k) != int(v)}
             controls[f"cam{c.cam_id}"] = {"wanted": wanted, "readback": rb, "errors": [], "mismatch": mismatch}
-        return {"created": now_iso(), "mode": "scene", "scene": self.scene, "profile": self.profile,
+        return {"created": now_iso(), "mode": self.mode, "scene": self.scene, "profile": self.profile,
                 "session": self.session, "stream": self.cfg["stream"],
                 "cameras": [{"id": c.cam_id, "name": getattr(c, "cam_name", ""), "device": c.device,
                              "opened_size": c.opened_size} for c in self.cams],
@@ -237,23 +279,31 @@ class PhotoSession:
                 if bad:
                     reasons.append("對焦值與設定不同：" + "、".join(bad))
 
-            info["retake"] = bool(reasons)
+            if self.counter is not None:   # 標定：數角點（同 S5：1/2 尺寸解碼，只用於提示）
+                corners = {}
+                for cid, f in frames.items():
+                    img = decode_reduced(f.data, 2)
+                    corners[f"cam{cid}"] = self.counter.count(img) if img is not None else 0
+                info["charuco_corners"] = corners
+                if min(corners.values()) < self.min_corners:
+                    reasons.append(f"ChArUco 角點不足 {corners}")
+
+            info["retake"] = bool(reasons) and self.mode != "calib"   # 標定的組不標記待重拍（同 S5）
             info["retake_reasons"] = reasons
             write_json_fsync(gdir / "group.json", info)
             fsync_dir(gdir)
             fsync_dir(self.session_dir)
 
             if reasons:
-                self.n_retake += 1
+                self.n_retake += int(info["retake"])
             else:
                 self.n_ok += 1
             limit = int(pw["stop_after_undervoltage"])
             if self.uv_streak >= limit:
                 self.stopped_reason = f"連續 {self.uv_streak} 組電壓不足（電量將盡或線材問題）"
             self.last = {"group": gname, "skew_ms": info["skew_ms"], "retake": info["retake"],
-                         "reasons": reasons, "temp_c": info["temp_c"],
-                         "files": [f"{PHOTO_DIR}/{self.scene}/{self.session}/{gname}/{x['file']}"
-                                   for x in info["frames"]]}
+                         "reasons": reasons, "temp_c": info["temp_c"], "corners": info.get("charuco_corners"),
+                         "files": [f"{self.rel}/{gname}/{x['file']}" for x in info["frames"]]}
             return {"ok": True, **self.last, "stopped": self.stopped_reason}
 
     # -- 結束
@@ -276,8 +326,14 @@ class PhotoSession:
             fsync_dir(self.session_dir)
             return summary
 
+    def discard(self) -> None:
+        """不寫結束紀錄就關閉（重新標定：整個資料夾隨後刪除）。"""
+        with self._lock:
+            self.ended = True
+
     def info(self) -> dict[str, Any]:
-        return {"scene": self.scene, "session": self.session, "path": f"{PHOTO_DIR}/{self.scene}/{self.session}",
+        return {"kind": self.kind, "folder": self.folder, "scene": self.scene, "session": self.session,
+                "path": self.rel, "profile": self.profile,
                 "groups": self.group_idx, "groups_ok": self.n_ok, "groups_retake": self.n_retake,
                 "stopped": self.stopped_reason, "ended": self.ended,
                 "runtime_min": round((time.monotonic() - self.t_start) / 60, 1), "last": self.last}
