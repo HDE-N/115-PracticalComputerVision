@@ -51,7 +51,8 @@ python -m gs3d_pipeline --root … --workspace … run train --scene … --no-la
 - **GPU 的使用**：
   - 訓練由各組子行程的 gsplat 執行。
   - 本行程在訓練期間不佔 GPU；比較階段以 gsplat 在 GPU 上渲染，每組比較完就釋放快取。
-- **比較的前提**：只比較與基準組使用同一個 align run、同一個 `test_every` 的組。
+- **比較的前提**：只比較與基準組使用同一個 align run、同一個 `test_every` 的組；
+  兩組都有 `test_views.txt`（M6b）時，清單也要相同。測試視角依基準組的 `test_views.txt`，沒有時依 `test_every`。
 - **比較階段出錯**：某一組出錯只略過該組；沒有 CUDA 時只列 gsplat 指標（警告）。
 
 ## 設定
@@ -95,7 +96,7 @@ stats.json 的鍵（同原版）：
 |------|------|--------|
 | 各設定組完成 | 全部完成 | 是 |
 | 有完成的設定組 | 至少一組完成；沒有時結束碼 2 | |
-| 各組使用相同的資料 | 與基準組的 align run、test_every 相同 | 是 |
+| 各組使用相同的資料 | 與基準組的 align run、test_every 相同（都有 `test_views.txt` 時清單也相同） | 是 |
 | 物體區域比較 | 有 GPU、基準組渲染成功（原版名稱「盒子區域比較」，條件不變） | 是 |
 
 ## 和原版的差異

@@ -17,7 +17,9 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
      runtime（StepContext、save_csv、link_or_copy、write_json_atomic）、
      steps/_runs.py（auto_crop_of_points、describe_crop：crop: auto，M6c）
   ③ 自行撰寫（原資料夾撰寫）：偵測流程與像素座標慣例換算、目標座標、各項檢查、dataset 改名；
-     M6c（2026-12-13）：crop: auto 時計算自動裁切框並畫在 align_check.jpg
+     M6c（2026-12-13）：crop: auto 時計算自動裁切框並畫在 align_check.jpg；
+     M6b（2026-12-13）：相機間距改用 core/image_table.py 的 view_pairs（照片依組、錄影依時間差），
+     影像清單存為 input_images.csv 給 train
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from gs3d_pipeline.core.alignment import intrinsics, transform_model, triangulat
 from gs3d_pipeline.core.charuco import CharucoBoard
 from gs3d_pipeline.core.colmap_model import Image, model_stats, read_model, write_model, write_model_bin
 from gs3d_pipeline.core.geometry import BOARD_TO_YUP, umeyama
+from gs3d_pipeline.core.image_table import INPUT_TABLE, cams_of, is_video, pair_dt_s, save_table, view_pairs
 from gs3d_pipeline.core.images import imread, imwrite
 from gs3d_pipeline.core.plots import board_outline_world, draw_align_check
 from gs3d_pipeline.core.views import flat_name
@@ -41,7 +44,7 @@ from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, read_json, save_csv, write_json_atomic
 from gs3d_pipeline.runtime.run import is_imported
-from gs3d_pipeline.steps._runs import auto_crop_of_points, describe_crop
+from gs3d_pipeline.steps._runs import auto_crop_of_points, describe_crop, image_table_of
 from gs3d_pipeline.steps.base import StepDef
 
 BOARD_STAT_KEYS = ("name", "dictionary", "squares_x", "squares_y", "square_length_mm", "marker_length_mm")
@@ -65,6 +68,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     model = read_model(up / sfm_stats.get("sparse_txt", "sparse_txt"))
     allow_link = not is_imported(up)       # 上游是原資料夾的 run 時不建立指向原資料夾的硬連結（data_contracts 第 8 節）
     log.info(f"sfm 模型：{len(model.images)} 張影像、{len(model.points)} 個 3D 點（{ctx.paths.rel(und_img)}）")
+    # 影像清單（M6b）：sfm 的 input_images.csv；匯入的原版 run 沒有時依去畸變影像重建（同原版依檔名分組）。
+    # 存一份到本 run，給 train 讀（錄影的整段留出依 t_s）
+    table = image_table_of(up, f"{sfm_stats.get('undistorted_dir', 'undistorted')}/images", INPUT_TABLE)
+    save_table(run_dir / INPUT_TABLE, table)
     try:
         K = {cid: intrinsics(c) for cid, c in model.cameras.items()}
     except ValueError as e:
@@ -202,26 +209,34 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         ctx.check("相機在桌面上方", float(np.median(heights)) > min_h,
                   f"相機高度中位數 {np.median(heights):.3f} m"
                   f"（範圍 {heights.min():.3f}–{heights.max():.3f} m，需 > {min_h} m）")
-    by: dict[str, dict[str, np.ndarray]] = {}
-    for name, c in C.items():
-        cam, g = name.split("/", 1)
-        by.setdefault(g, {})[cam] = c
-    cams = sorted({name.split("/", 1)[0] for name in C})
+    # 跨相機的影像對（M6b，image_table.view_pairs）：照片 = 同一組；錄影 = 兩台時間差 ≤ baseline_pair_max_dt_ms
+    video = is_video(table)
+    cam_pairs = view_pairs(table, P.baseline_pair_max_dt_ms / 1000.0)
+    cams = [f"cam{c}" for c in cams_of(table) if any(n.startswith(f"cam{c}/") for n in C)]
     prof = (ctx.config.get("rig") or {}).get("profiles", {}).get(scene.profile or "", {})
     meas = prof.get("baseline_measured_mm")             # configs/rig.yaml（標定時捲尺實測）
     if len(cams) >= 2 and mode == "charuco":
-        d = [np.linalg.norm(v[cams[0]] - v[cams[1]]) * 1000 for v in by.values() if cams[0] in v and cams[1] in v]
+        c0, c1 = int(cams[0][3:]), int(cams[1][3:])
+        used = [v for v in cam_pairs.values() if v.get(c0) in C and v.get(c1) in C]
+        d = [np.linalg.norm(C[v[c0]] - C[v[c1]]) * 1000 for v in used]
         base = float(np.median(d)) if d else float("nan")
         stats["baseline_from_model_mm"] = base
+        how = ""
+        if video:                                       # 錄影模式才加的鍵（照片模式 stats 與原版相同）
+            dts = pair_dt_s(table, {str(i): {c0: v[c0], c1: v[c1]} for i, v in enumerate(used)})
+            dt_med = float(np.median(dts)) * 1000 if dts else float("nan")
+            stats.update({"baseline_pairs": len(d), "baseline_pair_dt_ms_median": dt_med})
+            how = (f"（錄影：兩台時間差 ≤ {P.baseline_pair_max_dt_ms:g} ms 的影格 {len(d)} 對，"
+                   f"時間差中位數 {dt_med:.1f} ms；相機移動時時間差會造成誤差）")
         if meas:
             err = abs(base - float(meas)) / float(meas) * 100
             lim = P.baseline_check_max_err_pct
             stats.update({"baseline_measured_mm": float(meas), "baseline_err_pct": err})
             ctx.check("相機間距尺度（獨立檢查）", err <= lim,
                       f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm vs 實測 {float(meas):.1f} mm，"
-                      f"誤差 {err:.2f}%（≤ {lim}%）", warn_only=True)
+                      f"誤差 {err:.2f}%（≤ {lim}%）{how}", warn_only=True)
         else:
-            log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）")
+            log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）{how}")
 
     # ---- 6. 裁切框（crop: auto 時由本次對齊後的稀疏點計算，M6c；畫在檢查圖上給使用者確認）
     crop_box: dict[str, Any] | None

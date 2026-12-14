@@ -41,6 +41,20 @@ def test_select_test_views_follows_gsplat_rule() -> None:
     assert [v.path for v in tv] == [Path("imgs") / n for n in expect]
 
 
+def test_names_list_matches_select_test_views() -> None:
+    """M6b：照片模式的測試清單 = every_nth_names；依清單取回的視角與 select_test_views 相同。"""
+    names = [f"cam{c}/group_{g:05d}.jpg" for g in range(1, 11) for c in (1, 0)]
+    m = _model(names)
+    lst = views.every_nth_names(m, 4)
+    tv = views.select_test_views(m, Path("imgs"), 4)
+    assert lst == [v.name for v in tv]
+    back = views.views_by_names(m, Path("imgs"), list(reversed(lst)))        # 清單順序不影響（依攤平檔名排序）
+    assert [v.name for v in back] == lst and [v.path for v in back] == [v.path for v in tv]
+    np.testing.assert_allclose(back[1].t, tv[1].t)
+    with pytest.raises(ValueError, match="不在模型中"):
+        views.views_by_names(m, Path("imgs"), ["cam9/nope.jpg"])
+
+
 def test_select_test_views_sorts_by_flat_name() -> None:
     """排序用攤平後的檔名：'a/z.jpg' → 'a__z.jpg' 排在 'a0.jpg' 之後（'/' < '0' < '_'）。"""
     tv = views.select_test_views(_model(["a/z.jpg", "a0.jpg"]), Path("imgs"), 1)

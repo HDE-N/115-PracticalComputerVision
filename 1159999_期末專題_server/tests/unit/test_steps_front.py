@@ -289,3 +289,7 @@ def test_align_mode_none_writes_dataset(project: ProjectPaths) -> None:
     assert al["mode"] == "none" and al["s"] == 1.0 and al["n_corners_triangulated"] is None
     np.testing.assert_allclose(al["matrix_world_from_sfm"], np.eye(4))
     assert (run / "sparse_aligned" / "images.txt").is_file() and (run / "align_check.jpg").is_file()
+    # M6b：影像清單存到 align run（sfm run 沒有 input_images.csv 時依去畸變影像重建：組 = 檔名主幹）
+    table = read_table(run / INPUT_TABLE)
+    assert [r.file for r in table] == [n.replace("__", "/") for n in names] and table[0].group == "group_00001"
+    assert "baseline_pairs" not in st                                       # 照片模式 stats 不加錄影的鍵

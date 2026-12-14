@@ -12,7 +12,8 @@ cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、imag
      cam_from_ref、rot_angle_deg、dir_angle_deg、two_view_rig_check、model_rig_check、sequential_pairs；
      rig_profile 改成 select_rig_profile（回傳不可用的原因，由步驟寫 log）；rig 設定的組成移出成 rig_config_entries
      core/colmap_db.py（讀資料庫）、core/geometry.py（R_to_qvec）、core/colmap_model.py（Model）
-  ③ 自行撰寫（原資料夾撰寫）：外參一致性檢查（兩視幾何與重建模型兩種）、sequential 配對清單規則
+  ③ 自行撰寫（原資料夾撰寫）：外參一致性檢查（兩視幾何與重建模型兩種）、sequential 配對清單規則；
+     M6b（2026-12-13）：外參檢查改由呼叫端傳入影像對（照片 = 組、錄影 = 時間差很小的影格）、錄影的 time_pairs
 """
 
 from __future__ import annotations
@@ -83,9 +84,10 @@ def rig_config_entries(prof: Mapping[str, Any], cams: Sequence[int]) -> list[dic
 
 
 # ---------------------------------------------------------------- 外參一致性檢查
-def two_view_rig_check(db: Path, prof: Mapping[str, Any], cams: Sequence[int], groups: Sequence[str],
-                       min_inliers: int = 30) -> list[dict[str, Any]]:
-    """每一組：以 cam0 與 cam{i} 的幾何驗證匹配估計相對位姿，和 rig.yaml 比較。"""
+def two_view_rig_check(db: Path, prof: Mapping[str, Any], cams: Sequence[int],
+                       pairs: Mapping[str, Mapping[int, str]], min_inliers: int = 30) -> list[dict[str, Any]]:
+    """每一對（照片 = 同一組；錄影 = 時間差很小的影格，image_table.view_pairs）：
+    以 cam0 與 cam{i} 的幾何驗證匹配估計相對位姿，和 rig.yaml 比較。輸出欄位 group = 對的鍵（照片即組名）。"""
     import cv2
 
     ref = cams[0]
@@ -102,11 +104,13 @@ def two_view_rig_check(db: Path, prof: Mapping[str, Any], cams: Sequence[int], g
             R_exp, t_exp = cam_from_ref(prof, ref, cam)
             K0, D0 = K_D(ref)
             K1, D1 = K_D(cam)
-            for g in groups:
+            for g, files in pairs.items():
                 row: dict[str, Any] = {"group": g, "cam": cam, "n_inliers": 0, "rot_deg": None, "rot_diff_deg": None,
                                        "dir_diff_deg": None}
                 out.append(row)
-                i0, i1 = names.get(f"cam{ref}/{g}.jpg"), names.get(f"cam{cam}/{g}.jpg")
+                f0, f1 = files.get(ref), files.get(cam)
+                i0 = names.get(f0) if f0 is not None else None
+                i1 = names.get(f1) if f1 is not None else None
                 m = db_inlier_matches(c, i0, i1) if i0 and i1 else None
                 if m is None or len(m) < min_inliers:
                     row["n_inliers"] = 0 if m is None else len(m)
@@ -126,13 +130,24 @@ def two_view_rig_check(db: Path, prof: Mapping[str, Any], cams: Sequence[int], g
     return out
 
 
-def model_rig_check(model: Model, prof: Mapping[str, Any], cams: Sequence[int]) -> dict[str, dict[str, Any]]:
-    """不加 rig 的重建中，每組 cam_i 相對 cam0 的位姿（BA 後，比兩視估計精確），和 rig.yaml 比較。"""
+def model_rig_check(model: Model, prof: Mapping[str, Any], cams: Sequence[int],
+                    pairs: Mapping[str, Mapping[int, str]] | None = None) -> dict[str, dict[str, Any]]:
+    """不加 rig 的重建中，每一對 cam_i 相對 cam0 的位姿（BA 後，比兩視估計精確），和 rig.yaml 比較。
+
+    pairs：影像對（image_table.view_pairs）；None = 依檔名主幹分組（照片模式，同原版）。
+    """
     ref = cams[0]
     by: dict[str, dict[int, Image]] = {}
-    for im in model.images.values():
-        cam_dir, fname = im.name.split("/", 1)
-        by.setdefault(Path(fname).stem, {})[int(cam_dir[3:])] = im
+    if pairs is None:
+        for im in model.images.values():
+            cam_dir, fname = im.name.split("/", 1)
+            by.setdefault(Path(fname).stem, {})[int(cam_dir[3:])] = im
+    else:
+        by_name = {im.name: im for im in model.images.values()}
+        for key, files in pairs.items():
+            d = {c: by_name[f] for c, f in files.items() if f in by_name}
+            if d:
+                by[key] = d
     res: dict[str, dict[str, Any]] = {}
     for cam in cams[1:]:
         R_exp, t_exp = cam_from_ref(prof, ref, cam)
@@ -169,3 +184,41 @@ def sequential_pairs(groups: Sequence[str], cams: Sequence[int], overlap: int) -
                         continue
                     pairs.append((f"cam{ca}/{g}.jpg", f"cam{cb}/{groups[j]}.jpg"))
     return pairs
+
+
+def time_pairs(images: Sequence[tuple[str, int, float]], overlap: int,
+               cross_window_s: float) -> list[tuple[str, str]]:
+    """錄影的 sequential 配對清單（M6b）：images = (COLMAP 影像名稱, 相機, 秒)。
+
+    - 同一台相機依時間排序，前後 overlap 張內兩兩配對（片段之間的空檔不斷開：空檔前後的影格照樣相鄰）；
+    - 兩台之間時間差 ≤ cross_window_s 的影格配對。
+    結果去掉重複，依名稱排序（每對內名稱小的在前）。
+    """
+    by: dict[int, list[tuple[float, str]]] = {}
+    for name, cam, t in images:
+        by.setdefault(int(cam), []).append((float(t), name))
+    for v in by.values():
+        v.sort()
+    out: set[tuple[str, str]] = set()
+
+    def add(a: str, b: str) -> None:
+        if a != b:
+            out.add((a, b) if a < b else (b, a))
+
+    for v in by.values():
+        for i in range(len(v)):
+            for j in range(i + 1, min(len(v), i + overlap + 1)):
+                add(v[i][1], v[j][1])
+    cams = sorted(by)
+    for ai, ca in enumerate(cams):
+        for cb in cams[ai + 1:]:
+            va, vb = by[ca], by[cb]
+            lo = 0
+            for t, name in va:                       # 兩指標：vb 依時間排序
+                while lo < len(vb) and vb[lo][0] < t - cross_window_s:
+                    lo += 1
+                k = lo
+                while k < len(vb) and vb[k][0] <= t + cross_window_s:
+                    add(name, vb[k][1])
+                    k += 1
+    return sorted(out)

@@ -11,13 +11,16 @@
 沒有 images.csv 的 run（從原資料夾匯入的 run、M6a 之前的 run）以 table_from_images 依 images/cam<i>/<名稱>.jpg 重建：
 group = 檔名主幹、t_s 空白，結果和原本 sfm 依檔名分組相同（讀 run 資料夾的是 steps/_runs.py 的 image_table_of）。
 
+跨相機的影像對（view_pairs，M6b）：照片依組；錄影依時間差（PLAN.md 第 5.9 節第 1 項）。
+
 程式來源：
-  ① Python 標準函式庫 csv、dataclasses
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項）
+  ① Python 標準函式庫 csv、dataclasses、bisect
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項；view_pairs、pair_dt_s：第 5.9 節第 1 項）
 """
 
 from __future__ import annotations
 
+import bisect
 import csv
 import io
 from collections.abc import Iterable, Sequence
@@ -25,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 IMAGE_TABLE = "images.csv"
+# sfm、align 存的同一份清單（sfm 的 images.csv 是原版的註冊結果，格式不同，所以用另一個名稱）
+INPUT_TABLE = "input_images.csv"
 TABLE_FIELDS = ("file", "cam", "t_s", "group", "segment", "frame")
 
 
@@ -116,3 +121,60 @@ def groups_of(rows: Sequence[ImageRow]) -> dict[str, dict[int, str]]:
         if r.group is not None:
             out.setdefault(r.group, {})[r.cam] = r.file
     return dict(sorted(out.items()))
+
+
+def is_video(rows: Sequence[ImageRow]) -> bool:
+    """錄影模式的清單：每一列都沒有 group（照片模式與依檔名重建的清單都有 group）。"""
+    return bool(rows) and all(r.group is None for r in rows)
+
+
+def view_pairs(rows: Sequence[ImageRow], max_dt_s: float) -> dict[str, dict[int, str]]:
+    """跨相機的影像對（M6b；sfm 的外參一致性檢查、align 的相機間距檢查共用）：{鍵: {相機: file}}，依鍵排序。
+
+    - 照片模式：同一組（= groups_of，結果和依檔名配對相同）。
+    - 錄影模式：第一台相機的每張影格，和其他每台時間差 ≤ max_dt_s 的影格配對；
+      一張影格最多配一對，時間差小的優先（兩台沒有硬體同步、相機在移動，時間差大的不能代表固定的相機間距）。
+      鍵 = 第一台相機影格的檔名主幹（錄影的檔名是補零的毫秒，依鍵排序 = 依時間排序）。
+    """
+    if not is_video(rows):
+        return groups_of(rows)
+    cams = cams_of(rows)
+    timed = {c: sorted(((r.t_s, r.file) for r in rs if r.t_s is not None), key=lambda x: x[0])
+             for c, rs in by_cam(rows).items()}
+    out: dict[str, dict[int, str]] = {}
+    if len(cams) < 2:
+        return out
+    ref = timed[cams[0]]
+    for c in cams[1:]:
+        other = timed[c]
+        t_other = [t for t, _ in other]
+        cand: list[tuple[float, int, int]] = []
+        for i, (t, _) in enumerate(ref):
+            j = bisect.bisect_left(t_other, t - max_dt_s)
+            while j < len(other) and t_other[j] <= t + max_dt_s:
+                cand.append((abs(t_other[j] - t), i, j))
+                j += 1
+        used_i: set[int] = set()
+        used_j: set[int] = set()
+        for _, i, j in sorted(cand):
+            if i in used_i or j in used_j:
+                continue
+            used_i.add(i)
+            used_j.add(j)
+            f0 = ref[i][1]
+            out.setdefault(Path(f0).stem, {cams[0]: f0})[c] = other[j][1]
+    return dict(sorted(out.items()))
+
+
+def pair_dt_s(rows: Sequence[ImageRow], pairs: dict[str, dict[int, str]]) -> list[float]:
+    """每一對中第一台與其他相機的時間差絕對值（秒；沒有 t_s 的不列入）。"""
+    t = {r.file: r.t_s for r in rows}
+    out: list[float] = []
+    for d in pairs.values():
+        cams = sorted(d)
+        t0 = t.get(d[cams[0]])
+        for c in cams[1:]:
+            tc = t.get(d[c])
+            if t0 is not None and tc is not None:
+                out.append(abs(tc - t0))
+    return out

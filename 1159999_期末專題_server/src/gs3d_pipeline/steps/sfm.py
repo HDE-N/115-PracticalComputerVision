@@ -15,8 +15,9 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
      core/plots.py（draw_camera_path）、core/images.py、runtime（StepContext、save_csv、format_cmd）
   ③ 自行撰寫：--dry-run（commands.txt）、rig_configurator 失敗時以新的設定重建指令；
      影像與組改由影像清單 images.csv 取得並存為 input_images.csv（M6a，core/image_table.py；
-     沒有清單時依檔名重建，結果同原版）、
-     錄影模式的 preprocess run 停止（M6b 實作）
+     沒有清單時依檔名重建，結果同原版）；
+     M6b（2026-12-13）：錄影模式（依時間的配對清單 core/rig.py time_pairs、詞彙樹迴路偵測、不使用 rig、
+     外參一致性檢查改用 image_table.view_pairs 的影像對）、matcher: auto 依影像數
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from gs3d_pipeline.adapters.colmap import (
     check_plan,
     find_colmap,
     gpu_fell_back,
+    is_uri,
     mapper_gpu_lines,
     sfm_settings,
     version_from_help,
@@ -42,7 +44,16 @@ from gs3d_pipeline.adapters.colmap import (
 from gs3d_pipeline.config.schema import Gs3dConfig
 from gs3d_pipeline.core.colmap_db import db_feature_stats
 from gs3d_pipeline.core.colmap_model import model_stats, num_registered_images, read_model
-from gs3d_pipeline.core.image_table import by_cam, cams_of, groups_of, save_table
+from gs3d_pipeline.core.image_table import (
+    IMAGE_TABLE,
+    INPUT_TABLE,
+    by_cam,
+    cams_of,
+    groups_of,
+    is_video,
+    save_table,
+    view_pairs,
+)
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import draw_camera_path
 from gs3d_pipeline.core.rig import (
@@ -52,6 +63,7 @@ from gs3d_pipeline.core.rig import (
     rot_angle_deg,
     select_rig_profile,
     sequential_pairs,
+    time_pairs,
     two_view_rig_check,
 )
 from gs3d_pipeline.runtime.commands import format_cmd
@@ -61,8 +73,7 @@ from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
 from gs3d_pipeline.steps._runs import image_table_of
 from gs3d_pipeline.steps.base import StepDef
 
-# 用到的影像清單（M6a，格式同 preprocess 的 images.csv）；本步驟的 images.csv 是原版的註冊結果，格式不同
-INPUT_TABLE = "input_images.csv"
+__all__ = ["INPUT_TABLE", "STEP", "run"]     # INPUT_TABLE：用到的影像清單檔名（定義在 core/image_table.py）
 
 
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
@@ -75,20 +86,25 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
     up = ctx.upstream("preprocess")
     pre = read_json(up / "stats.json")
-    if pre.get("mode") == "video":
-        raise InputError(f"preprocess {up.name} 是錄影模式：錄影的 sfm（依時間配對、迴路偵測）在 M6b 實作，"
-                         "目前只能處理照片模式")
     img_dir = up / pre.get("images_dir", "images")
     # 影像清單（M6a）：preprocess 的 images.csv；匯入的原版 run 沒有時依 images/ 重建，結果同原版依檔名分組
     table = image_table_of(up, pre.get("images_dir", "images"))
-    save_table(run_dir / INPUT_TABLE, table)          # 給 align、train 沿上游讀（M6b）
+    save_table(run_dir / INPUT_TABLE, table)          # 給 align 沿上游讀（M6b）
+    video = is_video(table)                           # 錄影模式（M6b）：沒有組，依時間配對
     cams = cams_of(table)
     lists = {c: [Path(r.file).name for r in rows] for c, rows in by_cam(table).items()}
     groups = list(groups_of(table))
     n_input = len(table)
     if n_input == 0:
         raise InputError(f"{ctx.paths.rel(img_dir)} 沒有影像")
-    log.info(f"影像：{ctx.paths.rel(img_dir)}（{len(groups)} 組、相機 {cams}、共 {n_input} 張）")
+    if video and any(r.t_s is None for r in table):
+        raise InputError(f"{ctx.paths.rel(up / IMAGE_TABLE)} 是錄影模式，但有影像沒有 t_s（時間）")
+    kind_text = "錄影" if video else f"{len(groups)} 組"
+    log.info(f"影像：{ctx.paths.rel(img_dir)}（{kind_text}、相機 {cams}、共 {n_input} 張）")
+    # 跨相機的影像對（外參一致性檢查用；照片 = 組，錄影 = 兩台時間差 ≤ baseline_pair_max_dt_ms 的影格）
+    pair_max_dt_s = cfg.params.align.baseline_pair_max_dt_ms / 1000.0
+    pairs = view_pairs(table, pair_max_dt_s)
+    unit = "對" if video else "組"
 
     colmap = find_colmap(cc.bin, ctx.paths.in_root(cc.bin))
     if colmap is None:
@@ -100,11 +116,16 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     calibrated = prof is not None
     has_extr = calibrated and len(cams) >= 2
     use_rig = P.use_rig
+    if use_rig and video:
+        log.info("錄影模式：兩台相機沒有硬體同步、相機在移動，不使用 rig 約束（params.sfm.use_rig 不適用）")
+        use_rig = False
     if use_rig and not has_extr:
         ctx.warn("params.sfm.use_rig 為 true，但沒有可用的 rig 標定（或只有 1 台相機）→ 不使用 rig")
         use_rig = False
-    vocab = ctx.paths.in_root(cc.vocab_tree_path) if cc.vocab_tree_path else None
-    s = sfm_settings(cc, colmap=colmap, scene_type=scene.type, calibrated=calibrated, use_rig=use_rig, vocab_tree=vocab)
+    vt = cc.vocab_tree_path
+    vocab: Path | str | None = (vt if is_uri(vt) else ctx.paths.in_root(vt)) if vt else None
+    s = sfm_settings(cc, colmap=colmap, scene_type=scene.type, calibrated=calibrated, use_rig=use_rig, vocab_tree=vocab,
+                     n_images=n_input)
     intr = f"固定標定內參，設定檔 {scene.profile}" if calibrated else "COLMAP 自行估計內參"
     log.info(f"相機模型：{s.camera_model}（{intr}）；rig 約束：{'使用' if use_rig else '不使用'}")
     pset_txt = json.dumps(s.preset_settings, ensure_ascii=False) if s.preset_settings else "第 1 版設定"
@@ -131,6 +152,20 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
     for c in cams:                       # 每台相機的影像清單（--image_list_path）
         cmds.image_list(c).write_text("".join(f"cam{c}/{n}\n" for n in lists[c]), encoding="utf-8")
+    n_match_pairs = 0
+    if s.matcher == "sequential":        # 配對清單（matches_importer）；dry-run 也寫出，方便檢查
+        if video:
+            mp = time_pairs([(r.file, r.cam, float(r.t_s or 0.0)) for r in table], cc.time_overlap,
+                            cc.time_cross_window_s)
+            how = f"同一台前後 {cc.time_overlap} 張、兩台之間 ±{cc.time_cross_window_s:g} 秒"
+        else:
+            mp = sequential_pairs(groups, cams, s.sequential_overlap)
+            how = f"前後 {s.sequential_overlap} 組 × 所有相機"
+        cmds.match_pairs.write_text("".join(f"{a} {b}\n" for a, b in mp), encoding="utf-8")
+        n_match_pairs = len(mp)
+        log.info(f"sequential 配對清單：{len(mp)} 對（{how}）"
+                 + (f"；再以詞彙樹做迴路偵測（vocab_tree_matcher，{s.vocab_tree}）" if s.vocab_tree is not None else
+                    "；沒有詞彙樹（colmap.vocab_tree_path: null），不做迴路偵測"))
 
     # ---- dry-run：只輸出指令
     if ctx.options.dry_run:
@@ -139,9 +174,12 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         for name, cmd in planned:
             log.info(f"[dry-run] {name}：{format_cmd(cmd)}")
         log.info(f"dry-run：{len(planned)} 個指令寫在 commands.txt（重建後的路徑以 sparse/0 列出）")
-        return {"input_run": up.name, "dry_run": True, "commands": [cmd for _, cmd in planned],
-                "preset": s.preset, "matcher": s.matcher, "mapper": s.kind, "calibrated": calibrated,
-                "use_rig": use_rig, "camera_model": s.camera_model, "colmap": str(colmap)}
+        dry = {"input_run": up.name, "dry_run": True, "commands": [cmd for _, cmd in planned],
+               "preset": s.preset, "matcher": s.matcher, "mapper": s.kind, "calibrated": calibrated,
+               "use_rig": use_rig, "camera_model": s.camera_model, "colmap": str(colmap)}
+        if video:                                     # 錄影模式才加的鍵
+            dry.update({"mode": "video", "n_match_pairs": n_match_pairs, "n_view_pairs": len(pairs)})
+        return dry
 
     # ---- 1. 特徵擷取：每台相機各跑一次，同一台相機的影像共用一組內參
     def extract(gpu: bool) -> bool:
@@ -179,10 +217,6 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
     # ---- 3. 配對
     def match(gpu: bool) -> bool:
-        if s.matcher == "sequential":
-            pairs = sequential_pairs(groups, cams, s.sequential_overlap)
-            cmds.match_pairs.write_text("".join(f"{a} {b}\n" for a, b in pairs), encoding="utf-8")
-            log.info(f"sequential 配對清單：{len(pairs)} 對（前後 {s.sequential_overlap} 組 × 所有相機）")
         return all(ctx.run_command(cmd, name, check=False).code == 0 for name, cmd in cmds.matchers(gpu))
 
     with ctx.stage("配對"):
@@ -202,14 +236,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     rig_check: dict[str, Any] = {}
     if has_extr and prof is not None and P.rig_check:
         with ctx.stage("外參一致性檢查"):
-            rows = two_view_rig_check(db, prof, cams, groups)
+            rows = two_view_rig_check(db, prof, cams, pairs)
             save_csv(run_dir / "rig_check.csv", rows)
             max_rot, max_dir = P.rig_check_max_rot_deg, P.rig_check_max_dir_deg
             for c in cams[1:]:
                 v = [r for r in rows if r["cam"] == c and r["rot_diff_deg"] is not None]
                 n_grp = len([r for r in rows if r["cam"] == c])
                 if not v:
-                    ctx.check(f"外參一致性 cam{cams[0]}→cam{c}", False, "沒有可用的同組匹配，無法檢查",
+                    ctx.check(f"外參一致性 cam{cams[0]}→cam{c}", False, f"沒有可用的同{unit}匹配，無法檢查",
                               warn_only=not use_rig)
                     continue
                 R_exp, _ = cam_from_ref(prof, cams[0], c)
@@ -222,7 +256,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                 rig_check[f"cam{c}"] = st
                 ok = st["rot_diff_deg_median"] <= max_rot and st["dir_diff_deg_median"] <= max_dir
                 ctx.check(f"外參一致性 cam{cams[0]}→cam{c}（{'門檻' if use_rig else '只警告：本次不使用 rig'}）", ok,
-                          f"{len(v)}/{n_grp} 組；拍攝時相對旋轉 {st['rot_deg_median']:.2f}°"
+                          f"{len(v)}/{n_grp} {unit}；拍攝時相對旋轉 {st['rot_deg_median']:.2f}°"
                           f"（rig.yaml {st['rig_yaml_rot_deg']:.2f}°），"
                           f"差異中位數 旋轉 {st['rot_diff_deg_median']:.2f}°（≤ {max_rot}）、"
                           f"平移方向 {st['dir_diff_deg_median']:.2f}°（≤ {max_dir}）"
@@ -290,9 +324,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     unreg = [r["image"] for r in rows_img if not r["registered"]]
     obs = [r["n_points3D"] for r in rows_img if r["registered"]]
 
-    model_check = model_rig_check(model, prof, cams) if (has_extr and prof is not None and not use_rig) else {}
+    model_check = (model_rig_check(model, prof, cams, pairs if video else None)
+                   if (has_extr and prof is not None and not use_rig) else {})
     for k, mc in model_check.items():
-        log.info(f"重建模型中的外參（{k}，{mc['n_groups']} 組，不加 rig）：相對旋轉 {mc['rot_deg_median']:.2f}°"
+        log.info(f"重建模型中的外參（{k}，{mc['n_groups']} {unit}，不加 rig）：相對旋轉 {mc['rot_deg_median']:.2f}°"
                  f"（rig.yaml {mc['rig_yaml_rot_deg']:.2f}°），差異中位數 旋轉 {mc['rot_diff_deg_median']:.2f}°、"
                  f"平移方向 {mc['dir_diff_deg_median']:.2f}°，基線長散布 {mc['baseline_spread_pct']:.1f}%")
     path_img = draw_camera_path(model)
@@ -335,6 +370,9 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "rig_check": {"two_view": rig_check, "model": model_check},
         "undistorted_dir": "undistorted", "undistorted_cameras": und_cams, "sparse_txt": "sparse_txt",
         "colmap": str(colmap)}
+    if video:                                         # 錄影模式才加的鍵（照片模式 stats 與原版相同）
+        stats.update({"mode": "video", "n_view_pairs": len(pairs), "n_match_pairs": n_match_pairs,
+                      "vocab_tree": str(s.vocab_tree or "")})
     log.info("GPU 使用：" + "、".join(f"{k} {'GPU' if v else 'CPU'}" for k, v in gpu_used.items())
              + (f"（mapper 記錄中與 GPU 有關的行見 stats.json 的 mapper_gpu_log，共 {len(gpu_lines)} 行）"
                 if gpu_lines else ""))

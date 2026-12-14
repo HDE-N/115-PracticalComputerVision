@@ -27,7 +27,8 @@ GPU：patch_match_stereo（COLMAP CUDA，沒有 CPU 版）、3DGS ↔ 稠密點�
      steps/_runs.py（test_views；crop_of、describe_crop：crop: auto，M6c；table_y_of：桌面高度，M6a）、
      runtime（StepContext、save_csv、format_cmd）
   ③ 自行撰寫（原資料夾撰寫）：流程與進度、裁切、板子平面與桌面高度檢查、3DGS ↔ 稠密點距離統計、檢查圖；
-     本專案：--dry-run（commands.txt）；M6c（2026-12-13）：crop: auto 由 align run 計算
+     本專案：--dry-run（commands.txt）；M6c（2026-12-13）：crop: auto 由 align run 計算；
+     M6b（2026-12-13）：train_run_for，同一個 align run 的 train run 有測試清單時依清單取測試視角
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ from gs3d_pipeline.runtime.errors import ExternalToolError, InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.run import resolve_run
-from gs3d_pipeline.steps._runs import crop_of, describe_crop, table_y_of
+from gs3d_pipeline.steps._runs import crop_of, describe_crop, read_test_list, table_y_of, views_of_train
 from gs3d_pipeline.steps._runs import test_views as align_test_views
 from gs3d_pipeline.steps.base import StepDef
 
@@ -86,6 +87,15 @@ from gs3d_pipeline.steps.base import StepDef
 def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--reuse-dense", metavar="RUN",
                     help="dense：沿用 runs/11_dense/<scene>/RUN/dense/（不重跑 COLMAP 與網格），只重做裁切與分析")
+
+
+def train_run_for(paths_runs: Path, scene: str, s9_name: str) -> Path | None:
+    """train latest run，且它的 input_run 是同一個 align run（M6b：讀它的測試清單）；否則 None。"""
+    try:
+        s10 = resolve_run(step_dir(paths_runs, "train", scene), None)
+        return s10 if read_json(s10 / "stats.json").get("input_run") == s9_name else None
+    except (InputError, FileNotFoundError, ValueError, KeyError):
+        return None
 
 
 def test_every_for(paths_runs: Path, scene: str, s9_name: str, default: int) -> tuple[int, str]:
@@ -433,10 +443,17 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     if has_gpu:
         try:
             with ctx.stage("檢查圖（GPU 點投影）"):
-                te, te_src = test_every_for(ctx.paths.runs_dir, ctx.scene, s9.name, cfg.pipeline.trainer.test_every)
-                tests = align_test_views(s9, te)
-                ids = pick_evenly(len(tests), P.compare_views)
-                log.info(f"   測試視角 {len(tests)} 張（test_every {te}，來源：{te_src}），檢查圖取 {len(ids)} 張")
+                s10 = train_run_for(ctx.paths.runs_dir, ctx.scene, s9.name)
+                if s10 is not None and read_test_list(s10) is not None:      # train 的測試清單（M6b）
+                    tests, te_src = views_of_train(s10, s9)
+                    ids = pick_evenly(len(tests), P.compare_views)
+                    log.info(f"   測試視角 {len(tests)} 張（來源：{te_src}），檢查圖取 {len(ids)} 張")
+                else:
+                    te, te_src = test_every_for(ctx.paths.runs_dir, ctx.scene, s9.name,
+                                                cfg.pipeline.trainer.test_every)
+                    tests = align_test_views(s9, te)
+                    ids = pick_evenly(len(tests), P.compare_views)
+                    log.info(f"   測試視角 {len(tests)} 張（test_every {te}，來源：{te_src}），檢查圖取 {len(ids)} 張")
                 mk = next((m for m in MESHERS if meshes.get(m, {}).get("crop_faces", 0) > 0), None)
                 mesh_pts = mesh_n = None
                 if mk:

@@ -20,7 +20,7 @@ GPU：渲染比較用 GPU（gsplat）；沒有 GPU 時跳過比較並警告。.s
      stats 的 web_assets / site 改成相對於專案根目錄）：main()、META_RE、build_site、check_site、fmt_e；
      core/splat.py（SPLAT_DTYPE、to_splat、splat_to_gaussians、unit_quats、write_splat、read_splat）、
      core/gs_ply.py、core/render.py（RENDER_MODES、GaussianRenderer、psnr）、core/views.py（pick_evenly）、
-     core/gpu.py、core/plots.py（draw_render_compare）、steps/_runs.py（test_views、render_mode_of）、runtime
+     core/gpu.py、core/plots.py（draw_render_compare）、steps/_runs.py（views_of_train：M6b、render_mode_of）、runtime
   ③ 自行撰寫（原資料夾撰寫）：.splat 讀回驗證、渲染比較、網頁設定 json、site/ 打包與檢查；
      M6c（2026-12-13）：超過大小上限時依重要度裁減（core/splat.py 的 trim_count）
 """
@@ -49,8 +49,7 @@ from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, read_json, write_json_atomic, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.run import resolve_run
-from gs3d_pipeline.steps._runs import render_mode_of
-from gs3d_pipeline.steps._runs import test_views as align_test_views
+from gs3d_pipeline.steps._runs import render_mode_of, views_of_train
 from gs3d_pipeline.steps.base import StepDef
 
 META_RE = re.compile(r'(<meta name="default-scene" content=")[^"]*(">)')
@@ -177,8 +176,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
         s9 = ctx.upstream("align", primary=False, ref=s12st.get("align_run"))
         s10 = ctx.upstream("train", primary=False, ref=s12st.get("input_run"))
-        s10st = read_json(s10 / "stats.json")
-        tests = align_test_views(s9, int(s10st.get("test_every", 8)))    # 同 gsplat / cleanup：每 test_every 張取 1 張
+        tests, _ = views_of_train(s10, s9)    # 同 cleanup：train 的測試清單（沒有清單時每 test_every 張取 1 張）
         show = set(pick_evenly(len(tests), P.render_views))
         op_a = cfg.params.cleanup.opaque_alpha
         vals, fig = [], []

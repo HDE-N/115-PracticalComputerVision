@@ -4,6 +4,33 @@
 
 ## [未發布]
 
+### 新增（M6b：錄影的位姿與訓練，2026-12-14，程式驗收通過：475 單元測試，parity 20、gpu 15 項通過，box_001 的 sfm、train 指令不變；實際錄影待 Pi 實機錄影後與 M6a 一起驗收）
+- 計劃書 PLAN.md 第 5.9 節（使用者：「執行完畢，照建議」）。照片模式（box_001）的指令與 stats 不變。
+- **sfm 錄影模式**（docs/steps/sfm.md）：
+  - 讀錄影的 preprocess run（不再以錯誤結束）；每張要有 `t_s`；不使用 rig。
+  - `colmap.matcher: auto`：object 場景且影像數 ≤ `exhaustive_max_images`（400）用 exhaustive，否則 sequential。
+  - 錄影的配對清單：同一台前後 `time_overlap`（10）張 + 兩台 ±`time_cross_window_s`（1.0 秒）（`core/rig.time_pairs`）。
+  - 迴路偵測：`colmap.vocab_tree_path` 預設為 COLMAP 官方 SIFT 詞彙樹的 URI（COLMAP 4.2.1 自動下載並快取）。
+  - 外參一致性檢查改用「跨相機影像對」（`core/image_table.view_pairs`：照片 = 組；錄影 = 時間差 ≤ 5 ms 一對一）。
+  - `--dry-run` 也寫出 `match_pairs.txt`。
+- **align**：讀 sfm 的 `input_images.csv` 並存一份；相機間距尺度檢查依跨相機影像對，錄影模式 stats 另加
+  `baseline_pairs`、`baseline_pair_dt_ms_median`（`params.align.baseline_pair_max_dt_ms`）。
+- **train**（docs/steps/train.md）：
+  - 錄影的整段留出（`core/holdout.py`、`params.train.video_holdout`）：測試段前後排除，另建重新命名的 `dataset/`，
+    讓 gsplat 的 `--test-every` 切分剛好是整段留出。
+  - 步數依訓練影像數放大（`steps_per_image`、`max_steps_scaler`；`adapters/gsplat.auto_steps_scaler`），預設不放大。
+  - 訓練時間檢查可只警告（`max_minutes_warn_only`）。
+  - 兩種模式都輸出測試清單 `test_views.txt`（data_contracts 第 16 節）。
+- **下游**：cleanup、export、train_sweep、dense 依 train 的 `test_views.txt` 取測試視角（`steps/_runs.views_of_train`）；
+  沒有清單的 run 依 `test_every` 重算（同原版）。train_sweep 兩組都有清單時要相同才比較。
+- 錄影範本 `_template_tabletop.yaml`：訓練時間只警告、PSNR 25 dB、每張 200 步、倍率上限 20；`params.yaml` 預設不變。
+- `runtime/layout.py`：align 的 `input_images.csv`；train 的 `max_steps_effective`、`holdout.*` 指標與 `test_views.txt`、`dataset/`。
+- 測試：`test_core_holdout.py`（新）；`test_core_image_table.py`（`is_video`、`view_pairs`）、`test_core_colmap_db_rig.py`
+  （`time_pairs`、錄影影像對）、`test_core_views.py`、`test_adapters_gsplat.py`（步數倍率、指令覆寫）、
+  `test_steps_video.py`（sfm 錄影 `--dry-run`）、`test_steps_front.py`、`test_steps_back.py`（train 錄影留出、太短時退回、
+  訓練時間只警告；照片模式的 `test_views.txt`）。
+- 驗收時修正：train、align 的變數改名（mypy）；測試資料的模型名稱改成同 align；錄影的 `test_views.txt` 依攤平後的檔名排序。
+
 ### 新增（M6a：錄影匯入、挑影格，2026-12-13，程式驗收通過：447 單元測試，parity 20、gpu 15 項通過；實際錄影待 Pi 實機錄影後隨 M6b 驗收）
 - 計劃書 PLAN.md 第 5.8 節（使用者同意：「同意，六項都照建議，開始寫 M6a」）。
 - **共通整理（第 0 項）**：
@@ -28,7 +55,7 @@
     以局部中位數判斷模糊、去掉畫面沒變的（留較清晰的）、超過上限時加大小窗（`core/video.py` 的 `select_frames`）。
   - 輸出 `images/cam<i>/<毫秒>.jpg`（從 .mjpeg 原樣切出）、`images.csv`、`frames.csv`、`timeline.jpg`（`core/plots.py` 的 `draw_timeline`）。
   - 門檻在 `params.preprocess.video`：每台保留 ≥ 200 張；連續 5 秒沒有保留只警告。
-- sfm 遇到錄影模式的 preprocess 以錯誤結束（錄影的 sfm 在 M6b 實作）。
+- sfm 遇到錄影模式的 preprocess 以錯誤結束（錄影的 sfm 在 M6b 實作；M6b 已取消這個限制）。
 - `runtime/layout.py`：ingest、preprocess、sfm 的 catalog 指標與產出加上錄影與清單的檔案。
 - 測試：`test_core_video.py`、`test_core_image_table.py`、`test_steps_video.py`（合成錄影 session 端對端，含掉幀、fps、
   時間戳、損壞、SHA256SUMS、未正常結束、空檔）、`test_steps_runs.py`、`test_environment.py`（新）；

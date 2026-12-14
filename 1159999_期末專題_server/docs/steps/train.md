@@ -15,6 +15,25 @@ gs3d run train --scene box_001 --set pipeline.trainer.data_factor=2   # 影像�
 - 指令加 `--no-normalize-world-space`：高斯留在 align 的公尺座標，之後的步驟直接使用。
 - 以測試視角（依攤平後的檔名排序，每 `test_every` 張取 1 張，同 gsplat）的 PSNR / SSIM / LPIPS 驗收。
 - 設定組（`pipeline.trainer.preset`）：可指定策略（default / mcmc）、額外參數、`steps_scaler`（`--steps-scaler`，步數與增密排程一起乘上倍率）。
+- 測試清單寫成 `test_views.txt`（M6b，每行一個 COLMAP 影像名稱）。cleanup、export、train_sweep、dense 依這份清單取測試視角
+  （`steps/_runs.views_of_train`）；沒有這個檔的 run（匯入的原版 run、M6b 之前的 run）依 `test_every` 重算，結果相同。
+
+## 錄影模式（M6b）
+
+align run 的 `input_images.csv` 是錄影（沒有組）時：
+
+1. **整段留出**（`params.train.video_holdout`）：
+   - 從第 `offset_s` 秒起，每 `every_s` 秒取 `length_s` 秒當測試段（預設 15 s 起每 30 s 取 1 s）。
+   - 測試段前後 `guard_s` 秒內的影格不訓練也不測試（避免與測試影格幾乎相同的影格進入訓練）。
+   - gsplat 沒有參數可指定測試清單，所以本 run 另建 `dataset/`（影像硬連結、模型只留用到的影像），
+     依「1 張測試 + m 張訓練」的順序重新命名為 `<序號 6 位>__<攤平的原名>`，`--test-every m+1`，
+     gsplat 的切分就剛好是整段留出（`core/holdout.py`）。
+   - m = ⌈訓練張數 ÷ 測試張數⌉；測試影格多於 ⌈訓練張數 ÷ m⌉ 時，多出來的平均挑掉（不訓練也不測試，記在 stats）。
+   - 錄影太短（沒有測試段或沒有訓練影格）時警告，改回每 `test_every` 張取 1 張。
+2. **步數依影像數放大**（`params.train.steps_per_image`，預設 0 = 不放大；錄影範本設 200）：
+   總步數 = max(`max_steps` × 設定組倍率, `steps_per_image` × 訓練影像數)，以 `--steps-scaler` 傳給 gsplat
+   （增密排程跟著縮放），倍率上限 `max_steps_scaler`。照片模式也適用，但預設 0，box_001 指令與原版相同。
+3. 訓練時間檢查可設為只警告（`params.train.max_minutes_warn_only`；錄影範本為 true）。
 
 ## 流程與 GPU
 
@@ -43,6 +62,8 @@ gs3d run train --scene box_001 --set pipeline.trainer.data_factor=2   # 影像�
 | `val_compare.jpg` | 測試視角「實拍 \| 渲染」對照（gsplat 的 renders） |
 | `gaussians_check.jpg` | 高斯中心（不透明度 > 0.5）的俯視 / 側視圖；綠 = 板子、藍 = cleanup 的裁切範圍 |
 | `data/` | 只有 `data_factor > 1` 時產生 |
+| `test_views.txt` | 測試視角的 COLMAP 影像名稱，每行一個（M6b） |
+| `dataset/` | 只有錄影模式整段留出時產生（重新命名的影像 + 子模型，gsplat 的 `--data-dir`；`--dry-run` 也產生） |
 | `commands.txt` | 只有 `--dry-run` |
 
 stats.json 的鍵（同原版）：
@@ -54,8 +75,14 @@ stats.json 的鍵（同原版）：
 - `normalize_world_space, val_compare_images, gpu, gpu_used{train,eval}, gsplat_dir, gsplat_commit, command, gsplat_exit_code`
 - （`crop: auto`，M6c）`crop, crop_auto`：由 align run 算出的自動裁切框（訓練前先算，算不出來時結束碼 1、不開始訓練）；
   只用在 `in_crop_ratio` 與 `gaussians_check.jpg`。手填方框時沒有這兩個鍵。
+- `test_views`（M6b）：`"test_views.txt"`。
+- （錄影模式，M6b）`mode: "video", holdout`：整段留出的設定與結果
+  （`every_s, length_s, offset_s, guard_s, n_images, n_no_time, n_windows, duration_s, n_test_in_windows, n_guard, n_train, applied`；
+  套用時另有 `n_test, n_dropped, dropped, test_every, windows`）。
+- （步數放大時，M6b）`steps_auto`：`steps_per_image, n_train, max_steps_scaler, preset_scaler`。
 - `dataset_dir` 相對於工作區（原版相對於原資料夾根目錄）。
-- `--dry-run` 時為 `input_run, dry_run: true, command, preset, strategy, max_steps_effective, data_factor, test_every`。
+- `--dry-run` 時為 `input_run, dry_run: true, command, preset, strategy, max_steps_effective, data_factor, test_every`；
+  錄影模式另加 `holdout`。
 
 `rasterize_mode`：gsplat `cfg.yml` 的 `antialiased: true` → `antialiased`，否則 `classic`。cleanup、export、網頁都依此選擇渲染模式。
 
@@ -70,7 +97,7 @@ stats.json 的鍵（同原版）：
 | 測試視角 PSNR | ≥ `psnr_min` | |
 | 測試視角 SSIM | ≥ `ssim_min` | |
 | 測試視角 LPIPS | ≤ `lpips_max`（AlexNet） | |
-| 訓練時間 | gsplat 記錄的訓練秒數 ≤ `max_minutes` | |
+| 訓練時間 | gsplat 記錄的訓練秒數 ≤ `max_minutes` | `max_minutes_warn_only: true` 時（M6b） |
 | 高斯在 S9 座標範圍內 | 中心落在 align 稀疏點 1–99 百分位外擴 25% 內的比例 ≥ `coord_check_min_ratio`（檢查名稱沿用原版） | 是 |
 
 ## 程式來源
@@ -79,6 +106,7 @@ stats.json 的鍵（同原版）：
 - 分工：
   - 指令組成、`--help` 檢查、記錄解析、輸出檔位置、checkpoint 轉 PLY、縮小影像：`adapters/gsplat.py`；
   - GPU 資訊：`core/gpu.py`；PLY：`core/gs_ply.py`；檢查圖：`core/plots.py`；
+  - 整段留出（M6b）：`core/holdout.py`；步數放大：`adapters/gsplat.auto_steps_scaler`；
   - 流程：`steps/train.py`。
 - 外部：gsplat v1.5.3（commit 937e299，Apache-2.0）`examples/simple_trainer.py`，以子行程執行。
 - 方法：3DGS（Kerbl et al., ACM TOG 2023）、gsplat（Ye et al., JMLR 2025）；設定組的方法見 `configs/pipeline.yaml`。

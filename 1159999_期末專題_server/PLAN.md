@@ -8,6 +8,8 @@
 > **M6a 細節（第 5.8 節）：使用者同意（2026-12-13：「同意，六項都照建議，開始寫 M6a」）；程式驗收通過（2026-12-13，第 1、2、4 項），
 > 實際錄影待驗（第 3 項，等 Pi 能用時隨 M6b 一起驗收，決定 4）**。2026-12-13 專案檢查後加入第 0 項「共通整理」
 > （影像清單 `images.csv`、板子厚度、單元測試合成場景、拆開 `run()`、環境檔、小項；使用者：「同意，六項都照建議，先寫進 M6a 計劃書」）。
+> **M6b 細節（第 5.9 節）：使用者同意（2026-12-13：「照建議」）；程式驗收通過（2026-12-14，第 1、2、4 項），
+> 實際錄影待驗（第 3 項，等 Pi 能用時與 M6a 一起驗收）**。
 > - M6a 驗收（2026-12-13，使用者執行；輸出在 `workspace/m6a_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 5 項（`os.replace` 改 `Path.replace`、時間軸圖內部函式綁定迴圈變數、多餘的 `int()`、
 >     兩個測試的 import 排序）與 mypy 2 項（`torchvision` 沒有型別資訊，加進 pyproject 的忽略清單）未過，
@@ -1273,6 +1275,191 @@ box_001 的場景檔不改（手填 crop、`object_dims_mm`），所有 parity �
   4. 先以合成錄影的單元測試與 parity 驗收程式（標「實際錄影待驗」），實際錄影等 Pi 能用時與 M6b 一起驗收。
   5. `table_y_m` 預設 `null`，由 `board.yaml` 的 `thickness_mm`（2.4）推得。
   6. 網頁拿掉 box_001 預設；parity 的 `site/index.html` 比對只放寬預設場景那一行。
+
+### 5.9 M6b 細節（2026-12-13，**使用者同意：「照建議」；程式驗收通過（2026-12-14），實際錄影待驗**）
+
+**目標**：做第 5.6 節第 4–6 項，錄影的 preprocess run 可以一路跑到 train（之後的 cleanup → export 已在 M6c 完成）。
+照片模式（box_001）結果不變：既有 parity 全部要通過。
+
+**現況**（2026-12-13 檢查程式）
+- sfm 已有「自產配對清單 + `matches_importer`」與 `vocab_tree_matcher` 的指令（`colmap.matcher: sequential`），
+  但配對清單只會依「組」產生；錄影模式目前在 sfm 停止（M6a）。
+- 錄影的檔名是 `cam<i>/<毫秒>.jpg`，兩台的檔名不同，沒有「組」。所以下面三處依同名配對的程式在錄影時會配不到任何一對：
+  - sfm 的外參一致性檢查（`two_view_rig_check`、`model_rig_check`）；
+  - align 的相機間距檢查。
+- gsplat 的測試視角固定是「依影像名稱排序，索引 % test_every == 0」（`examples/datasets/colmap.py` 的 `Dataset`），沒有參數可指定清單。
+  - gsplat 讀 COLMAP 模型時，每個 3D 點的軌跡（track）所指的影像都要在模型中，否則讀取失敗。
+- 下游的測試視角目前都由 align 模型「每 test_every 張取 1 張」重算：cleanup、export、train_sweep、dense。
+- COLMAP 4.x 的官方教學（colmap.github.io/tutorial.html，2026-12-13 查）說明：
+  - 迴路偵測需要預先訓練的詞彙樹，「預設的樹會自動下載並快取」。
+  - 但 4.2.1 的確切參數名稱、預設值與樹的格式，網頁上查不到。
+  - 所以實作前先請使用者執行 `-h`（下面第 0 項）。
+
+**0. 實作前確認 COLMAP 參數**（使用者執行，輸出存檔後由 Claude 讀）
+```bash
+conda activate colmap
+colmap vocab_tree_matcher -h > workspace/m6b_help_vocab_tree_matcher.log 2>&1
+colmap matches_importer -h > workspace/m6b_help_matches_importer.log 2>&1
+colmap sequential_matcher -h > workspace/m6b_help_sequential_matcher.log 2>&1
+```
+- 依輸出決定兩件事：`vocab_tree_path` 的寫法（自動下載或指定檔案，見決定 1），以及迴路偵測要調的參數名稱。
+- 程式執行時照舊會以 `-h` 自動比對參數名稱，不符就停止。
+- **結果**（2026-12-13，使用者執行；Claude 讀 `workspace/m6b_help_*.log` 與 colmap 環境的標頭檔）：
+  - `matches_importer`：`--match_list_path`、`--match_type`（預設 pairs），和現在的指令相同。
+  - `vocab_tree_matcher`：
+    - 參數：`--VocabTreeMatching.vocab_tree_path`（`-h` 沒有列預設值）、`num_images`（100）、
+      `num_nearest_neighbors`（5）、`num_checks`（64）、`num_images_after_verification`（0）、`max_num_features`（−1）、
+      `match_list_path`。
+  - 樹的格式：
+    - `include/colmap/retrieval/resources.h`：編入下載功能（`COLMAP_DOWNLOAD_ENABLED`）時，SIFT 的預設樹是 FAISS 格式：
+      `https://github.com/colmap/colmap/releases/download/3.11.1/vocab_tree_faiss_flickr100K_words256K.bin;`
+      `vocab_tree_faiss_flickr100K_words256K.bin;96ca8ec8ea60b1f73465aaf2c401fd3b3ca75cdba2d3c50d6a2f6f760f275ddc`。
+    - `-h` 的 LightGlue 模型預設值是網址，表示這個版本有編入下載功能。
+  - 下載方式（`util/file.h`）：URI 格式「網址;檔名;sha256」，第一次下載到 `~/.cache/colmap/<sha256>-<檔名>`，之後用快取，並檢查 sha256。
+  - 決定 1 的做法：`pipeline.yaml` 的 `colmap.vocab_tree_path` 直接寫上面的 URI（明確、可重現），不依賴 `-h` 沒有顯示的預設值。
+    - 本機路徑照舊可用；`null` = 不做迴路偵測。
+    - 網址不轉成專案內的路徑，原樣交給 COLMAP。
+
+**1. 跨相機的影像對**（`core/image_table.py` 新增 `view_pairs(rows, max_dt_s)`，sfm 與 align 共用）
+- 照片模式：同一組的兩台，結果與現在依檔名配對完全相同。
+- 錄影模式：兩台時間差 ≤ `params.align.baseline_pair_max_dt_ms`（預設 5 ms，第 5.6 節）的影格配成一對。
+  - 一張影格最多配一對，時間差小的優先。
+  - 錄影時兩台沒有硬體同步、相機也在移動，時間差太大的影格對不能代表固定的相機間距。
+- 誤差估計：相機移動 0.2 m/s 時，5 ms 約差 1 mm。log 列出配對數與時間差中位數。
+
+**2. sfm**
+- 讀錄影模式的 preprocess run，不再停止。影像與時間由 `input_images.csv` 取得（M6a）。
+- 配對方式（`colmap.matcher: auto`）：
+  - object 場景、影像數 ≤ `colmap.exhaustive_max_images`（新增，預設 400）時：exhaustive，同現在。box_001 是 120 張，不變。
+  - 超過時，或 room 場景：sequential，自產清單 + `matches_importer`。
+    - 照片模式：清單依組產生，同現在。
+    - 錄影模式：清單依時間產生（`core/rig.py` 新增 `time_pairs`）：
+      - 同一台相機依時間前後各 `colmap.time_overlap` 張（新增，預設 10；preprocess 每 0.25 秒約 1 張，約前後 2.5 秒）；
+      - 兩台之間時間差 ≤ `colmap.time_cross_window_s`（新增，預設 1.0 秒）的影格。
+    - 片段之間的空檔不會斷開：依時間排序後，空檔前後的影格照樣相鄰配對。
+  - 迴路偵測（繞桌回到起點）：sequential 時再執行 `vocab_tree_matcher`。詞彙樹依第 0 項的結果設定（決定 1）。
+    已配過的影像對 COLMAP 會略過。
+- rig：錄影模式一律不使用 rig 約束（兩台沒有硬體同步，第 5.6 節）。log 說明原因，不列為警告。
+- 外參一致性檢查：改用第 1 項的影像對。照片模式結果不變。
+  - 錄影模式的檢查和現在 `use_rig: false` 時一樣只警告。
+- 其他（固定內參、incremental mapper、門檻、輸出檔）不變。
+  - 影像多時 mapper 的 BA 只能用 CPU（CLAUDE.md 第 2 節），會比較慢，但時間不限。
+
+**3. align**
+- 相機間距檢查：改用第 1 項的影像對（照片依組；錄影依時間差 ≤ 5 ms）。照片模式結果不變。
+  - stats 新增 `baseline_pairs`（配對數）、`baseline_pair_dt_ms_median`。
+- 影像清單：讀 sfm run 的 `input_images.csv`，同名存一份到自己的 run，給 train 讀（train 的上游是 align）。
+- 偵測 ChArUco 的影像上限 `max_images`：不用改。
+  - 目前的平均取樣依檔名排序；錄影的檔名在每台內就是依時間排序，平均取樣已等於依時間平均。
+  - 第 5.6 節原本寫要改，檢查程式後發現不需要。
+
+**4. train**
+- **步數**（第 5.6 節決定 5）：
+  - 總步數 = `max(max_steps × 設定組倍率, steps_per_image × 訓練影像數)`，換算成 gsplat 的 `--steps-scaler`，增密排程跟著縮放；
+    上限 `max_steps_scaler`。
+  - `params.train` 新增 `steps_per_image`（預設 0 = 不縮放）、`max_steps_scaler`（預設 20）。
+    錄影場景在範本寫 200（決定 5）。
+  - box_001 不受影響（預設 0；就算填 200，105 張 × 200 = 21,000 < 30,000）。
+  - 例：2,700 張 × 200 = 54 萬步，倍率 18，約 8 小時（以 box_001 每 30,000 步 27 分鐘推估）。
+- **訓練時間的檢查**：
+  - `params.train` 新增 `max_minutes_warn_only`（預設 false = 同現在）。
+  - 錄影範本寫 true，即只警告（決定 5，時間不限）。錄影範本的 `psnr_min` 寫 25。
+- **整段留出測試**（只用於錄影模式；第 5.6 節決定 4）：
+  - 測試時段：從錄影第 15 秒起每 30 秒取 1 秒，即 [15, 16)、[45, 46)…（`params.train.video_holdout`：`every_s` 30、
+    `length_s` 1、`offset_s` 15、`guard_s` 0.5）。
+    - 兩台的影格都依 `t_s` 判斷。
+    - 時段前後各 0.5 秒內的影格不用來訓練也不測試，避免和測試影格幾乎相同。
+  - gsplat 不能指定測試清單，所以 train 在自己的 run 建一份訓練資料夾 `dataset/`：
+    - 影像用硬連結，依新的順序重新命名為 `<序號 6 位>__cam<i>__<毫秒>.jpg`；
+    - 模型的 images.bin 用新檔名，排除的影像也從 3D 點的軌跡中移除。3D 點本身不刪，gsplat 的初始高斯不變。
+  - 排列方式：每個測試影格後面接 m 張訓練影格，`--test-every` 設為 m + 1，gsplat 的「% test_every == 0」就剛好落在測試影格上。
+    - m = ⌈訓練張數 ÷ 測試張數⌉，實際用的測試張數 k = ⌈訓練張數 ÷ m⌉ ≤ 測試張數。
+    - 多出來的測試影格平均挑掉，不訓練也不測試，記錄張數。
+    - 例：測試 160、訓練 2,680 張 → m = 17、k = 158，挑掉 2 張。
+    - 單元測試直接用 gsplat 的切分規則，驗證測試集合完全相同。
+  - gsplat 算出的 PSNR / SSIM / LPIPS 就是整段留出的指標，gsplat 不需修改。
+  - 錄影太短、沒有任何測試時段時：改回每 `test_every` 張取 1 張，列為警告。
+  - stats 新增 `holdout`：時段、測試 / 訓練 / 前後排除 / 挑掉的張數、實際的 test_every。
+- **測試清單** `test_views.txt`（決定 3）：
+  - 每行一個 COLMAP 原始影像名稱，例：`cam0/000123456.jpg`。
+  - 錄影與照片模式都寫。照片模式的內容就是現在「每 8 張取 1 張」的結果，所以 stats 與指標不變。
+- data_factor > 1 時，縮小影像由 `dataset/` 產生（現有 `prepare_downscaled`）。
+
+**5. 下游的測試視角**（cleanup、export、train_sweep、dense）
+- `steps/_runs.py` 新增 `views_of_train(train_run, align_run)`（名稱不以 test_ 開頭，避免 pytest 當成測試）：
+  - train run 有 `test_views.txt` 時，依清單從 align 的模型取視角；
+  - 沒有時（匯入的原版 run、M6b 之前的 run），照舊每 `test_every` 張取 1 張。
+  - 照片模式兩種方式結果相同，parity 會確認。
+- dense：現在由「用同一個 align run 的 train run」取 test_every，改成取那個 train run 的清單。
+- train_sweep：「可比較」的條件從「同 align run、同 test_every」改成「同 align run、測試清單相同」。
+- `core/views.py`：`select_test_views` 加一個依名稱清單取視角的版本。
+
+**6. 不在 M6b 做**
+- dense 的流程不改（錄影時影像多，patch_match 會很久；dense 是幾何參考，選用）。
+- global mapper（GLOMAP）已是 sfm 設定組 `global`，影像多時可以用 `--set pipeline.colmap.preset=global` 試；預設不換。
+
+**共通**
+- 新參數寫在 `pipeline.yaml`、`params.yaml` 與 schema；範本 `_template_tabletop.yaml` 加錄影用的覆寫。
+- 文件：
+  - docs/steps 的 sfm、align、train、cleanup、export、train_sweep、dense；
+  - data_contracts：`test_views.txt`、train 的 `dataset/`、align 的 `input_images.csv`；
+  - README、CHANGELOG。
+- 測試（合成資料，不依賴 box_001 的數值）：
+  - `view_pairs`（照片 / 錄影、時間差、一對一）、`time_pairs`（前後張數、跨相機、片段空檔）；
+  - 留出：時段、前後排除、排列，用 gsplat 的切分規則驗證，各種張數都測；
+  - 模型篩選：軌跡移除後每個點的軌跡只指向留下的影像；步數倍率（上限、設定組倍率）；
+  - sfm `--dry-run` 讀錄影的 preprocess run：配對清單；
+  - align 的錄影相機間距（合成模型）；
+  - train `--dry-run` 讀錄影的 align run：`dataset/`、`test_views.txt`、`--test-every`；
+  - `views_of_train` 的清單與舊規則。
+  - 實作時的差異（2026-12-14）：align 的錄影相機間距沒有步驟層級的測試（需要合成 ChArUco 影像，成本高），
+    改由 `view_pairs`、`pair_dt_s` 的單元測試涵蓋；實際錄影驗收時再看 `baseline_pairs`、`baseline_err_pct`。
+
+**使用者驗收**
+1. `bash scripts/check.sh`、`pytest -m parity`、`pytest -m gpu` 全過。
+2. box_001 照片模式不變：
+   - `gs3d run sfm --scene box_001 --dry-run`：`commands.txt` 與 latest sfm run 用的指令相同（exhaustive）；
+   - `gs3d run train --scene box_001 --dry-run`：`--test-every 8`，`test_views.txt` 15 行，和現在的測試視角相同。
+3. 實際錄影：同 M6a 決定 4，等 Pi 能用時用第一份正式錄影（繞桌 3 圈以上）執行 `gs3d pipeline run --to train`，
+   看 sfm 註冊率與重投影誤差、align 尺度誤差、訓練時間與整段留出的指標（第 5.6 節）。
+4. 原資料夾沒有被寫入。
+
+**需要使用者決定**（建議值寫在前面）
+1. **迴路偵測的詞彙樹**：
+   - 建議：先看第 0 項 `-h` 的輸出。
+     - 4.2.1 支援自動下載時，`vocab_tree_path` 留空 = 用 COLMAP 預設的樹（第一次執行時下載、之後用快取）；
+     - 不支援時，由使用者下載樹的檔案、填路徑。
+   - 另一個選項：M6b 先不做迴路偵測，只用依時間配對，看第一份錄影的結果再加。
+2. **依時間配對的範圍**：同一台前後 10 張、兩台之間 ±1.0 秒；照片 object 場景超過 400 張也改 sequential。
+3. **測試清單 `test_views.txt`**：
+   - 建議：照片模式也寫，下游只有一套讀法。
+   - 另一個選項：只有錄影模式寫，照片模式照舊重算。
+4. **留出排列挑掉少數測試影格**：
+   - 建議：照上面的排列，挑掉的張數記錄在 stats（通常 < 測試張數的 2%）。
+   - 另一個選項：挑掉訓練影格，讓測試影格全部保留（訓練少幾十張）。
+5. **錄影範本的訓練設定**：照第 5.6 節決定 5 寫在範本（訓練時間只警告、PSNR 25 dB、每張 200 步、倍率上限 20）；
+   `params.yaml` 預設不變。
+
+**使用者的決定**（2026-12-13：「執行完畢，照建議」）
+1. 詞彙樹：COLMAP 4.2.1 有編入下載功能，`vocab_tree_path` 寫官方 FAISS 樹的 URI（見第 0 項結果），第一次執行時下載並快取。
+2. 依時間配對：同一台前後 10 張、兩台 ±1.0 秒；照片 object 場景超過 400 張也改 sequential。
+3. `test_views.txt` 照片模式也寫。
+4. 留出排列時挑掉少數測試影格，張數記在 stats。
+5. 錄影範本：訓練時間只警告、PSNR 25 dB、每張 200 步、倍率上限 20；`params.yaml` 預設不變。
+
+**驗收結果**（2026-12-14，使用者執行；輸出在 `workspace/m6b_*.log`）
+1. 第一次 `bash scripts/check.sh`：
+   - mypy 9 項：train、align 各有一個新變數與同一函式中既有的變數同名，改名後通過。
+   - 單元測試 1 項失敗：測試資料的 align `dataset/` 模型用了原名（實際 align 用攤平的檔名），已改測試資料。
+   - 第二次仍有 1 項失敗：錄影的 `test_views.txt` 原本依留出排列的順序寫出，改成依攤平後的檔名排序（同照片模式、data_contracts 第 16 節）。
+   - 第三次全部通過：ruff、mypy 沒有問題，475 項單元測試通過。
+2. `pytest -m parity` 20 項通過，`pytest -m gpu` 15 項通過。
+3. box_001 照片模式不變：
+   - sfm `--dry-run`（run_20261214_003725）的 `commands.txt` 與先前的 dry-run run_20261212_232445 相同（run 名稱除外），exhaustive。
+   - train `--dry-run`（run_20261214_003725）的 `commands.txt` 與 run_20261213_010349 相同，`--test-every 8`；
+     `test_views.txt` 15 行（每 8 張取 1 張）；stats 沒有錄影的鍵。
+4. 原資料夾沒有被寫入（`find -newermt "2026-12-14 00:00"` 沒有輸出）。
+5. 第 3 項（實際錄影）等 Pi 能用時，與 M6a 第 3 項一起驗收。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

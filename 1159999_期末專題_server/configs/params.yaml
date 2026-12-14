@@ -69,15 +69,24 @@ align:                        # 尺度與座標對齊（mode: charuco）
   max_images: 300             # 最多用幾張影像偵測 ChArUco
   detect_workers: 8           # 同時偵測幾張影像
   baseline_check_max_err_pct: 2.0   # （只警告）同組 cam0–cam1 距離 × 對齊尺度 vs 實測相機間距
+  baseline_pair_max_dt_ms: 5.0      # 錄影：兩台時間差 ≤ 此值的影格才配成一對（相機間距、sfm 外參檢查；照片依組，不讀）
   min_camera_height_m: 0.0    # （防呆）相機中心高度中位數必須高於板子平面
 
-train:                        # 3DGS 訓練（測試視角 = 每 test_every 張取 1 張，不參與訓練）
+train:                        # 3DGS 訓練（照片：測試視角 = 每 test_every 張取 1 張；錄影：整段留出，見 video_holdout）
   max_minutes: 30             # 訓練時間上限（gsplat 記錄的純訓練時間）
+  max_minutes_warn_only: false      # true：訓練時間只警告（錄影場景在範本覆寫；M6b）
   psnr_min: 25.0              # 測試視角 PSNR 下限
   ssim_min: 0.85              # 測試視角 SSIM 下限
   lpips_max: 0.25             # 測試視角 LPIPS（AlexNet）上限
   coord_check_min_ratio: 0.8  # （只警告）高斯中心落在稀疏點範圍內的比例；太低代表座標被改動
   progress_every_s: 60        # 訓練中每幾秒在終端機印一次進度
+  steps_per_image: 0          # 總步數 = max(max_steps × 設定組倍率, 此值 × 訓練影像數)；0 = 不縮放（M6b）
+  max_steps_scaler: 20        # 自動縮放的 --steps-scaler 上限
+  video_holdout:              # 錄影模式的整段留出測試（M6b；照片模式不讀）
+    every_s: 30               # 每 30 秒取一段
+    length_s: 1.0             # 每段 1 秒當測試
+    offset_s: 15              # 第一段從錄影第 15 秒開始
+    guard_s: 0.5              # 測試段前後各 0.5 秒的影格不訓練也不測試（和測試影格幾乎相同）
 
 sweep:                        # 訓練設定實驗（不是門檻，不更新 train 的 latest.txt）
   presets: [baseline, mcmc, bilagrid, rbkgd, absgrad, depth, poseopt, long]   # 依序執行的設定組（pipeline.yaml trainer.presets）

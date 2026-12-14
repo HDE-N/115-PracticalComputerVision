@@ -34,9 +34,11 @@ params_override:              # 覆寫 params.yaml（只寫和預設不同的項
     use_rig: false            # 錄影時兩台 USB 相機沒有硬體同步（同一時刻的影格最多差約 17 ms），移動中不能用 rig 約束
   # 桌面高度不用寫：由 configs/board.yaml 的 thickness_mm（板子厚度）推得（params.evaluate.table_y_m: null）；
   #   板子不是平放在桌上時，才在這裡覆寫 evaluate.table_y_m（公尺）。
-  # 待決定（原資料夾 REFACTOR_PLAN §6）：
-  #   train.max_minutes：新資料集「時間不限」，是否改成只警告由使用者決定；未決定前沿用 params.yaml。
-  #   train.psnr_min：錄影資料的門檻由使用者決定。
+  train:                      # 錄影場景（2026-12-13 使用者決定，PLAN.md 第 5.6 節決定 5；拍照場景可刪掉這一段）
+    max_minutes_warn_only: true     # 時間不限：訓練時間只警告
+    psnr_min: 25.0                  # 先維持 25 dB，看到第一份錄影的結果後再決定
+    steps_per_image: 200            # 總步數 ≥ 200 × 訓練影像數（換算成 gsplat --steps-scaler，增密排程跟著縮放）
+    max_steps_scaler: 20            # 倍率上限（30000 × 20 = 60 萬步，約 9 小時）
 
 viewer:                       # 網頁檢視器的初始視角（對齊後座標，公尺）
   camera_up: [0, 1, 0]

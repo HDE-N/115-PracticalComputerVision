@@ -1,4 +1,4 @@
-"""錄影模式（M6a）：ingest、preprocess 以合成的錄影 session 端對端執行；sfm 遇到錄影時清楚地拒絕（M6b 才實作）。
+"""錄影模式（M6a）：ingest、preprocess 以合成的錄影 session 端對端執行；sfm --dry-run 的錄影配對（M6b）。
 
 合成錄影 session（Pi 專案 P3 格式，../1159999_期末專題_pi/PLAN.md 第 8.3 節）：
   2 台相機 × 2 個片段 × 每段 60 張（30 fps、2 秒），64×48 雜訊 JPEG（結尾補 0，同 UVC MJPEG）；
@@ -28,7 +28,8 @@ from test_steps_front import RIG2, H, W  # 同資料夾的測試：2 台相機�
 
 from conftest import SCENE, write_yaml
 from gs3d_pipeline.cli import main
-from gs3d_pipeline.core.image_table import IMAGE_TABLE, read_table
+from gs3d_pipeline.core.image_table import IMAGE_TABLE, INPUT_TABLE, read_table
+from gs3d_pipeline.core.rig import time_pairs
 from gs3d_pipeline.runtime.io import load_csv, read_json
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.paths import ProjectPaths
@@ -271,11 +272,34 @@ def test_preprocess_video_cap_grows_window(video_project: ProjectPaths, tmp_path
     assert all(w > 0.25 for w in st["window_s"].values())
 
 
-def test_sfm_rejects_video(video_project: ProjectPaths, tmp_path: Path, fake_colmap: Path) -> None:
-    """錄影的 sfm 在 M6b 實作：現在以 InputError（結束碼 1）清楚地拒絕。"""
+def test_sfm_video_dry_run(video_project: ProjectPaths, tmp_path: Path, fake_colmap: Path) -> None:
+    """錄影的 sfm（M6b）：影像少時 exhaustive；超過 exhaustive_max_images 時依時間配對 + 詞彙樹迴路偵測。"""
     assert _ingest(video_project, make_video_session(tmp_path)) == 0
     assert main([*_g(video_project), "run", "preprocess", "--scene", SCENE, *PRE]) == 0
+    pre = _newest(video_project, "preprocess")
     colmap = ["--set", f"pipeline.colmap.bin={fake_colmap}"]
-    assert main([*_g(video_project), "run", "sfm", "--scene", SCENE, "--dry-run", *colmap]) == 1
-    checks = read_json(_newest(video_project, "sfm") / "checks.json")
-    assert checks["passed"] is False and "M6b" in checks["error"]
+    assert main([*_g(video_project), "run", "sfm", "--scene", SCENE, "--dry-run", *colmap,
+                 "--set", "params.sfm.use_rig=true"]) == 0
+    run = _newest(video_project, "sfm")
+    st = read_json(run / "stats.json")
+    assert st["mode"] == "video" and st["matcher"] == "exhaustive" and st["use_rig"] is False   # 錄影不用 rig
+    assert read_table(run / INPUT_TABLE) == read_table(pre / IMAGE_TABLE)
+    assert not (run / "match_pairs.txt").exists()
+
+    assert main([*_g(video_project), "run", "sfm", "--scene", SCENE, "--dry-run", *colmap,
+                 "--set", "pipeline.colmap.exhaustive_max_images=10"]) == 0
+    run = _newest(video_project, "sfm")
+    st = read_json(run / "stats.json")
+    assert st["matcher"] == "sequential"
+    table = read_table(pre / IMAGE_TABLE)
+    expect = time_pairs([(r.file, r.cam, float(r.t_s or 0)) for r in table], 10, 1.0)
+    lines = (run / "match_pairs.txt").read_text(encoding="utf-8").splitlines()
+    assert lines == [f"{a} {b}" for a, b in expect] and st["n_match_pairs"] == len(expect)
+    assert any(a.startswith("cam0") and b.startswith("cam1") for a, b in expect)      # 有跨相機的對
+    cmds = {c[1]: c for c in st["commands"]}
+    vt = cmds["vocab_tree_matcher"]
+    assert vt[vt.index("--VocabTreeMatching.vocab_tree_path") + 1].startswith("https://github.com/colmap/")
+    assert "matches_importer" in cmds and "exhaustive_matcher" not in cmds
+    # 每張影像在同一台相機至少配到前後的影格（2 張以上的相機）
+    names = {n for p in expect for n in p}
+    assert names == {r.file for r in table}

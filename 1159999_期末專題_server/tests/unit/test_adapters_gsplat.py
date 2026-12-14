@@ -64,6 +64,28 @@ def test_plan_presets(project: ProjectPaths) -> None:
     assert p.cmd[-1] == "--packed" and "--disable-video" not in p.cmd
 
 
+def test_auto_steps_scaler() -> None:
+    """M6b：總步數 = max(max_steps × 設定組倍率, steps_per_image × 訓練影像數)，上限 max(設定組倍率, max_scaler)。"""
+    assert G.auto_steps_scaler(30000, 1.0, 0, 5000, 20) == 1.0                 # 0 = 不縮放
+    assert G.auto_steps_scaler(30000, 1.0, 200, 105, 20) == 1.0                # 21000 < 30000：box_001 不變
+    assert G.auto_steps_scaler(30000, 2.0, 200, 200, 20) == 2.0                # 40000 < 60000：設定組倍率
+    s = G.auto_steps_scaler(30000, 1.0, 200, 2680, 20)
+    assert s == pytest.approx(17.8667) and int(30000 * s) >= 200 * 2680       # 取到小數 4 位、無條件進位
+    assert G.auto_steps_scaler(30000, 1.0, 200, 10000, 20) == 20.0             # 上限
+    assert G.auto_steps_scaler(30000, 30.0, 200, 10000, 20) == 30.0            # 設定組倍率比上限大：不縮小
+
+
+def test_plan_overrides(project: ProjectPaths) -> None:
+    """M6b：steps_scaler / test_every 覆寫；都省略時同原版（上面的測試）。"""
+    tc = _tc(project)
+    p = G.plan_training(tc, python=PY, gsplat_dir=GS, data_dir=DATA, result_dir=RES, steps_scaler=17.8667,
+                        test_every=18)
+    assert p.cmd[-2:] == ["--steps-scaler", "17.8667"] and p.eff_steps == int(30000 * 17.8667)
+    assert p.cmd[p.cmd.index("--test-every") + 1] == "18" and p.test_every == 18
+    p = G.plan_training(tc, python=PY, gsplat_dir=GS, data_dir=DATA, result_dir=RES, steps_scaler=3.0)
+    assert p.cmd[-2:] == ["--steps-scaler", "3"]
+
+
 def test_plan_data_factor_and_no_normalize_warning(project: ProjectPaths) -> None:
     p = _plan(_tc(project, "pipeline.trainer.data_factor=2"), data=Path("/w/train/data"))
     assert p.cmd[p.cmd.index("--data-factor") + 1] == "2" and p.cmd[p.cmd.index("--data-dir") + 1] == "/w/train/data"

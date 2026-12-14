@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shlex
 import shutil
@@ -27,10 +28,12 @@ import pytest
 
 from conftest import BOARD, REPO_ROOT, SCENE
 from gs3d_pipeline.cli import main
-from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, write_model, write_model_bin
+from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, read_model_bin, write_model, write_model_bin
 from gs3d_pipeline.core.gs_ply import SH_C0, Gaussians, read_ply, write_ply
+from gs3d_pipeline.core.image_table import INPUT_TABLE, ImageRow, save_table
 from gs3d_pipeline.core.pointcloud import read_ply_any, write_ply_any
 from gs3d_pipeline.core.splat import read_splat, to_splat
+from gs3d_pipeline.core.views import flat_name
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import load_csv, read_json
 from gs3d_pipeline.runtime.layout import step_dir
@@ -289,6 +292,10 @@ def test_train_with_fake_gsplat(project: ProjectPaths, fake_gsplat: Path, monkey
     assert checks["gsplat 參數名稱"]["ok"] and checks["座標未正規化"]["ok"] and checks["訓練時間"]["ok"]
     assert "相機模型" not in checks
     assert (run / "logs" / "help_simple_trainer.log").is_file() and (run / "logs" / "gsplat_train.log").is_file()
+    # M6b：照片模式也寫測試清單，內容 = 每 8 張取 1 張（同 gsplat）；不另建 dataset/、不放大步數
+    assert _runs.read_test_list(run) == ["cam0/group_00001.jpg", "cam1/group_00001.jpg"]
+    assert [v.name for v in _runs.views_of_train(run, align)[0]] == [v.name for v in _runs.test_views(align, 8)]
+    assert not (run / "dataset").exists() and "holdout" not in st and "steps_auto" not in st
 
 
 def test_train_dry_run_needs_no_gpu(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -357,6 +364,105 @@ def test_train_checkpoint_fallback(project: ProjectPaths, fake_gsplat: Path, mon
     run = _latest(project, "train")
     assert read_json(run / "stats.json")["ply_from"] == "gsplat/ckpts/ckpt_9_rank0.pt"
     assert len(read_ply(run / "point_cloud.ply")) == n
+
+
+# ---------------------------------------------------------------- train 錄影模式（M6b：整段留出、步數）
+def _video_align_run(project: ProjectPaths, n_frames: int = 100, name: str = "run_20261213_090000") -> Path:
+    """錄影的 align 輸出：2 台 × n_frames 張，每 0.5 秒 1 張（cam1 晚 3 ms），檔名 cam<i>/<毫秒>.jpg；
+    input_images.csv 有 t_s；部分 3D 點的軌跡指向影像（檢查訓練資料夾的模型篩選）。
+
+    預設 100 張（0–49.5 秒）：測試段 [15, 16)、[45, 46) → 測試 8 張；前後 0.5 秒 8 張；訓練 184 張
+    → m = 23、test_every 24、挑掉 0 張，訓練資料夾 192 張。
+    """
+    run = _sdir(project, "align") / name
+    img_dir = run / "dataset" / "images"
+    img_dir.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    cams = {1: Camera(1, "PINHOLE", W, H, np.array([30.0, 30.0, 16.0, 12.0]))}
+    images: dict[int, Image] = {}
+    rows: list[ImageRow] = []
+    for i in range(n_frames):
+        for c in (0, 1):
+            ms = 500 * i + 3 * c
+            name_k = f"cam{c}/{ms:09d}.jpg"
+            ok, buf = cv2.imencode(".jpg", rng.integers(0, 256, (H, W, 3), dtype=np.uint8))
+            assert ok
+            (img_dir / f"cam{c}__{ms:09d}.jpg").write_bytes(buf.tobytes())
+            iid = len(images) + 1
+            images[iid] = Image(iid, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, -0.2, 0.6]), 1, name_k)
+            rows.append(ImageRow(name_k, c, ms / 1000, segment=1, frame=i))
+    points = {i + 1: Point3D(i + 1, p, np.array([128, 128, 128]), 0.5, [(1 + 2 * i, 0), (2 + 2 * i, 0)])
+              for i, p in enumerate(rng.uniform(-0.1, 0.1, (50, 3)))}
+    model = Model(cams, images, points)
+    # 同 align：dataset/ 的模型用攤平的檔名（cam0__<毫秒>.jpg），sparse_aligned 用原名
+    flat = {i: dataclasses.replace(im, name=flat_name(im.name)) for i, im in images.items()}
+    write_model_bin(Model(cams, flat, points), run / "dataset" / "sparse" / "0")
+    write_model(model, run / "sparse_aligned")
+    save_table(run / INPUT_TABLE, rows)
+    _write_json(run / "alignment.json", {"mode": "none", "s": 1.0})
+    _finish_run(run, {"input_run": "run_20261213_080000", "dataset_dir": "dataset", "sparse_aligned": "sparse_aligned",
+                      "mode": "none"})
+    set_latest(run.parent, run)
+    return run
+
+
+def test_train_video_holdout_dry_run(project: ProjectPaths, fake_gsplat: Path,
+                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    align = _video_align_run(project)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat, "--dry-run", "--set", "params.train.steps_per_image=200")) == 0
+    run = _last_run(project, "train")
+    st = read_json(run / "stats.json")
+    ho = st["holdout"]
+    assert ho["applied"] and (ho["n_windows"], ho["n_test"], ho["n_guard"], ho["n_train"]) == (2, 8, 8, 184)
+    assert (ho["test_every"], ho["n_dropped"], st["test_every"]) == (24, 0, 24)
+    cmd = st["command"]
+    assert cmd[cmd.index("--test-every") + 1] == "24" and cmd[cmd.index("--data-dir") + 1] == str(run / "dataset")
+    # 步數：200 × 184 = 36,800 步，max_steps 10 → 倍率 3680，上限 20
+    assert cmd[-2:] == ["--steps-scaler", "20"] and st["max_steps_effective"] == 200
+    # 測試清單：測試段內的影格
+    tests = _runs.read_test_list(run)
+    assert tests is not None and len(tests) == 8
+    assert all(15.0 <= int(n[5:14]) / 1000 < 16.0 or 45.0 <= int(n[5:14]) / 1000 < 46.0 for n in tests)
+    # 訓練資料夾：192 張（硬連結），gsplat 的切分（依名稱排序，% 24 == 0）剛好是測試清單
+    files = sorted(p.name for p in (run / "dataset" / "images").iterdir())
+    assert len(files) == 192 and files[0].startswith("000000__cam")
+    assert (run / "dataset" / "images" / files[1]).samefile(align / "dataset" / "images" / files[1][8:])
+    assert sorted((f[8:].replace("__", "/") for f in files[::24]), key=flat_name) == tests
+    m = read_model_bin(run / "dataset" / "sparse" / "0")
+    assert sorted(im.name for im in m.images.values()) == files
+    assert all(int(t[0]) in m.images for p in m.points.values() for t in p.track) and len(m.points) == 50
+    # 下游（cleanup、export…）依清單取測試視角
+    assert [v.name for v in _runs.views_of_train(run, align)[0]] == tests
+
+
+def test_train_video_runs_and_time_warn_only(project: ProjectPaths, fake_gsplat: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    _video_align_run(project)
+    _gpu(monkeypatch)
+    # 假的訓練記錄 60 秒 = 1 分鐘 > 0.5 分鐘：只警告（錄影場景的範本設定）
+    assert main(_train_args(project, fake_gsplat, "--set", "params.train.max_minutes=0.5",
+                            "--set", "params.train.max_minutes_warn_only=true")) == 0
+    run = _latest(project, "train")
+    st = read_json(run / "stats.json")
+    assert st["mode"] == "video" and st["n_val"] == 8 and st["n_images"] == 192 and st["test_every"] == 24
+    assert "steps_auto" not in st and "--steps-scaler" not in st["command"]       # 預設 steps_per_image 0
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert not checks["訓練時間"]["ok"] and checks["訓練時間"]["warn_only"]
+
+
+def test_train_video_too_short_falls_back(project: ProjectPaths, fake_gsplat: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """錄影 < 15 秒：沒有測試段 → 警告，改回每 test_every 張取 1 張（不另建 dataset/）。"""
+    align = _video_align_run(project, n_frames=20)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat, "--dry-run")) == 0
+    run = _last_run(project, "train")
+    st = read_json(run / "stats.json")
+    assert st["holdout"]["applied"] is False and st["test_every"] == 8 and not (run / "dataset").exists()
+    cmd = st["command"]
+    assert cmd[cmd.index("--data-dir") + 1] == str(align / "dataset")
+    assert _runs.read_test_list(run) == [v.name for v in _runs.test_views(align, 8)]
 
 
 # ---------------------------------------------------------------- cleanup

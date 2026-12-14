@@ -24,12 +24,14 @@
      on_line 的記錄解析、stat_json、checkpoint 轉 PLY、cfg.yml 的 normalize_world_space 判斷
      本專題 core/gs_ply.py（from_splats、write_ply）、core/images.py（imread、imwrite）、runtime/io.py（link_or_copy）
   ③ 自行撰寫：TrainPlan / plan_training（把原本 main() 中的指令組成整理成可測試的函式）、
-     --help 參數名稱檢查（help_options、used_options、check_help）、TrainLogInfo、GsplatOutputs
+     --help 參數名稱檢查（help_options、used_options、check_help）、TrainLogInfo、GsplatOutputs；
+     M6b（2026-12-13）：auto_steps_scaler（依影像數放大步數）、plan_training 的 steps_scaler / test_every 覆寫
 """
 
 from __future__ import annotations
 
 import difflib
+import math
 import os
 import re
 import subprocess
@@ -149,31 +151,58 @@ def fill_template(arg: str, subs: Mapping[str, object]) -> str:
     return arg
 
 
+def preset_scaler(tc: TrainerConfig) -> float:
+    """設定組的 steps_scaler（沒有設定時 1）。"""
+    pset = tc.presets.get(tc.preset or "baseline")
+    return float(pset.steps_scaler) if pset is not None and pset.steps_scaler else 1.0
+
+
+def auto_steps_scaler(max_steps: int, base_scaler: float, steps_per_image: int, n_train: int,
+                      max_scaler: float) -> float:
+    """依訓練影像數放大步數（M6b）：總步數 = max(max_steps × 設定組倍率, steps_per_image × 訓練影像數)。
+
+    回傳 --steps-scaler（取到小數 4 位）；上限 max(設定組倍率, max_scaler)。steps_per_image 0 = 設定組倍率不變。
+    """
+    if steps_per_image <= 0 or n_train <= 0:
+        return base_scaler
+    need = steps_per_image * n_train / max_steps
+    s = min(max(base_scaler, need), max(base_scaler, max_scaler))
+    return base_scaler if s == base_scaler else math.ceil(s * 1e4) / 1e4
+
+
+def _scaler_text(s: float) -> str:
+    return f"{s:.4f}".rstrip("0").rstrip(".")
+
+
 def plan_training(tc: TrainerConfig, *, python: str, gsplat_dir: Path, data_dir: Path,
-                  result_dir: Path) -> TrainPlan:
+                  result_dir: Path, steps_scaler: float | None = None, test_every: int | None = None) -> TrainPlan:
     """依 pipeline.trainer 與設定組組出指令（同原版 S10 main() 的「資料與指令」）。
 
     python、gsplat_dir 由呼叫端解析（設定的 ~ 與相對路徑）；data_dir 是實際給 gsplat 的資料夾
     （data_factor > 1 時是縮小影像的資料夾）。
+    steps_scaler：取代設定組的倍率（M6b，依影像數放大步數時）；test_every：取代 trainer.test_every
+    （M6b，錄影的整段留出依排列決定）。都省略時指令同原版。
     """
     pname = tc.preset or "baseline"
     pset = tc.presets.get(pname)                       # 沒有 presets 時沿用第 1 版的行為（schema 已檢查名稱）
     strategy = (pset.strategy if pset is not None and pset.strategy else None) or tc.strategy
     p_args = list(pset.args) if pset is not None else []
-    scaler = float(pset.steps_scaler) if pset is not None and pset.steps_scaler else 1.0
+    base = preset_scaler(tc)
+    scaler = base if steps_scaler is None else float(steps_scaler)
+    te = tc.test_every if test_every is None else int(test_every)
     subs: dict[str, object] = {"python": python, "gsplat_dir": gsplat_dir, "strategy": strategy,
                                "data_dir": data_dir, "data_factor": tc.data_factor, "result_dir": result_dir,
-                               "max_steps": tc.max_steps, "test_every": tc.test_every}
+                               "max_steps": tc.max_steps, "test_every": te}
     cmd = [fill_template(a, subs) for a in tc.command]
     if tc.disable_video:
         cmd.append("--disable-video")
     cmd += list(tc.extra_args)
     cmd += p_args
     if scaler != 1.0:
-        cmd += ["--steps-scaler", f"{scaler:g}"]
+        cmd += ["--steps-scaler", f"{scaler:g}" if scaler == base else _scaler_text(scaler)]
     return TrainPlan(python=python, gsplat_dir=gsplat_dir, preset=pname, strategy=strategy, preset_args=p_args,
                      steps_scaler=scaler, max_steps=tc.max_steps, data_factor=tc.data_factor,
-                     test_every=tc.test_every, data_dir=data_dir, result_dir=result_dir, cmd=cmd)
+                     test_every=te, data_dir=data_dir, result_dir=result_dir, cmd=cmd)
 
 
 # ---------------------------------------------------------------- 參數名稱檢查（--help）
