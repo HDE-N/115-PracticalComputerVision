@@ -18,15 +18,32 @@ gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
 - 影像與組依 preprocess 的影像清單 `images.csv`（M6a，[data_contracts.md](../data_contracts.md) 第 14 節）；
   上游沒有這份清單（匯入的原版 run、M6a 之前的 run）時依 `images/cam<i>/<組名>.jpg` 重建，結果與原版依檔名分組相同。
   用到的清單另存一份為本 run 的 `input_images.csv`（本步驟的 `images.csv` 是原版的註冊結果，格式不同）。
-- 錄影模式的 preprocess（`mode: video`）目前以錯誤結束（結束碼 1）：錄影的 sfm（依時間配對、迴路偵測）在 M6b 實作。
+- 錄影模式（M6b；`images.csv` 每列都沒有 `group`）：
+  - 每張影像都要有 `t_s`，缺少時結束碼 1。
+  - 不使用 rig（兩台相機沒有硬體同步、相機在移動；`params.sfm.use_rig` 不適用，log 會寫明）。
+  - 外參一致性檢查用「跨相機影像對」代替組：cam0 的每張與另一台時間最接近、
+    時間差 ≤ `params.align.baseline_pair_max_dt_ms` 的影格一對一配對（`core/image_table.view_pairs`）。
+    `rig_check.csv` 的 `group` 欄是該對 cam0 影像的檔名主幹。
+
+## 配對方式（`colmap.matcher`）
+
+- `auto`：object 場景且影像數 ≤ `colmap.exhaustive_max_images`（預設 400）時用 exhaustive，否則 sequential（M6b）。
+  box_001（照片 30 組 × 2 台 = 60 張）仍是 exhaustive，指令與原版相同。
+- sequential 的配對清單 `match_pairs.txt`（`matches_importer --match_type pairs`）：
+  - 照片：前後 `colmap.sequential_overlap` 組 × 所有相機（同原版）。
+  - 錄影：同一台相機前後 `colmap.time_overlap` 張，加上兩台之間時間差 ≤ `colmap.time_cross_window_s` 秒的影格
+    （`core/rig.time_pairs`）。
+- 迴路偵測：`colmap.vocab_tree_path` 有值時，sequential 另跑 `vocab_tree_matcher`。
+  - 預設是 COLMAP 官方的 SIFT 詞彙樹 URI（`網址;檔名;sha256`），COLMAP 4.2.1 第一次使用時自行下載到
+    `~/.cache/colmap/`，之後重用。寫成檔案路徑時依專案根目錄解析；`null` = 不做迴路偵測。
 
 ## 流程與 GPU
 
 1. 參數名稱檢查：本次用到的每個指令都執行 `colmap <指令> -h`，參數名稱不符就停止，結束碼 1。
 2. 特徵擷取：每台相機各一次（`--image_list_path` + `--ImageReader.single_camera 1` + 該相機的內參）。
 3. （use_rig）`rig_configurator`。
-4. 配對：object 場景用 exhaustive；其他場景用 sequential（「前後 N 組 × 所有相機」清單 + `matches_importer`，可加 `vocab_tree_matcher`）。
-5. 外參一致性檢查（兩視幾何）。
+4. 配對：exhaustive，或 sequential（配對清單 + `matches_importer`，可加 `vocab_tree_matcher`），見上節。
+5. 外參一致性檢查（兩視幾何；照片 = 同組，錄影 = 跨相機影像對）。
 6. 重建：`mapper`（incremental）或 `global_mapper`（global）。
 7. 轉檔與去畸變：`model_converter`（TXT）、`image_undistorter`、`model_converter`。
 
@@ -40,6 +57,7 @@ GPU 的處理：
 - 組出所有指令寫到 `commands.txt`，並執行 `-h` 參數檢查（輸出在 `logs/help_<指令>.log`）。
 - 不執行特徵擷取等任何處理，不更新 latest.txt，結束碼 0，狀態 `dry_run`。
 - 指令以 GPU 版列出。重建後的路徑以 `sparse/0`（第一個模型）列出。
+- sequential 時 `match_pairs.txt` 也會寫出（M6b），可直接檢查配對清單。
 
 ## 輸出
 
@@ -61,7 +79,9 @@ stats.json 的鍵：
 - `calibrated, profile, camera_model, use_rig, rig_config, preset, preset_settings, feature_cpu_by_preset`
 - `matcher, mapper, gpu_used{feature_extractor,matcher,mapper}, mapper_gpu_log, features`
 - `rig_check{two_view,model}, undistorted_dir, undistorted_cameras, sparse_txt, colmap`
-- `--dry-run` 時為 `input_run, dry_run: true, commands, preset, matcher, mapper, calibrated, use_rig, camera_model`。
+- 錄影模式另加（M6b；照片模式的鍵與原版相同）：`mode: "video", n_view_pairs, n_match_pairs, vocab_tree`。
+- `--dry-run` 時為 `input_run, dry_run: true, commands, preset, matcher, mapper, calibrated, use_rig, camera_model`；
+  錄影模式另加 `mode, n_match_pairs, n_view_pairs`。
 
 ## 檢查
 
@@ -80,7 +100,8 @@ stats.json 的鍵：
 - 分工：
   - COLMAP 指令的組成、`-h` 檢查、記錄解析：`adapters/colmap.py`；
   - 資料庫讀取：`core/colmap_db.py`；
-  - 外參檢查與配對清單：`core/rig.py`；
+  - 外參檢查與配對清單（含錄影的 `time_pairs`，M6b）：`core/rig.py`；
+  - 跨相機影像對（`view_pairs`，M6b）：`core/image_table.py`；
   - 軌跡圖：`core/plots.py`；
   - 流程：`steps/sfm.py`。
 - 方法：

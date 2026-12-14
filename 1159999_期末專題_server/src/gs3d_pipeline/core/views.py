@@ -4,6 +4,8 @@
   - align 輸出的 sparse_aligned/（公尺、Y 朝上）中的影像，依「攤平後的檔名」排序（同 gsplat 讀 dataset/ 的順序）。
   - 索引 % test_every == 0 的是測試視角（同 gsplat simple_trainer.py 的切分）。
   - 實拍在 align 輸出的 dataset/images/。
+M6b：train run 寫出測試清單 test_views.txt（錄影的整段留出不是「每 N 張取 1 張」），下游依清單取（views_by_names）；
+  照片模式的清單 = every_nth_names（同上面的取法）。
 實拍只在呼叫 gt() 時才讀取：大資料集的測試視角很多時，不會一次全部讀進記憶體。
 
 程式來源：
@@ -12,11 +14,13 @@
   ② 移植自原資料夾 common/core/views.py（2026-12-12）：flat_name、TestView、pick_evenly 不變；
      test_views(s9_run, n) 拆出純函式 select_test_views(model, image_dir, n)，讀 align run 的 stats.json 由步驟負責；
      core/colmap_model.py（Model）、core/images.py（imread）
-  ③ 自行撰寫（原資料夾撰寫）：TestView、select_test_views、pick_evenly
+  ③ 自行撰寫（原資料夾撰寫）：TestView、select_test_views、pick_evenly；
+     M6b（2026-12-13）：every_nth_names、views_by_names
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,6 +71,27 @@ def select_test_views(model: Model, image_dir: Path, test_every: int) -> list[Te
     ims = sorted(model.images.values(), key=lambda im: flat_name(im.name))
     return [TestView(im.name, model.cameras[im.camera_id].K(), im.R(), im.tvec, image_dir / flat_name(im.name))
             for im in ims[::max(1, int(test_every))]]
+
+
+def every_nth_names(model: Model, test_every: int) -> list[str]:
+    """select_test_views 會選到的影像名稱（照片模式的 test_views.txt 內容）。"""
+    ims = sorted(model.images.values(), key=lambda im: flat_name(im.name))
+    return [im.name for im in ims[::max(1, int(test_every))]]
+
+
+def views_by_names(model: Model, image_dir: Path, names: Sequence[str]) -> list[TestView]:
+    """依名稱清單取測試視角（train run 的 test_views.txt，M6b），依攤平後的檔名排序（同 select_test_views）。
+
+    清單中有模型沒有的名稱時 ValueError（train 與 align 不是同一組資料）。
+    """
+    image_dir = Path(image_dir)
+    by_name = {im.name: im for im in model.images.values()}
+    missing = [n for n in names if n not in by_name]
+    if missing:
+        raise ValueError(f"測試清單有 {len(missing)} 張不在模型中，例：{missing[:3]}")
+    ims = sorted((by_name[n] for n in set(names)), key=lambda im: flat_name(im.name))
+    return [TestView(im.name, model.cameras[im.camera_id].K(), im.R(), im.tvec, image_dir / flat_name(im.name))
+            for im in ims]
 
 
 def pick_evenly(n: int, k: int) -> list[int]:

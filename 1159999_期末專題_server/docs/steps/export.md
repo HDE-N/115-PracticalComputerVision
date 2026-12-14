@@ -29,6 +29,7 @@ gs3d run export --scene box_001 --no-latest --set params.export.max_size_mb=20 \
 
 - cleanup 的 run（預設 latest）：`cleaned.ply`、stats.json 的 `align_run`、`input_run`（train）、`rasterize_mode`。
 - 渲染比較用的 align run 與 train run（`ctx.upstream(…, ref=…)`）。
+  測試視角依 train run 的 `test_views.txt`（M6b）；沒有這個檔時依 train 的 `test_every` 重算，結果相同。
 - evaluate 的 latest（有的話）：網頁顯示的物體尺寸。
 
 ## 輸出

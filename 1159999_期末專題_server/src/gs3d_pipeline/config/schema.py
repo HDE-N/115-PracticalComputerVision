@@ -74,8 +74,11 @@ class ColmapConfig(Section):
     camera_model_calibrated: str
     camera_model_uncalibrated: str
     matcher: Literal["auto", "exhaustive", "sequential"]
+    exhaustive_max_images: PosInt                # auto：object 場景影像數 ≤ 此值 exhaustive，超過改 sequential（M6b）
     sequential_overlap: PosInt
-    vocab_tree_path: str | None
+    time_overlap: PosInt                         # 錄影的 sequential：同一台前後張數（M6b）
+    time_cross_window_s: NonNegFloat             # 錄影的 sequential：兩台之間的時間差上限（秒，M6b）
+    vocab_tree_path: str | None                  # 本機路徑或 COLMAP URI（網址;檔名;sha256）；None = 不做迴路偵測
     mapper: MapperKind
     mapper_gpu_args: MapperArgs
     mapper_cpu_args: MapperArgs
@@ -224,16 +227,37 @@ class AlignParams(Section):
     max_images: PosInt
     detect_workers: PosInt
     baseline_check_max_err_pct: PosFloat
+    baseline_pair_max_dt_ms: NonNegFloat         # 錄影：兩台時間差 ≤ 此值的影格才配成一對（M6b；sfm 外參檢查共用）
     min_camera_height_m: float
+
+
+class VideoHoldoutParams(Section):
+    """train 錄影模式的整段留出測試（M6b）：從 offset_s 起每 every_s 秒取 length_s 秒，前後 guard_s 秒不用。"""
+
+    every_s: PosFloat
+    length_s: PosFloat
+    offset_s: NonNegFloat
+    guard_s: NonNegFloat
+
+    @model_validator(mode="after")
+    def _fits(self) -> VideoHoldoutParams:
+        if self.length_s + 2 * self.guard_s >= self.every_s:
+            raise ValueError(f"length_s + 2 × guard_s（{self.length_s + 2 * self.guard_s:g}）必須小於 every_s"
+                             f"（{self.every_s:g}），否則沒有訓練影格")
+        return self
 
 
 class TrainParams(Section):
     max_minutes: PosFloat
+    max_minutes_warn_only: bool                  # true：訓練時間只警告（錄影場景；M6b）
     psnr_min: float
     ssim_min: Ratio
     lpips_max: NonNegFloat
     coord_check_min_ratio: Ratio
     progress_every_s: PosFloat
+    steps_per_image: NonNegInt                   # 總步數 ≥ 此值 × 訓練影像數（0 = 不縮放；M6b）
+    max_steps_scaler: PosFloat                   # 自動縮放的倍率上限（M6b）
+    video_holdout: VideoHoldoutParams
 
 
 class TrainSweepParams(Section):

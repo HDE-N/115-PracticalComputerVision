@@ -31,7 +31,9 @@ gs3d run dense --scene box_001 --set "pipeline.dense.meshers=[poisson]"
 `--reuse-dense <run>`：沿用該 run 的 `dense/`（必須有 `fused.ply`），跳過 1–4 與網格的產生。
 `--dry-run`：組出第 1–6 步的 COLMAP 指令寫到 `commands.txt`，執行參數名稱檢查，不執行處理。
 
-測試視角的 `test_every`：train latest 的 stats.json（它的 `input_run` 必須是本次的 align run），否則用 `pipeline.trainer.test_every`。
+測試視角：
+- train latest 的 `input_run` 是本次的 align run，且它有 `test_views.txt`（M6b）時，依這份清單。
+- 否則用 `test_every`：train latest 的 stats.json（它的 `input_run` 必須是本次的 align run），否則用 `pipeline.trainer.test_every`。
 
 ## 輸出
 

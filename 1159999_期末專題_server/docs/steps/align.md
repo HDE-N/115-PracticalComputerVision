@@ -21,6 +21,8 @@ gs3d run align --scene box_001 [--input-run <sfm 的 run>]
 
 - sfm 的 run：`stats.json` 的 `undistorted_dir`、`sparse_txt`。只接受 PINHOLE / SIMPLE_PINHOLE 模型。
 - 設定：`board`、`params.align`、場景的 `align`、`crop`（檢查圖）、`rig.profiles.<profile>.baseline_measured_mm`。
+- 影像清單（M6b）：sfm run 的 `input_images.csv`（沒有時依去畸變影像的檔名重建，同 sfm），
+  另存一份為本 run 的 `input_images.csv`，train 由此判斷是否為錄影。
 
 ## 輸出
 
@@ -32,6 +34,7 @@ gs3d run align --scene box_001 [--input-run <sfm 的 run>]
 | `detections.csv` | 欄位：`image, n_corners` |
 | `corners.csv` | 欄位：`id, n_views, reproj_mean_px, reproj_max_px, x_sfm, y_sfm, z_sfm, x_m, y_m, z_m, x_board_mm, y_board_mm, resid_mm` |
 | `detect_sample.jpg`、`align_check.jpg` | 角點最多的影像；俯視 / 側視檢查圖 |
+| `input_images.csv` | 用到的影像清單（M6b；格式同 preprocess 的 `images.csv`，見 data_contracts 第 14 節） |
 
 stats.json 的鍵：
 - `input_run, mode, n_images, board`
@@ -42,6 +45,12 @@ stats.json 的鍵：
 - （`crop: auto`，M6c）`crop, crop_auto`：由本次對齊後的稀疏點算出的自動裁切框與計算紀錄（docs/steps/cleanup.md），
   畫在 `align_check.jpg`。桌面點不足時只警告（align 照常輸出，之後用到 crop 的步驟會停止），檢查圖不畫框。
   手填方框時沒有這兩個鍵（stats 與原版相同）。
+- （錄影模式，M6b）`baseline_pairs, baseline_pair_dt_ms_median`：相機間距尺度檢查用的跨相機影像對數與時間差中位數。
+
+相機間距尺度檢查用的影像對（`core/image_table.view_pairs`）：
+- 照片：同一組的 cam0 與 cam{i}（同原版）。
+- 錄影（M6b）：兩台相機沒有同步，取時間差 ≤ `params.align.baseline_pair_max_dt_ms`（預設 5 ms）的影格一對一配對；
+  相機移動時時間差會讓兩台的距離有誤差，所以門檻只取很小的時間差。
 
 ## 檢查
 
@@ -51,7 +60,7 @@ stats.json 的鍵：
 | 方格邊長 | 相鄰角點距離中位數與實際值的誤差 < `max_square_err_pct` | |
 | 角點對齊殘差 | RMS < `max_rms_mm` | |
 | 相機在桌面上方 | 相機高度中位數 > `min_camera_height_m` | |
-| 相機間距尺度（獨立檢查） | 同組 cam0–cam1 距離 vs 實測誤差 ≤ `baseline_check_max_err_pct` | 是 |
+| 相機間距尺度（獨立檢查） | 跨相機影像對 cam0–cam1 距離中位數 vs 實測誤差 ≤ `baseline_check_max_err_pct` | 是 |
 | 對齊（mode: none） | — | 是 |
 
 ## 程式來源

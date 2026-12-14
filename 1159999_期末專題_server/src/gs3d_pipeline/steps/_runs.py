@@ -2,6 +2,7 @@
 
 - board_outline_of_run(board_cfg, align_run)：ChArUco 對齊時的板子外框（世界座標），否則 None
 - test_views(align_run, test_every)：測試視角（同 gsplat：依攤平後的檔名排序，每 test_every 張取 1 張）
+- views_of_train(train_run, align_run)：train run 用的測試視角（有 test_views.txt 依清單，否則同上；M6b）
 - render_mode_of(train_run)：train run 的光柵化模式（classic / antialiased）
 - crop_of(scene_crop, align_run, P)：場景的裁切框；crop: auto 時由 align run 的稀疏點計算（M6c）
 - table_y_of(cfg)：桌面高度與來源；params.evaluate.table_y_m 為 null 時由 board.yaml 的板子厚度推得（M6a）
@@ -15,7 +16,8 @@ gsplat/cfg.yml），依本專案的分層屬於 steps/（core 不知道 run 資�
      common/core/views.py 的 test_views、common/core/gs_render.py 的 render_mode_of；
      本專題 core/plots.py（board_outline_world）、core/views.py（select_test_views）、
      core/render.py（render_mode_from）、core/colmap_model.py（read_model）、core/crop.py（auto_crop）
-  ③ 自行撰寫：crop_of、auto_crop_of_points（M6c，2026-12-13）；table_y_of、image_table_of（M6a，2026-12-13）
+  ③ 自行撰寫：crop_of、auto_crop_of_points（M6c，2026-12-13）；table_y_of、image_table_of（M6a，2026-12-13）；
+     read_test_list、views_of_train（M6b，2026-12-13）
 """
 
 from __future__ import annotations
@@ -32,9 +34,11 @@ from gs3d_pipeline.core.crop import auto_crop
 from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, read_table, table_from_images
 from gs3d_pipeline.core.plots import board_outline_world
 from gs3d_pipeline.core.render import render_mode_from
-from gs3d_pipeline.core.views import TestView, select_test_views
+from gs3d_pipeline.core.views import TestView, select_test_views, views_by_names
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json
+
+TEST_VIEWS = "test_views.txt"          # train run 的測試清單（M6b）
 
 
 def _stats(run: Path) -> dict[str, Any]:
@@ -57,6 +61,34 @@ def test_views(align_run: Path, test_every: int) -> list[TestView]:
     st = _stats(align_run)
     model = read_model(align_run / st.get("sparse_aligned", "sparse_aligned"))
     return select_test_views(model, align_run / st.get("dataset_dir", "dataset") / "images", test_every)
+
+
+def read_test_list(train_run: Path) -> list[str] | None:
+    """train run 的測試清單 test_views.txt（每行一個 COLMAP 影像名稱，M6b）；沒有這個檔時 None。"""
+    p = Path(train_run) / TEST_VIEWS
+    if not p.exists():
+        return None
+    return [ln.strip() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def views_of_train(train_run: Path, align_run: Path) -> tuple[list[TestView], str]:
+    """train run 用的測試視角與來源說明（cleanup、export、train_sweep、dense 共用，M6b）。
+
+    - train run 有 test_views.txt：依清單從 align 模型取（錄影的整段留出；照片模式結果同下）。
+    - 沒有（匯入的原版 run、M6b 之前的 run）：每 train 的 test_every 張取 1 張（同 gsplat，同原版）。
+    """
+    names = read_test_list(train_run)
+    if names is None:
+        te = int(_stats(train_run).get("test_every", 8))
+        return test_views(align_run, te), f"每 {te} 張取 1 張（同 gsplat）"
+    align_run = Path(align_run)
+    st = _stats(align_run)
+    model = read_model(align_run / st.get("sparse_aligned", "sparse_aligned"))
+    try:
+        views = views_by_names(model, align_run / st.get("dataset_dir", "dataset") / "images", names)
+    except ValueError as e:
+        raise InputError(f"train {Path(train_run).name} 的 {TEST_VIEWS} 與 align {align_run.name} 不符：{e}") from e
+    return views, f"train {Path(train_run).name} 的 {TEST_VIEWS}（{len(names)} 張）"
 
 
 def render_mode_of(train_run: Path) -> str:

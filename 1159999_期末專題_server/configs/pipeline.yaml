@@ -11,9 +11,15 @@ colmap:                                # sfm 位姿估計、dense 稠密重建
   camera_model_calibrated: FULL_OPENCV # 有標定結果（rig.yaml）時使用（k1 k2 p1 p2 k3 k4 k5 k6）
   camera_model_uncalibrated: OPENCV    # 沒有標定結果時讓 COLMAP 自行估計內參
   # 是否使用 rig 在 params.yaml 的 sfm.use_rig（可依場景覆寫）
-  matcher: auto                        # auto：object 場景 exhaustive、room 場景 sequential | exhaustive | sequential
-  sequential_overlap: 10               # sequential 配對的前後組數（產生「前後 N 組 × 所有相機」的配對清單，用 matches_importer 配對）
-  vocab_tree_path: null                # sequential 配對的迴路偵測詞彙樹（.bin），null = 不做迴路偵測
+  matcher: auto                        # auto：object 場景影像數 ≤ exhaustive_max_images 時 exhaustive，其他 sequential | exhaustive | sequential
+  exhaustive_max_images: 400           # （M6b）超過時 object 場景也改 sequential（box_001 120 張不受影響）
+  sequential_overlap: 10               # 照片的 sequential：前後組數（「前後 N 組 × 所有相機」的配對清單，用 matches_importer 配對）
+  time_overlap: 10                     # 錄影的 sequential：同一台相機依時間前後各 N 張（M6b）
+  time_cross_window_s: 1.0             # 錄影的 sequential：兩台之間時間差 ≤ 此秒數的影格互相配對（M6b）
+  # sequential 配對的迴路偵測詞彙樹（vocab_tree_matcher）：本機 .bin 路徑，或 COLMAP 的 URI「網址;檔名;sha256」
+  # （第一次執行時下載到 ~/.cache/colmap/，之後用快取並檢查 sha256）；null = 不做迴路偵測。
+  # 預設 = COLMAP 4.2.1 SIFT 的官方 FAISS 樹（include/colmap/retrieval/resources.h 的 kDefaultSiftVocabTreeUri，2026-12-13 確認）
+  vocab_tree_path: "https://github.com/colmap/colmap/releases/download/3.11.1/vocab_tree_faiss_flickr100K_words256K.bin;vocab_tree_faiss_flickr100K_words256K.bin;96ca8ec8ea60b1f73465aaf2c401fd3b3ca75cdba2d3c50d6a2f6f760f275ddc"
   mapper: incremental                  # incremental：COLMAP mapper（Schönberger & Frahm 2016，box_001 已驗證）
                                        # global：COLMAP 4 的 global_mapper（GLOMAP，Pan et al. 2024）
   # 以下參數依 mapper 種類分開（名稱以 COLMAP 4.2.1 `colmap mapper -h` / `colmap global_mapper -h` 確認，2026-12-03）

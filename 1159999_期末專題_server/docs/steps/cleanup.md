@@ -41,6 +41,7 @@ gs3d run cleanup --scene box_001 --set scene.crop=auto --no-latest      # 不改
 ## 上游
 
 - train 的 run（預設 latest）：`point_cloud.ply`、stats.json 的 `input_run`（align run）、`test_every`、`psnr`、`rasterize_mode`。
+  - 測試視角依 train run 的 `test_views.txt`（M6b）；沒有這個檔（匯入的原版 run 等）時依 `test_every` 重算，結果相同。
 - 該 train run 所用的 align run（`ctx.upstream("align", ref=…)`）：`sparse_aligned/`（相機）、`dataset/images/`（實拍）、`alignment.json`（板子外框）。
 
 ## GPU

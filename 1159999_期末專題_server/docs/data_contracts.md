@@ -326,7 +326,8 @@ Pi 專案 P3 的格式（`../1159999_期末專題_pi/PLAN.md` 第 8.3 節；Pi �
 ## 14. images.csv（M6a：影像清單）
 
 preprocess 輸出（兩種模式都有）。sfm 讀取並存一份為自己 run 的 `input_images.csv`（sfm 的 `images.csv` 是原版的
-註冊結果，格式不同）；M6b 起 align、train 沿上游讀。
+註冊結果，格式不同）；align 從 sfm run 讀取並同樣存一份為 `input_images.csv`（M6b），train 從 align run 讀取，
+判斷是否為錄影（每列都沒有 `group` = 錄影，`core/image_table.is_video`）。
 下游依這份清單辨認影像，不從檔名推斷組或時間。
 
 ```
@@ -355,3 +356,14 @@ cam0/000123456.jpg,0,123.456000,,3,1234                 ← 錄影模式
   - `null`（預設）時，`align.mode: charuco` 的場景用 −`thickness_mm` / 1000（板面是 y = 0，桌面比板面低一個板厚），
     `align.mode: none` 用 0。
 - evaluate、dense 都經由 `steps/_runs.table_y_of` 取得，並在 log 與 evaluate 的 summary.md 寫出來源。
+
+## 16. test_views.txt（M6b：train 的測試清單）
+
+train run 輸出（兩種模式都有，`--dry-run` 也有），每行一個測試視角的 COLMAP 影像名稱（align 模型中的原名，例
+`cam0/group_00001.jpg`），依攤平後的檔名排序；UTF-8、`\n` 換行。
+
+- 照片模式：每 `test_every` 張取 1 張（同 gsplat、同原版）。
+- 錄影模式：整段留出的測試影格（docs/steps/train.md）。train 的 `dataset/` 中的檔名是重新命名後的
+  `<序號 6 位>__<攤平的原名>`，清單仍寫原名。
+- cleanup、export、train_sweep、dense 經 `steps/_runs.views_of_train` 讀取；名稱不在 align 模型中時結束碼 1。
+  沒有這個檔的 train run（匯入的原版 run、M6b 之前的 run）依 stats.json 的 `test_every` 重算。

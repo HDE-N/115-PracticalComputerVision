@@ -24,8 +24,9 @@ GPU：訓練由各組子行程的 gsplat 執行；比較階段以 gsplat 在 GPU
   ② 移植自原資料夾 tools/train_sweep.py（2026-12-13，比較方法、比較表欄位、stats 鍵、sweep_state.json 格式不變）；
      core/compare.py（nanmean、crop_gaussians、color_fit、scale_K、downscale）、core/plots.py（draw_sweep_compare）、
      core/render.py（GaussianRenderer、psnr）、core/gs_ply.py（read_ply）、core/views.py（pick_evenly）、
-     core/gpu.py（cuda_available、release_cuda_cache）、steps/_runs.py（test_views、render_mode_of；
-     crop_of、describe_crop：crop: auto，M6c）、steps/_sweep.py（設定組、子行程、以 pid 找 run、接續）
+     core/gpu.py（cuda_available、release_cuda_cache）、
+     steps/_runs.py（views_of_train、read_test_list：M6b、render_mode_of；crop_of、describe_crop：crop: auto，M6c）、
+     steps/_sweep.py（設定組、子行程、以 pid 找 run、接續）
   ③ 自行撰寫（原資料夾撰寫）：設定組排程、接續 / 沿用、共同遮罩（交集）的物體區域 PSNR 與覆蓋率、
      顏色校正比較、多尺度比較、比較表與對照圖；M6c（2026-12-13）：crop: auto 由基準組的 align run 計算
 """
@@ -53,8 +54,7 @@ from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.steps import _sweep
-from gs3d_pipeline.steps._runs import crop_of, describe_crop, render_mode_of
-from gs3d_pipeline.steps._runs import test_views as align_test_views
+from gs3d_pipeline.steps._runs import crop_of, describe_crop, read_test_list, render_mode_of, views_of_train
 from gs3d_pipeline.steps._sweep import fmt
 from gs3d_pipeline.steps.base import StepDef
 
@@ -74,7 +74,7 @@ def describe(cfg: Gs3dConfig, name: str) -> str:
 
 # ---------------------------------------------------------------- 物體區域比較（GPU）
 def compare_roi(ctx: StepContext, P: TrainSweepParams, crop: Mapping[str, Any] | None, runs: dict[str, Path],
-                comparable: list[str], ref: str, ref_s9: str, ref_te: int,
+                comparable: list[str], ref: str, ref_s9: str,
                 scales: list[float]) -> tuple[dict[str, dict[str, Any]], float | None, dict[str, str]]:
     """各組的物體區域 PSNR、顏色校正後 PSNR、覆蓋率（各尺度）；回傳 (roi, 原尺度的遮罩比例, 各組渲染模式)。"""
     log = ctx.log
@@ -85,7 +85,7 @@ def compare_roi(ctx: StepContext, P: TrainSweepParams, crop: Mapping[str, Any] |
     modes = {n: render_mode_of(runs[n]) for n in comparable}
     with ctx.stage("物體區域比較（GPU）"):
         s9 = ctx.upstream("align", primary=False, ref=ref_s9)
-        tests = align_test_views(s9, ref_te)                   # 同 gsplat / cleanup：依檔名排序，索引 % test_every == 0
+        tests, _ = views_of_train(runs[ref], s9)               # 同 cleanup：基準組 train 的測試清單（M6b）
         cams = [(v.K, v.R, v.t) for v in tests]
         gts = [v.gt() for v in tests]                          # RGB uint8
         # 各尺度的相機與實拍：K 等比例縮放，實拍以面積平均縮小
@@ -364,7 +364,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.warning(f"基準組 {ref} 沒有完成，改用 {done[0]} 當基準")
         ref = done[0]
     ref_s9, ref_te = st10[ref].get("input_run"), int(st10[ref].get("test_every", 8))
-    comparable = [n for n in done if st10[n].get("input_run") == ref_s9 and int(st10[n].get("test_every", 8)) == ref_te]
+    # 同一個 align run、同樣的測試視角：test_every 相同，且兩邊都有測試清單（M6b）時清單也要相同
+    ref_list = read_test_list(runs[ref])
+
+    def same_tests(n: str) -> bool:
+        lst = read_test_list(runs[n])
+        return int(st10[n].get("test_every", 8)) == ref_te and (lst is None or ref_list is None or lst == ref_list)
+
+    comparable = [n for n in done if st10[n].get("input_run") == ref_s9 and same_tests(n)]
     diff = [n for n in done if n not in comparable]
     ctx.check("各組使用相同的資料", not diff,
               f"align {ref_s9}、每 {ref_te} 張取 1 張測試" + (f"；不同而不比較物體區域：{diff}" if diff else ""),
@@ -385,7 +392,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         if crop == "auto":                               # M6c：由基準組使用的 align run 計算
             crop, crop_auto = crop_of(crop, ctx.upstream("align", primary=False, ref=ref_s9), cfg.params.crop_auto)
             log.info(describe_crop(crop, crop_auto))
-        roi, mask_ratio, modes = compare_roi(ctx, P, crop, runs, comparable, ref, ref_s9, ref_te, scales)
+        roi, mask_ratio, modes = compare_roi(ctx, P, crop, runs, comparable, ref, ref_s9, scales)
 
     # ---- 5. 比較表
     rows = summary_rows(names, state, st10, passed10, roi, modes, ref, sub_scales, settings)

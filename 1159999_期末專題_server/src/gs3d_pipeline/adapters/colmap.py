@@ -20,7 +20,8 @@
      M3（2026-12-12）：S11/dense.py 的 MESHERS、plan、cmd、progress_printer 的進度格式
      （image_undistorter、patch_match_stereo、stereo_fusion、poisson_mesher、delaunay_mesher 的參數）
   ③ 自行撰寫：SfmSettings / SfmCommands（把原本 main() 中的閉包整理成可測試的類別）、find_colmap、
-     DenseCommands（同上，dense 的指令）
+     DenseCommands（同上，dense 的指令）；
+     M6b（2026-12-13）：matcher: auto 依影像數（exhaustive_max_images）、詞彙樹可寫 COLMAP URI（is_uri）
 """
 
 from __future__ import annotations
@@ -152,7 +153,8 @@ class SfmSettings:
     kind: str                                # incremental | global
     matcher: str                             # exhaustive | sequential
     sequential_overlap: int
-    vocab_tree: Path | None                  # sequential 時的詞彙樹（已解析的路徑）；None = 不做迴路偵測
+    # sequential 時的詞彙樹（已解析的路徑，或 COLMAP URI 原樣）；None = 不做迴路偵測
+    vocab_tree: Path | str | None
     calibrated: bool
     use_rig: bool
     camera_model: str
@@ -166,11 +168,18 @@ class SfmSettings:
         return MAPPER_COMMANDS[self.kind]
 
 
+def is_uri(path: str) -> bool:
+    """COLMAP 的 URI（網址;檔名;sha256，COLMAP 下載並快取）：不轉成專案內的路徑，原樣交給 COLMAP。"""
+    return "://" in path
+
+
 def sfm_settings(cc: ColmapConfig, *, colmap: Path, scene_type: str, calibrated: bool, use_rig: bool,
-                 vocab_tree: Path | None, preset_raw: Mapping[str, Any] | None = None) -> SfmSettings:
+                 vocab_tree: Path | str | None, preset_raw: Mapping[str, Any] | None = None,
+                 n_images: int = 0) -> SfmSettings:
     """由 pipeline.colmap 與場景決定本次的設定（同原版 S8 main() 的「設定組、配對與重建方式」）。
 
     preset_raw：設定組在 config 中的原始 dict（stats 的 preset_settings）；省略時由 schema 的值產生（不含未寫出的鍵）。
+    n_images：影像數；matcher: auto 時 object 場景超過 exhaustive_max_images 改 sequential（M6b）。
     """
     pset = cc.presets.get(cc.preset)
     use_gpu = cc.use_gpu is True or cc.use_gpu == "auto"
@@ -178,7 +187,7 @@ def sfm_settings(cc: ColmapConfig, *, colmap: Path, scene_type: str, calibrated:
     kind = (pset.mapper_kind if pset is not None and pset.mapper_kind else None) or cc.mapper
     matcher = cc.matcher
     if matcher == "auto":
-        matcher = "exhaustive" if scene_type == "object" else "sequential"
+        matcher = "exhaustive" if scene_type == "object" and n_images <= cc.exhaustive_max_images else "sequential"
     if preset_raw is None:
         preset_raw = pset.model_dump(exclude_unset=True) if pset is not None else {}
     return SfmSettings(

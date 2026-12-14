@@ -16,7 +16,8 @@ GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失�
   ② 移植自原資料夾 S12/cleanup.py 的 main()（2026-12-12，流程、檢查、門檻、CSV 欄位與 stats 鍵不變）；
      core/gs_ply.py、core/render.py（GaussianRenderer、psnr）、core/knn.py（knn_mean_dist）、
      core/views.py（pick_evenly）、core/gpu.py（cuda_available）、core/plots.py（draw_views、draw_render_compare）、
-     steps/_runs.py（test_views、render_mode_of、board_outline_of_run；crop_of、describe_crop：crop: auto，M6c）、
+     steps/_runs.py（views_of_train：train 的測試清單，M6b；render_mode_of、board_outline_of_run；
+     crop_of、describe_crop：crop: auto，M6c）、
      runtime（StepContext、save_csv）
   ③ 自行撰寫（原資料夾撰寫）：過濾流程、SOR 尺寸保護、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
      裁切邊界檢查、裁切框下方診斷；M6c（2026-12-13）：crop: auto 由 train 使用的 align run 計算，stats 記 crop_auto
@@ -39,8 +40,7 @@ from gs3d_pipeline.core.plots import CLEANUP_COMPARE_LABELS, draw_render_compare
 from gs3d_pipeline.core.views import pick_evenly
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.io import read_json, save_csv
-from gs3d_pipeline.steps._runs import board_outline_of_run, crop_of, describe_crop, render_mode_of
-from gs3d_pipeline.steps._runs import test_views as align_test_views
+from gs3d_pipeline.steps._runs import board_outline_of_run, crop_of, describe_crop, render_mode_of, views_of_train
 from gs3d_pipeline.steps.base import StepDef
 
 FACES = ("x_min", "x_max", "z_min", "z_max", "y_max")
@@ -185,7 +185,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
         from gs3d_pipeline.core.render import GaussianRenderer, psnr
 
-        tests = align_test_views(s9, int(s10.get("test_every", 8)))   # 同 gsplat：依檔名排序，每 test_every 張取 1 張
+        tests, _ = views_of_train(up, s9)       # train 的測試清單（M6b）；沒有清單時同 gsplat：每 test_every 張取 1 張
         show = set(pick_evenly(len(tests), P.render_views))
         op_a = P.opaque_alpha
         cams = [(v.K, v.R, v.t) for v in tests]

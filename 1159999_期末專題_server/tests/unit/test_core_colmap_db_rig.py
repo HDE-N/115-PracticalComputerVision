@@ -36,6 +36,7 @@ from gs3d_pipeline.core.rig import (
     rot_angle_deg,
     select_rig_profile,
     sequential_pairs,
+    time_pairs,
     two_view_rig_check,
 )
 
@@ -111,13 +112,29 @@ def test_two_view_rig_check_recovers_extrinsics(tmp_path: Path) -> None:
     db = tmp_path / "database.db"
     groups = ["group_00001", "group_00002", "group_00003"]
     _make_db(db, groups)
-    rows = two_view_rig_check(db, _profile(), [0, 1], [*groups, "group_09999"])
-    assert len(rows) == 4
+    pairs = {g: {0: f"cam0/{g}.jpg", 1: f"cam1/{g}.jpg"} for g in [*groups, "group_09999"]}
+    pairs["only_cam0"] = {0: "cam0/group_00001.jpg"}           # 缺一台：照樣列出、沒有匹配
+    rows = two_view_rig_check(db, _profile(), [0, 1], pairs)
+    assert len(rows) == 5 and [r["group"] for r in rows][:3] == groups
     for r in rows[:3]:
         assert r["n_inliers"] > 150
         assert r["rot_diff_deg"] < 0.05 and r["dir_diff_deg"] < 0.5
         assert r["rot_deg"] == pytest.approx(5.0, abs=0.05)
     assert rows[3]["n_inliers"] == 0 and rows[3]["rot_deg"] is None
+    assert rows[4]["n_inliers"] == 0
+
+
+def test_two_view_rig_check_video_pairs(tmp_path: Path) -> None:
+    """錄影的影像對（M6b）：鍵與檔名都不是組名，照樣找到匹配。"""
+    db = tmp_path / "database.db"
+    _make_db(db, ["group_00001"])
+    with sqlite3.connect(db) as c:                                # 改成錄影的檔名（兩台的毫秒不同）
+        c.execute("UPDATE images SET name = 'cam0/000001000.jpg' WHERE image_id = 1")
+        c.execute("UPDATE images SET name = 'cam1/000001003.jpg' WHERE image_id = 2")
+    pairs = {"000001000": {0: "cam0/000001000.jpg", 1: "cam1/000001003.jpg"}}
+    rows = two_view_rig_check(db, _profile(), [0, 1], pairs)
+    assert rows[0]["group"] == "000001000" and rows[0]["n_inliers"] > 150
+    assert rows[0]["rot_deg"] == pytest.approx(5.0, abs=0.05)
 
 
 def test_cam_from_ref_and_angles() -> None:
@@ -145,6 +162,12 @@ def test_model_rig_check() -> None:
     # arccos 在 1 附近的數值誤差約 1e-6°，容許 1e-4°
     assert res["rot_diff_deg_max"] < 1e-4 and res["dir_diff_deg_median"] < 1e-4
     assert res["baseline_spread_pct"] < 1e-6
+    # 傳入影像對（M6b）：照片模式的組 → 結果相同；只給 2 對 → 只用 2 對
+    pairs = {f"group_{k:05d}": {0: f"cam0/group_{k:05d}.jpg", 1: f"cam1/group_{k:05d}.jpg"} for k in range(4)}
+    same = model_rig_check(model, _profile(), [0, 1], pairs)["cam1"]
+    assert same["n_groups"] == 4 and same["rot_deg_median"] == pytest.approx(res["rot_deg_median"])
+    two = model_rig_check(model, _profile(), [0, 1], {k: pairs[k] for k in list(pairs)[:2]})["cam1"]
+    assert two["n_groups"] == 2
 
 
 def test_select_rig_profile() -> None:
@@ -175,3 +198,20 @@ def test_sequential_pairs() -> None:
     assert len(pairs) == 3 * 1 + 2 * 4
     assert ("cam0/g1.jpg", "cam1/g1.jpg") in pairs and ("cam1/g1.jpg", "cam0/g2.jpg") in pairs
     assert ("cam0/g1.jpg", "cam0/g3.jpg") not in pairs
+
+
+def test_time_pairs() -> None:
+    """錄影的配對清單（M6b）：同一台前後 overlap 張、兩台之間 ±cross_window_s；空檔不斷開。"""
+    imgs = [(f"cam0/{i:09d}.jpg", 0, i / 1000) for i in (0, 250, 500, 5000)]    # 0.5 → 5.0 秒是空檔
+    imgs += [(f"cam1/{i:09d}.jpg", 1, i / 1000) for i in (10, 1600)]
+    pairs = time_pairs(imgs, overlap=1, cross_window_s=1.0)
+    assert pairs == sorted(set(pairs)) and all(a < b for a, b in pairs)
+    same0 = [p for p in pairs if p[0].startswith("cam0") and p[1].startswith("cam0")]
+    assert same0 == [("cam0/000000000.jpg", "cam0/000000250.jpg"), ("cam0/000000250.jpg", "cam0/000000500.jpg"),
+                     ("cam0/000000500.jpg", "cam0/000005000.jpg")]         # 空檔前後照樣相鄰
+    assert ("cam1/000000010.jpg", "cam1/000001600.jpg") in pairs
+    cross = {p for p in pairs if p[0][:4] != p[1][:4]}
+    # cam1 10 ms：cam0 0、250、500 ms 都在 1 秒內；cam1 1600 ms：沒有（和 cam0 500 ms 差 1.1 秒）
+    assert cross == {("cam0/000000000.jpg", "cam1/000000010.jpg"), ("cam0/000000250.jpg", "cam1/000000010.jpg"),
+                     ("cam0/000000500.jpg", "cam1/000000010.jpg")}
+    assert len(time_pairs(imgs, overlap=3, cross_window_s=0.0)) == 6 + 1      # cam0 4 張兩兩 + cam1 1 對
