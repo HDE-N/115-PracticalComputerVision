@@ -46,6 +46,9 @@ stats.json 的鍵：
   （docs/steps/cleanup.md），
   畫在 `align_check.jpg`。桌面點不足時只警告（align 照常輸出，之後用到 crop 的步驟會停止），檢查圖不畫框。
   手填方框時沒有這兩個鍵（stats 與原版相同）。
+  教室（`type: room`，M7b）用全部稀疏點的百分位算框（docs/steps/cleanup.md「教室的 crop: auto」），點不足時同樣只警告。
+- `align_check.jpg` 的範圍（M7b）：相機、板子與裁切框一起算（外擴 15%）；範圍超過 3 m 時比例尺是 1 m，否則 10 cm。
+  物品場景的框在相機範圍內，圖與 M7b 之前相同；教室的圖會包含整個框與牆的稀疏點，請確認框有包住整間教室。
 - （錄影模式，M6b）`baseline_pairs, baseline_pair_dt_ms_median`：相機間距尺度檢查用的跨相機影像對數與時間差中位數。
 - （錄影，M6d）`sessions`：`[{session, n_images, offset_s}]`，各段在模型中的影像數（只列出）；
   `offset_s` 從 sfm stats 帶過來，train 用它切各段的整段留出。單段時也有（一筆）。

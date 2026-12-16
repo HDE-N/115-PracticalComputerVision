@@ -122,6 +122,10 @@ workspace/runs/<NN_步驟>/<scene>/
 - `stats.json` 由各步驟定義。慣例：`input_run` 是主要上游 run 的名稱。
 - M6c 的新功能只在使用時才加鍵（`crop: auto` 的 `crop_auto`、多物體的 `objects`、export 裁減的 `trim`），
   沒有使用時 stats.json、metrics.json、components.csv 與原版相同（parity 比對鍵名）。說明在各步驟的 docs/steps/。
+- M7b：場景 `type: room` 的 `crop: auto` 用教室的做法，`crop_auto` 的鍵不同（`method: room`、`xz_percentile`、
+  `y_percentile`、`margin_m`、`n_outside_xz`、`reach_m` 等；見 docs/steps/cleanup.md）；物品場景的鍵不變。
+- M7c：場景檔有 `train_preset` 時，train 的 stats.json 加 `preset_source`（`scene` 或 `--set`；docs/steps/train.md）。
+  config_used.yaml 的 `pipeline.trainer.preset` 是實際用的設定組。
 
 ## 6. config_used.yaml
 

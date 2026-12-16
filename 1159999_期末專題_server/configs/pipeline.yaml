@@ -119,6 +119,10 @@ trainer:                               # train 3DGS 訓練（gsplat examples/sim
     bilagrid_aa:                       # bilagrid + 抗鋸齒光柵化（rasterize_mode="antialiased"，Mip-Splatting / Yu et al., CVPR 2024）；
                                        # cleanup / export / sweep / 網頁都要用同一模式渲染
       args: ["--use-bilateral-grid", "--antialiased"]
+    room:                              # 教室（M7c，PLAN.md 第 5.20 節）：mcmc 上限 300 萬（≈ 96 MB，網頁不用裁減）+ 雙邊網格 + 抗鋸齒；
+                                       # 教室範本以場景檔的 train_preset: room 選用
+      strategy: mcmc
+      args: ["--strategy.cap-max", "3000000", "--use-bilateral-grid", "--antialiased"]
 
 dense:                                 # dense 稠密重建（幾何參考）；COLMAP 執行檔用上面的 colmap.bin
   # 參數名稱依 COLMAP 4.2.1；執行前會先跑 `colmap <指令> -h` 自動比對

@@ -125,6 +125,12 @@ crop_auto:                    # 場景檔 crop: auto 時的自動裁切框（M6c
   height_percentile: 99       # 高度上限：x、z 範圍內、桌面以上的稀疏點取此百分位
   height_margin_m: 0.05       # 高度上限再往上加
   y_min_m: -0.03              # 裁切框底面：3DGS 常把桌面重建在桌面下 1–2 cm，底面要再低一些
+  # 教室（場景 type: room；M7b，2026-12-16 使用者同意，PLAN.md 第 5.19 節）：不用相機範圍與桌面點，上面各鍵不用
+  room_xz_percentile: [0.5, 99.5]   # x、z 範圍 = align 後全部稀疏點的此百分位（窗外零星的點不會撐大框）
+  room_y_percentile: 99.5     # 高度上限：x、z 在範圍內的稀疏點，y 的此百分位（天花板、燈都包進去）
+  room_margin_m: 0.10         # x、z 各邊與高度上限再外擴
+  room_y_min_m: -0.05         # 裁切框底面：板面下 5 cm（地板在板面下約一個板厚）
+  room_min_points: 1000       # 稀疏點少於此數時報錯（請改用手填方框）
 
 evaluate:                     # 評估（輸入：cleanup 的 cleaned.ply）
   max_dim_err_pct: 3.0        # 物體尺寸誤差門檻（%）：與場景檔 measured.object_dims_mm 比較（排序後逐一比）

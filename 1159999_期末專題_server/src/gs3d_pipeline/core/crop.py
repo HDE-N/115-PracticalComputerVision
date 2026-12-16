@@ -10,11 +10,19 @@
   4. 底面固定 y_min_m（3DGS 常把桌面重建在板面以下 1–2 cm）。
 純函式、沒有隨機：同一組稀疏點與相機一定算出同一個框，所以各步驟可以各自從同一個 align run 算。
 
+教室（場景 type: room，M7b，auto_crop_room）：相機在房間中間，牆、桌椅、天花板都在相機範圍外面，
+所以不用相機範圍與桌面點：
+  1. x、z 範圍：全部稀疏點的 xz_percentile 百分位，各邊外擴 margin_m（窗外零星的點不會撐大框）。
+  2. 高度上限：x、z 在範圍內的點，y 的 y_percentile 百分位 + margin_m。
+  3. 底面固定 y_min_m（板面以下；地板在板面下約一個板厚）。
+  4. 稀疏點少於 min_points 時報錯（請改用手填方框）。
+
 程式來源：
   ① NumPy（np.percentile）
   ② 底面 −0.03 m 的理由沿用原資料夾 box_001 場景檔的手填方框（2026-12-03 使用者決定）
   ③ 自行撰寫（M6c，2026-12-13 使用者同意的做法）：桌面點 → x、z 百分位範圍 → 高度百分位；
-     M6e（2026-12-16 使用者同意）：x、z 改用相機位置的範圍向內縮（桌面延伸到遠處時百分位會被撐大）
+     M6e（2026-12-16 使用者同意）：x、z 改用相機位置的範圍向內縮（桌面延伸到遠處時百分位會被撐大）；
+     M7b（2026-12-16 使用者同意，PLAN.md 第 5.19 節）：教室的 auto_crop_room
 """
 
 from __future__ import annotations
@@ -63,4 +71,36 @@ def auto_crop(points: ArrayLike, *, table_band_m: float, min_table_points: int, 
         if len(cam):
             info["camera_xz_range"] = {"min": [float(cam[:, 0].min()), float(cam[:, 2].min())],
                                        "max": [float(cam[:, 0].max()), float(cam[:, 2].max())]}
+    return crop, info
+
+
+def auto_crop_room(points: ArrayLike, *, xz_percentile: tuple[float, float], y_percentile: float, margin_m: float,
+                   y_min_m: float, min_points: int,
+                   cameras: ArrayLike | None = None) -> tuple[dict[str, list[float]], dict[str, Any]]:
+    """教室的自動裁切框（M7b）：回傳（裁切框、計算紀錄）。稀疏點不足或高度上限不在底面以上時 ValueError。
+
+    cameras：相機中心（N × 3）；只用來記錄框比相機範圍各邊多出幾公尺（reach_m），不影響框。
+    """
+    p = np.asarray(points, float).reshape(-1, 3)
+    if len(p) < min_points:
+        raise ValueError(f"稀疏點只有 {len(p)} 個（教室的自動裁切框需要 ≥ {min_points}）")
+    xz = p[:, [0, 2]]
+    lo = np.percentile(xz, xz_percentile[0], axis=0) - margin_m
+    hi = np.percentile(xz, xz_percentile[1], axis=0) + margin_m
+    inside = (p[:, 0] >= lo[0]) & (p[:, 0] <= hi[0]) & (p[:, 2] >= lo[1]) & (p[:, 2] <= hi[1])
+    top_pct = float(np.percentile(p[inside, 1], y_percentile))
+    top = top_pct + margin_m
+    if top <= y_min_m:
+        raise ValueError(f"稀疏點的高度上限 {top:.3f} m 不在底面 {y_min_m} m 以上（板子是否平放在地板上？）")
+    crop = {"min": [float(lo[0]), float(y_min_m), float(lo[1])], "max": [float(hi[0]), float(top), float(hi[1])]}
+    cam = np.zeros((0, 3)) if cameras is None else np.asarray(cameras, float).reshape(-1, 3)
+    info: dict[str, Any] = {"method": "room", "n_points": len(p), "xz_percentile": [float(x) for x in xz_percentile],
+                            "y_percentile": float(y_percentile), "margin_m": float(margin_m), "y_min_m": float(y_min_m),
+                            "height_percentile_m": top_pct, "n_outside_xz": int((~inside).sum()),
+                            "n_cameras": len(cam)}
+    if len(cam):
+        c_lo, c_hi = cam[:, [0, 2]].min(0), cam[:, [0, 2]].max(0)
+        info["camera_xz_range"] = {"min": [float(c_lo[0]), float(c_lo[1])], "max": [float(c_hi[0]), float(c_hi[1])]}
+        info["reach_m"] = {"x_min": float(c_lo[0] - lo[0]), "x_max": float(hi[0] - c_hi[0]),
+                           "z_min": float(c_lo[1] - lo[1]), "z_max": float(hi[1] - c_hi[1])}
     return crop, info

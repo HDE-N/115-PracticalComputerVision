@@ -18,7 +18,8 @@
      M5（2026-12-13）：tools/train_sweep.py 的 draw_compare（改名 draw_sweep_compare）；core/compare.py（mask_bbox）；
      core/images.py（imread）、core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、
      core/colmap_model.py（Model）
-  ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版；draw_timeline（M6a，2026-12-13：錄影模式的清晰度時間軸）
+  ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版；draw_timeline（M6a，2026-12-13：錄影模式的清晰度時間軸）；
+     M7b（2026-12-16）：draw_align_check 的範圍包含超出的裁切框（教室）、比例尺依範圍改 10 cm / 1 m
 """
 
 from __future__ import annotations
@@ -264,6 +265,12 @@ def draw_align_check(model: Model, corners_w: np.ndarray, outline_w: np.ndarray,
     lo, hi = ref.min(0), ref.max(0)
     pad = 0.15 * float((hi - lo).max())
     lo, hi = lo - pad, hi + pad
+    if crop:          # M7b：框超出相機與板子的範圍（教室）時把範圍擴大到包含框；物品的框在範圍內，圖不變
+        c0, c1 = np.asarray(crop["min"], float), np.asarray(crop["max"], float)
+        if np.any(c0 < lo) or np.any(c1 > hi):
+            lo, hi = np.minimum(lo, c0), np.maximum(hi, c1)
+            pad2 = 0.05 * float((hi - lo).max())
+            lo, hi = lo - pad2, hi + pad2
     if len(pts):
         pts = pts[np.all((pts >= lo) & (pts <= hi), 1)]
         if len(pts) > 40000:
@@ -295,9 +302,10 @@ def draw_align_check(model: Model, corners_w: np.ndarray, outline_w: np.ndarray,
             cv2.circle(img, px(c), 4, CAM_COLORS[cam % len(CAM_COLORS)], -1, cv2.LINE_AA)
         origin = px(np.zeros(3))
         cv2.drawMarker(img, origin, (0, 0, 0), cv2.MARKER_CROSS, 14, 1)
-        bar = int(np.rint(0.1 * sc))                                # 10 cm 比例尺
+        unit, unit_text = (1.0, "1 m") if span > 3.0 else (0.1, "10 cm")   # 比例尺（M7b：範圍 > 3 m 時 1 m）
+        bar = int(np.rint(unit * sc))
         cv2.line(img, (30, panel - 12), (30 + bar, panel - 12), (0, 0, 0), 2)
-        cv2.putText(img, "10 cm", (36 + bar, panel - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(img, unit_text, (36 + bar, panel - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
         cv2.putText(img, title, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv2.LINE_AA)
         return img
 

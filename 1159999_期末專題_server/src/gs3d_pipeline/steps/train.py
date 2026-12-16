@@ -21,7 +21,9 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
      M6b（2026-12-13）：測試清單 test_views.txt（兩種模式都寫）；錄影模式的整段留出（core/holdout.py：
      另建重新命名的 dataset/，--test-every 依排列）；步數依訓練影像數放大；訓練時間可設為只警告；
      M6d（2026-12-15）：多段錄影每段各自整段留出（session_windows；位移來自 align stats 的 sessions）；
-     M6e（2026-12-16）：「gsplat 結束碼與 PLY」「座標未正規化」標為必要條件（required）
+     M6e（2026-12-16）：「gsplat 結束碼與 PLY」「座標未正規化」標為必要條件（required）；
+     M7b（2026-12-16）：crop_of 傳入場景 type（room 用教室的自動裁切框）；
+     M7c（2026-12-16）：場景檔有 train_preset 時 log 與 stats 記錄設定組的來源（preset_source）
 """
 
 from __future__ import annotations
@@ -158,7 +160,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     up = ctx.upstream("align")
     s9 = read_json(up / "stats.json")
     # 裁切框只用在訓練後的統計與檢查圖；crop: auto 在訓練前先算，算不出來時不浪費訓練時間（M6c）
-    crop, crop_info = crop_of(ctx.config["scene"]["crop"], up, cfg.params.crop_auto)
+    crop, crop_info = crop_of(ctx.config["scene"]["crop"], up, cfg.params.crop_auto,
+                              str(ctx.config["scene"].get("type", "object")))          # 教室另一種做法（M7b）
     if crop_info["source"] == "auto":
         log.info(describe_crop(crop, crop_info))
     ds = up / s9.get("dataset_dir", "dataset")
@@ -246,6 +249,13 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
     scaled = f" = {plan.max_steps} × {plan.steps_scaler:g}" if plan.steps_scaler != 1.0 else ""
     p_txt = f"、額外參數 {' '.join(plan.preset_args)}" if plan.preset_args else ""
+    # 場景檔的設定組（M7c；生效的設定組已由 config/loader.py 放進 pipeline.trainer.preset）
+    scene_preset = cfg.scene.train_preset if cfg.scene is not None else None
+    preset_source = None if scene_preset is None else ("scene" if plan.preset == scene_preset else "--set")
+    if preset_source == "scene":
+        log.info(f"設定組 {plan.preset} 來自場景檔的 train_preset")
+    elif preset_source == "--set":
+        log.info(f"場景檔的 train_preset {scene_preset} 被 --set pipeline.trainer.preset 蓋過，用 {plan.preset}")
     if dry:
         write_text_atomic(run_dir / "commands.txt", format_cmd(plan.cmd) + "\n")
         log.info(f"[dry-run] gsplat_train：{format_cmd(plan.cmd)}")
@@ -256,6 +266,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                                    "data_factor": factor, "test_every": test_every}
         if holdout is not None:
             dry_out["holdout"] = holdout
+        if preset_source is not None:
+            dry_out["preset_source"] = preset_source
         return dry_out
 
     # ---- 5. 訓練（GPU）
@@ -398,6 +410,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         stats["steps_auto"] = {"steps_per_image": P.steps_per_image, "n_train": n_train,
                                "max_steps_scaler": P.max_steps_scaler, "preset_scaler": base_scaler}
     stats["test_views"] = TEST_VIEWS
+    if preset_source is not None:                        # 場景檔有 train_preset 時才加（M7c）
+        stats["preset_source"] = preset_source
     log.info(f"GPU 使用：gsplat 訓練 / 評估 GPU（{gpu['name']}），記憶體峰值 "
              + (f"{trn['mem']:.1f} GB" if trn.get("mem") is not None else "未知"))
     log.info(f"輸出：{ctx.paths.rel(ply_out)}（cleanup / export）、val_compare.jpg、gaussians_check.jpg")

@@ -11,6 +11,9 @@ gs3d run train_sweep --scene box_001 --reuse baseline=run_20261203_090816    # �
 
 依序以不同的 gsplat 設定組訓練，全部訓練完後，用同一組測試視角比較。
 
+每一組以 `--set pipeline.trainer.preset=<名稱>` 執行 train；這個 `--set` 優先於場景檔的 `train_preset`（M7c），
+所以教室場景比較時，各組照樣用各自的設定組。
+
 比較項目：
 - gsplat 的整張指標（PSNR、SSIM、LPIPS，同 train 的門檻）。
 - **物體區域 PSNR**：

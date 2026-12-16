@@ -34,6 +34,23 @@
 > M8c（含刪除）已 commit（b5e594c，2026-12-16，使用者授權：「請先 commit，然後撰寫 M8d 計劃」）。
 > **M8d 細節（部署到 GitHub Pages，第 5.18 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M8d」）；驗收通過（2026-12-16：627 個單元測試，
 > table_001 試跑與兩次部署到 `~/gs3d-pages-test`，網頁部署頁由使用者確認；push 到 GitHub 待建立儲存庫時進行）**。
+> M8d 已 commit（fff969a，2026-12-16，使用者授權：「網頁驗收做完了，請先 commit」）。
+> **M7b 細節（教室的對齊、裁切、清理，第 5.19 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M7b」）；驗收通過（2026-12-16，第 1–3 項；第 4 項 room_001 拍好後補做）**（實作說明見第 5.19 節末）。
+> **M7c 細節（教室的訓練設定組，第 5.20 節）：使用者同意（2026-12-16：「同意，三項都照建議，開始寫 M7c」）；驗收通過（2026-12-16，第 1–3 項；
+> 第 4 項 table_001 的比較只當觀察，使用者授權時不包括，待使用者執行）**（實作說明見第 5.20 節末）。
+> - M7b + M7c 驗收執行（2026-12-16，使用者授權 Claude 執行：「現在給你權限執行驗收指令，但不包括比較」；輸出在 `workspace/m7bc_*.log`、
+>   `workspace/m7b_align.log`、`workspace/m7c_dry.log`）：
+>   - `bash scripts/check.sh`：第一次 3 個部署測試失敗（`m7bc_check.log`），與 M7 無關。原因：`project` fixture 複製本專案的
+>     pipeline.yaml，`deploy.target_dir` 在 M8d 驗收後設成 `~/gs3d-pages-test`，部署測試真的寫進那裡
+>     （多了 `unit_scene/` 與 `gs3d_deploy.json` 的一筆，要由使用者刪除或重新部署 table_001）。
+>     修正 `tests/conftest.py`：複製的 pipeline.yaml 的 `target_dir` 改回 null（只改測試）。重跑全過（`m7bc_check2.log`：
+>     ruff、mypy 77 個檔案、639 passed）。
+>   - `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
+>   - table_001 align（run_20261216_122501，`--no-latest`，27 秒，通過門檻）：裁切框 x −0.728～+0.787、y −0.030～+0.441、
+>     z −0.695～+0.722 m，與 cleanup run_20261216_061036 相同；`align_check.jpg` 與舊圖的範圍、相機、板子、10 cm 比例尺相同，
+>     只有框不同（舊圖是 M6e 之前的框）。
+>   - `gs3d run train --scene table_001 --set scene.train_preset=room --dry-run`：指令是 `mcmc … --strategy.cap-max 3000000
+>     --use-bilateral-grid --antialiased --steps-scaler 9.6334`，log「設定組 room 來自場景檔的 train_preset」。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -2477,6 +2494,236 @@ box_001、範本、有工作 / run / 流程、名稱不符、不存在時拒絕�
   - （選做）push 到 GitHub、以電腦與手機開網址：待使用者建立 GitHub Pages 儲存庫時進行。
 - **M8d 驗收通過（2026-12-16）**。`configs/pipeline.yaml` 的 `deploy.target_dir` 暫時是驗收用的 `~/gs3d-pages-test`，
   建立 GitHub Pages 儲存庫的 clone 後改成它的路徑。
+
+### 5.19 M7b 細節：教室的對齊、裁切、清理（2026-12-16；**使用者同意：「同意，六項都照建議，開始寫 M7b」**）
+
+**範圍**（第 5.12 節 M7b；M7 決定 3 已選 (a)：稀疏點 0.5–99.5 百分位外擴 0.10 m）
+- `type: room` 的場景，`crop: auto` 改用教室的做法；物品場景（`object`、`outdoor`）的框、stats、檢查圖都不變。
+- align、cleanup 的做法與門檻不變；只讓檢查圖在教室的尺度下看得到整個框。
+- 不在 M7b：訓練設定組 `room`（M7c）、evaluate 的房間量測與平面圖（M7d）、網頁走動（M7e）。
+  M7d 之前，教室跑到 evaluate 時，物體量測沒有意義（只會有警告，流程照常往下）。
+
+**現況（2026-12-16 查過程式）**
+- `core/crop.py` 的 `auto_crop` 只有物品的做法：
+  - x、z = 相機位置範圍內縮 5 cm。教室的牆與桌椅在相機範圍**外面**，會被切掉；
+  - 需要板面附近（|y| ≤ 1 cm）≥ 200 個稀疏點。教室的板子在地板上，地板常沒有紋理，可能不夠；
+  - 高度只看 ≤ 1.0 m 的點。教室天花板約 3 m，會被切掉。
+- 用到框的地方：align、train、train_sweep、cleanup、dense。
+  - 這幾處都經 `steps/_runs.py` 的 `crop_of` 從同一個 align run 算框，同一個 run 一定得到同一個框；
+  - `crop_of` 目前不知道場景類型。
+- align 的檢查不用改：
+  - 「相機在桌面上方」在教室是「相機在地板上方」，教室相機約 1–1.7 m，照樣成立；
+  - 「三角化角點數」「方格邊長」「角點對齊殘差」「相機間距尺度」都與場景大小無關。
+- cleanup 的參數在教室的情況：
+  - `max_scale_m` 0.5 m、SOR（鄰居距離相對於全體）在教室照樣適用；
+  - `knn_radius_m` 只影響速度；
+  - 「裁切框邊界」只看框內側 1 cm，教室框外擴 10 cm，牆不會貼在框上。
+- 檢查圖：
+  - `align_check.jpg` 的範圍只算相機與板子（外擴 15%）。教室的框比相機範圍大 1.5–2 m，框和牆的點會被畫在圖外；
+  - 比例尺固定 10 cm，在 10 m 的教室只有幾個像素；
+  - `gaussians_check.jpg`（train、cleanup）的範圍已包含框，不用改。
+
+**做法**
+1. 教室的自動裁切框：`core/crop.py` 新增 `auto_crop_room`（純函式，沒有隨機）。
+   - x、z：align 後**全部**稀疏點的 `room_xz_percentile`（0.5、99.5）百分位，各邊外擴 `room_margin_m`（0.10 m）。
+     不用相機範圍，也不需要地板上有足夠的點。
+   - y 上限：x、z 在框內的點，y 的 `room_y_percentile`（99.5）百分位 + `room_margin_m`。
+     天花板、燈都在範圍內，沒有 `max_height_m` 的限制。
+   - y 下限：固定 `room_y_min_m`（決定 1）。
+   - 稀疏點少於 `room_min_points`（1,000）時報錯，請改手填方框（決定 4）。同物品做法：align 只警告，用到框的步驟停止。
+   - 計算紀錄（stats 的 `crop_auto`）加 `method: room`、用到的百分位、框外點數、相機範圍、框比相機範圍各邊多出幾公尺。
+     物品場景的紀錄不加鍵、不變。
+2. 依場景類型分開：`steps/_runs.py` 的 `crop_of`、`auto_crop_of_points` 加 `scene_type` 參數。
+   - `room` 用新做法，`object`、`outdoor` 照舊；
+   - align、train、train_sweep、cleanup、dense 五個呼叫處傳入場景的 `type`。
+3. 參數：`params.yaml` 的 `crop_auto:` 加 `room_xz_percentile`、`room_y_percentile`、`room_margin_m`、`room_y_min_m`、
+   `room_min_points`，schema 檢查百分位範圍。物品的鍵不變。可以在場景檔的 `params_override.crop_auto` 覆寫。
+4. 檢查圖（決定 2）：
+   - `align_check.jpg` 的範圍改成「相機、板子、裁切框」一起算；
+   - 比例尺依圖的大小：範圍 > 3 m 時改成 1 m。
+   - 物品場景的框在相機範圍內，範圍不變；比例尺仍是 10 cm，圖與原本相同。
+5. 文件與範本：
+   - `_template_room.yaml`、README「教室場景」：拿掉「M7b 完成前 crop: auto 會把教室切掉、先跑到 align」；
+   - `docs/steps/align.md`、`docs/steps/cleanup.md`：教室的框怎麼算、要在檢查圖上確認什麼；
+   - `docs/data_contracts.md`：`crop_auto` 的教室鍵。
+   - 先改文件再寫程式。
+
+**需要使用者決定**（建議值寫在前面）
+1. 框的底面：
+   - (a) 固定在板面下 0.05 m（`room_y_min_m: -0.05`；地板在板面下約 2.4 mm，所以約是地板下 4.8 cm）。
+     地板反光造成的「地板下方的點」不影響（建議；最單純）
+   - (b) 由板厚算地板高度，再往下 0.05 m（要把 board.yaml 傳進算框的函式，多改幾處）
+2. 檢查圖：
+   - (a) `align_check.jpg` 的範圍加上裁切框，比例尺依大小改 10 cm / 1 m（建議；物品場景的圖不變）
+   - (b) 不改（教室的框與牆會畫在圖外，要看 train 的 `gaussians_check.jpg` 才看得到整個框）
+3. 窗外的點（窗戶外面的大樓、樹也會有稀疏點）：
+   - (a) 只靠百分位；框畫在檢查圖上給你確認，撐大時改手填方框（建議，同 M7 決定 3）。
+     log 會列出框比相機範圍多出幾公尺，方便判斷
+   - (b) 再加上限：框的各邊最多到相機範圍外 `room_max_reach_m`（例：6 m），超過就截斷並警告
+4. 稀疏點太少：
+   - (a) 少於 1,000 個時報錯，請改手填方框（建議；同物品場景「桌面點不足」的做法）
+   - (b) 不檢查，有多少點就用多少點算
+5. 驗收：
+   - (a) 現在用合成的教室驗收，box_001、table_001 的結果要完全不變。
+     room_001 拍好後，再補「實際教室的框有包住整間教室」這一項（建議；你目前不能拍攝）
+   - (b) 等 room_001 拍好再一起驗收
+6. cleanup：
+   - (a) 做法與參數都不變，room_001 的結果出來後再看要不要另訂（建議，同第 5.12 節 M7b 第 3 項）
+   - (b) 現在就在 `_template_room.yaml` 為教室另訂清理參數
+
+**測試**（單元測試；合成的房間）
+- 合成房間：
+  - 8 × 6 × 3 m 的四面牆、地板、天花板、幾張桌子的稀疏點，相機繞中間一圈；
+  - 加 0.3% 的窗外點，在牆外 5–15 m。
+- 檢查框：
+  - 包住四面牆與天花板（外擴 0.10 m）、底面 −0.05 m；
+  - 窗外的點不會撐大框；
+  - 點不足時報錯。
+- 依場景類型分開：`room` 用新做法；`object` 的框與計算紀錄與現在完全相同（既有的 crop 測試不改）。
+- align 對合成的教室跑一次：框寫進 stats，`align_check.jpg` 的範圍包含框。
+- schema：教室參數的範圍檢查。
+
+**驗收**（使用者執行；不含手動停止）
+1. `bash scripts/check.sh` 全部通過。
+2. `pytest -m parity`、`pytest -m gpu` 全部通過（box_001 不變）。
+3. table_001（物品、`crop: auto`）：
+   - `gs3d run align --scene table_001 --no-latest`：log 的裁切框與目前 latest align run 的 stats 相同；
+   - 對照新舊的 `align_check.jpg`：範圍、框、比例尺（10 cm）都相同。
+4. （room_001 拍好後補做）用 `gs3d pipeline run --scene room_001 --to align` 檢查 `align_check.jpg`：
+   框包住整間教室，log 中框比相機範圍多出的距離合理。
+
+**時間估計**：程式與文件約半天；驗收第 3 項的 align 約 10–20 分鐘（table_001 約 1,554 張，含 undistort）。
+
+**實作說明**（2026-12-16）
+- `core/crop.py`：`auto_crop_room`；`steps/_runs.py`：`auto_crop_of_points`、`crop_of` 的 `scene_type`，
+  `describe_crop` 的教室那一行（百分位、框外點數、比相機範圍多出的距離）。
+- 五個呼叫處（align、train、train_sweep、cleanup、dense）傳入 `scene.type`；物品場景走原本的 `auto_crop`，程式路徑不變。
+- `core/plots.py` 的 `draw_align_check`：框超出「相機 + 板子」外擴 15% 的範圍時，範圍擴大到包含框再外擴 5%；
+  圖的寬度 > 3 m 時比例尺改 1 m。物品的框在範圍內，圖與原本逐像素相同。
+- 驗收第 3 項的對照（2026-12-16 查 workspace 時發現）：
+  - table_001 的 latest align（run_20261215_141226）是 M6e 之前跑的，stats 裡的框是舊做法（桌面點）。
+  - 所以框改成和 latest cleanup run_20261216_061036 對照。那個框是 M6e 程式從同一個 align run 算出來的，
+    log 是「x −0.728～+0.787、y −0.030～+0.441、z −0.695～+0.722 m」。
+  - 新舊 `align_check.jpg` 的範圍與比例尺（10 cm）應該相同。
+  - 框會不同，因為舊圖畫的是舊做法的框，這不是 M7b 造成的。
+- 測試（與上面的測試計劃的差別）：
+  - 「align 對合成的教室跑一次」改成兩個較小的測試：align 用的框來自同一個 `crop_of`
+    （cleanup 的端對端測試 `test_cleanup_crop_auto_room` 驗框與 stats），`align_check.jpg` 的範圍直接測
+    `draw_align_check`（教室的框整個在兩個面板內；物品的框與沒有框只差框線本身）。
+    合成資料的 align 端對端要做 ChArUco 偵測的影像，成本高，又不測新的程式路徑。
+  - `test_core_crop.py`：合成的 8 × 6 × 3 m 教室（窗外 0.3% 的點、地板下方的反光點）、沒有相機、錯誤訊息。
+  - `test_steps_back.py`：cleanup 端對端（`--set scene.type=room`）、`auto_crop_of_points` 依類型分開、
+    同一組教室的點用物品的做法會報「桌面附近」點不足。
+  - `test_config.py`：`room_xz_percentile` 上下限顛倒、`room_y_min_m` ≥ 0 報錯。
+
+### 5.20 M7c 細節：教室的訓練設定組（2026-12-16；**使用者同意：「同意，三項都照建議，開始寫 M7c」**）
+
+**背景**：Pi 還不能用（使用者 2026-12-16：「Pi依舊還不能用，只能先繼續開發伺服器端的程式」），所以先寫不用教室資料的部分。
+原本寫 M7b 驗收通過後才開始寫程式；使用者同意時指示直接開始（「開始寫 M7c」），M7b、M7c 一起驗收。
+
+**範圍**（第 5.12 節 M7c）
+- 新增訓練設定組 `room`，讓教室場景**不用每次加 `--set`** 就會用它。
+- sfm 不改（配對已支援 room，M6b；mapper 維持 incremental，第 5.12 節決定 5）。
+- 門檻不變：沿用錄影場景的 25 dB / 0.85 / 0.25，流程中只警告（M6e）。
+- 不在 M7c：房間量測、平面圖（M7d）；網頁走動（M7e）。
+
+**現況（2026-12-16 查過程式與 gsplat 原始碼）**
+- 訓練設定組只有一個全域設定：`pipeline.yaml` 的 `trainer.preset`（目前 `bilagrid_aa`）。場景檔不能選設定組，
+  `params_override` 只能改 params。要換設定組只能每次加 `--set pipeline.trainer.preset=…`，網頁與流程都要記得加，容易漏。
+- train_sweep 用子行程跑每一組，靠 `--set pipeline.trainer.preset=<名稱>` 換組（`train_sweep.py`）：
+  新的做法不能蓋過這個 `--set`，否則比較會全部跑成同一組。
+- gsplat v1.5.3 的 `simple_trainer.py mcmc` 子指令會自動帶入 MCMC 的預設值：
+  `init_opa 0.5`、`init_scale 0.1`、`opacity_reg 0.01`、`scale_reg 0.01`（`~/gsplat/examples/simple_trainer.py` 第 1213–1219 行）。
+  - `--steps-scaler` 對 MCMC 也會縮放 `refine_start_iter`、`refine_stop_iter`、`refine_every`（同檔第 203–206 行），
+    所以錄影場景的步數放大照常可用。
+  - `room` 要用的參數名稱（`--strategy.cap-max`、`--use-bilateral-grid`、`--antialiased`）都已在現有的設定組中，
+    train 執行前也會用 `<策略> --help` 比對。
+- **風險（原資料夾 HQ_PLAN.md，box_001 的訓練設定比較）**：
+  - `mcmc` 整張 PSNR +0.82 dB，但在雜訊範圍內；同設定重跑就差 1.00 dB。
+  - 裁切後的不透明覆蓋率只有 20.8%：MCMC 的不透明度正則化讓桌面變成半透明。
+  - `mcmc_bilagrid` 也只有 18.6%，`bilagrid` 則是 48.1%：雙邊網格補不回 MCMC 的透明表面。
+  - HQ_PLAN 當時的結論：「教室 / 古蹟沒有裁切、背景就是內容，屆時 mcmc 要用整張指標加重跑雜訊重新評估」。
+  - 教室的牆、地板如果也變半透明，走動時會看穿牆。第 5.12 節決定 6 (a) 選 MCMC，是為了把高斯數控制在
+    300 萬（網頁 ≤ 100 MB），但上面這個風險當時沒有寫進計劃。
+- table_001 目前的訓練（`bilagrid_aa`，run_20261215_141252）：PSNR 19.82 dB、3,188,393 顆、6.1 小時。
+  train_sweep 可以用 `--reuse` 沿用它，不用重訓。
+
+**做法**
+1. 場景檔新增選填鍵 `train_preset`（決定 1）：
+   - 預設 null = 用 `pipeline.yaml` 的 `trainer.preset`。
+   - 優先順序：`--set pipeline.trainer.preset=…`（train_sweep 與手動指定）> 場景檔的 `train_preset`
+     （含 `--set scene.train_preset=…`）> `pipeline.yaml`。
+   - 在 `config/loader.py` 合併時處理，下游（train、train_sweep、網頁、config_used.yaml）都看到同一個生效的設定組。
+     所以 train.py 不用改選組的程式。
+   - schema 檢查名稱必須在 `trainer.presets` 中，錯誤訊息指出是場景檔的哪個鍵。
+   - 只有場景檔有寫 `train_preset` 時，train 的 stats 才加 `preset_source`（同 M6c「使用時才加鍵」，
+     box_001 的 parity 比對鍵名不受影響）。
+2. `pipeline.yaml` 新增設定組 `room`（決定 2），內容照第 5.12 節決定 6 (a)：
+   `strategy: mcmc`、`args: ["--strategy.cap-max", "3000000", "--use-bilateral-grid", "--antialiased"]`。
+   - 300 萬顆 × 32 bytes ≈ 96 MB，export 不用裁減。
+   - 抗鋸齒：cleanup、export、網頁依 train 的 `rasterize_mode` 渲染（既有機制）。
+3. `_template_room.yaml` 加 `train_preset: room`，更新註解；物品範本不加（維持 `bilagrid_aa`）。
+4. 文件：`docs/steps/train.md`（設定組怎麼選、優先順序）、`docs/steps/train_sweep.md`（比較時會蓋過場景的設定組）、
+   `docs/data_contracts.md`（`preset_source`）、README「教室場景」。先改文件再寫程式。
+5. 在 table_001 先比較一次（決定 3，GPU 現在空著）：
+   `gs3d run train_sweep --scene table_001 --presets bilagrid_aa,room --reuse bilagrid_aa=run_20261215_141252`。
+   - 只多訓練 `room` 一組（約 6–7 小時）。
+   - 看整張 PSNR、物體區域 PSNR、不透明覆蓋率、高斯數、訓練時間，確認 `room` 會不會也讓桌面、牆變半透明。
+   - **結果只記錄為觀察**，不依 table_001 改程式或參數（使用者規則：測試資料不調參）；
+     教室最後用哪一組，等 room_001 的結果再決定。如果 `room` 明顯變透明，會回報數據，由使用者決定要不要改決定 6。
+
+**需要使用者決定**（建議值寫在前面）
+1. 場景怎麼選設定組：
+   - (a) 場景檔的 `train_preset` 鍵，優先順序如上（建議；只多一個鍵，網頁與流程不用記得加 `--set`）
+   - (b) 場景檔新增通用的 `pipeline_override`（同 `params_override`，可以覆寫 pipeline.yaml 的任何設定；
+     彈性大，但場景檔也能改到工具路徑、指令等不該每個場景不同的東西）
+   - (c) 不改程式，教室每次都加 `--set pipeline.trainer.preset=room`（網頁的流程頁要另外加欄位）
+2. `room` 的內容：
+   - (a) 照第 5.12 節決定 6 (a)：MCMC 上限 300 萬 + 雙邊網格 + 抗鋸齒；透明的風險由決定 3 的比較確認
+     （建議；先照已同意的決定做，有數據再改）
+   - (b) 改成 `bilagrid_aa` 的內容（同物品），超過 100 MB 時由 export 依重要度裁減（第 5.12 節決定 6 (b)）
+3. 在 table_001 先比較：
+   - (a) 做，用上面的 train_sweep 指令；只訓練 `room` 一組，約 6–7 小時；結果只當觀察（建議；Pi 不能用時 GPU 空著，
+     先知道 MCMC 在大場景會不會變透明，room_001 拍好時就少一個未知數）
+   - (b) 不做，驗收只用試跑（dry-run）確認指令，等 room_001 再比較
+
+**測試**（單元測試）
+- loader：
+  - 場景檔的 `train_preset` 生效；
+  - `--set pipeline.trainer.preset` 蓋過場景檔；
+  - `--set scene.train_preset` 生效；
+  - 名稱不在 presets 中時報錯，訊息指出場景檔。
+- 兩個範本都通過（既有的 `test_template_valid_after_rename`）；教室範本生效的設定組是 `room`。
+- train 試跑（假的 gsplat）：教室範本的指令是 `mcmc` 子指令，帶 `--strategy.cap-max 3000000 --use-bilateral-grid --antialiased`；
+  stats 有 `preset_source: scene`；沒有寫 `train_preset` 時 stats 不加鍵。
+- train_sweep：場景檔有 `train_preset` 時，各組照樣用各自的設定組（子行程的 `--set` 優先）。
+
+**驗收**（使用者執行；不含手動停止）
+1. `bash scripts/check.sh` 全部通過。
+2. `pytest -m parity`、`pytest -m gpu` 全部通過（box_001 不變）。
+3. `gs3d run train --scene table_001 --set scene.train_preset=room --dry-run`：
+   指令是 `mcmc` 子指令並帶上面三個參數，log 寫出設定組 `room`（來源：場景檔）。
+4. （決定 3 選 (a) 時）上面的 train_sweep 指令跑完，看比較表與對照圖。這一項只記錄結果，不是通過條件。
+
+**時間估計**：程式與文件約半天；驗收第 4 項約 6–7 小時（GPU，可以用 tmux 放著跑）。
+
+**實作說明**（2026-12-16）
+- `config/loader.py`：
+  - `_apply_scene_train_preset` 在套用 `--set` 之後、schema 驗證之前處理，所以 `--set scene.train_preset` 也算數；
+  - `--set` 有指定 `pipeline.trainer.preset`（或整個 `pipeline.trainer`、`pipeline` 區段）時不處理，與 `--set` 的順序無關；
+  - 名稱檢查放在 loader 而不是 schema：schema 的錯誤會指向 `pipeline.trainer.preset`（pipeline.yaml），
+    使用者會找錯檔案。
+- `config/schema.py`：`SceneConfig.train_preset: str | None = None`。
+- `steps/train.py`：`preset_source` 依「生效的設定組是否等於場景檔的」判斷：相同是 `scene`，不同是 `--set`。
+  `--set` 指定的設定組剛好和場景檔相同時記成 `scene`，結果一樣，所以不另外區分。
+- `pipeline.yaml` 新增 `room`；`_template_room.yaml` 加 `train_preset: room`。`box_001.yaml`、`table_001.yaml` 不改。
+- 測試：
+  - `test_config.py`：兩個範本的設定組、`test_scene_train_preset`（優先順序、場景檔、null、名稱錯誤）；
+  - `test_steps_back.py`：`test_train_room_preset_dry_run`（mcmc 子指令與參數、`preset_source`），
+    原本的試跑測試加「沒有 train_preset 時不加鍵」；
+  - `test_sweeps.py`：`test_train_sweep_overrides_scene_train_preset`。
+- 驗收第 4 項的指令加 `--set params.sweep.ref_preset=bilagrid_aa`：
+  `params.sweep.ref_preset` 預設是 `baseline`，不在這次的兩組中，會出現「基準組沒有完成，改用第一組」的警告。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

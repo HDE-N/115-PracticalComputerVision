@@ -4,6 +4,28 @@
 
 ## [未發布]
 
+### 新增（M7c：教室的訓練設定組，2026-12-16，驗收通過 2026-12-16：639 單元測試、parity 20、gpu 15、table_001 試跑；table_001 的比較待執行）
+- 細節計劃 PLAN.md 第 5.20 節（使用者：「同意，三項都照建議，開始寫 M7c」）。門檻不變；sfm 不改。
+- 場景檔新增選填鍵 `train_preset`：優先順序 `--set pipeline.trainer.preset` > 場景檔（含 `--set scene.train_preset`）
+  > `pipeline.yaml`；在載入設定時決定，名稱錯誤時訊息指出場景檔。train_sweep 的各組照樣用各自的設定組。
+- `pipeline.yaml` 新增設定組 `room`：MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒；`_template_room.yaml` 加 `train_preset: room`。
+- train 的 stats：場景檔有 `train_preset` 時加 `preset_source`（`scene` / `--set`），沒有時與原本相同。
+- 文件：docs/steps/train.md、train_sweep.md、architecture.md、data_contracts.md、README「教室場景」。
+- 修正（驗收時發現）：單元測試的 `project` fixture 會沿用本專案 pipeline.yaml 的 `deploy.target_dir`，
+  部署測試因此寫進使用者的部署資料夾；`tests/conftest.py` 改為把複製的 `target_dir` 設回 null。
+
+### 新增（M7b：教室的自動裁切框，2026-12-16，驗收通過 2026-12-16：單元測試、parity、gpu、table_001 align 的框與原本相同；room_001 待拍）
+- 細節計劃 PLAN.md 第 5.19 節（使用者：「同意，六項都照建議，開始寫 M7b」）。物品場景的框、stats、檢查圖不變；
+  align、cleanup 的做法、檢查與門檻不變。
+- 場景 `type: room` 的 `crop: auto`（`core/crop.py` 的 `auto_crop_room`）：x、z = 全部稀疏點的 0.5–99.5 百分位
+  外擴 0.10 m；高度上限 = 框內點 y 的 99.5 百分位 + 0.10 m；底面固定板面下 0.05 m；稀疏點 < 1,000 時報錯。
+  stats 的 `crop_auto` 記 `method: room`、框外點數、框比相機範圍多出的距離（`reach_m`）。
+- `params.yaml` 的 `crop_auto` 新增 `room_xz_percentile`、`room_y_percentile`、`room_margin_m`、`room_y_min_m`、
+  `room_min_points`（schema 檢查百分位範圍、底面 < 0）。
+- `steps/_runs.py` 的 `crop_of`、`auto_crop_of_points` 依場景類型分開；align、train、train_sweep、cleanup、dense 傳入 `type`。
+- `align_check.jpg`：框超出相機與板子的範圍時，圖的範圍擴大到包含框；寬度 > 3 m 時比例尺 1 m（否則 10 cm）。
+- 文件：docs/steps/align.md、cleanup.md、data_contracts.md、README「教室場景」、`_template_room.yaml` 的註解。
+
 ### 新增（M8d：部署到 GitHub Pages，2026-12-16，驗收通過 2026-12-16：627 單元測試，table_001 部署到測試資料夾，網頁部署頁由使用者確認；push 到 GitHub 待建立儲存庫）
 - 細節計劃 PLAN.md 第 5.18 節（使用者：「同意，六項都照建議，開始寫 M8d」）；從 M7e 提前。不改任何步驟的計算、檢查與門檻。
 - `gs3d deploy --scene S [--run R] [--dry-run]`：把 export run 的 `site/` 複製到 `deploy.target_dir/<場景>/`
