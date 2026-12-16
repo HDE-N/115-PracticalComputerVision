@@ -28,7 +28,8 @@ GPU：訓練由各組子行程的 gsplat 執行；比較階段以 gsplat 在 GPU
      steps/_runs.py（views_of_train、read_test_list：M6b、render_mode_of；crop_of、describe_crop：crop: auto，M6c）、
      steps/_sweep.py（設定組、子行程、以 pid 找 run、接續）
   ③ 自行撰寫（原資料夾撰寫）：設定組排程、接續 / 沿用、共同遮罩（交集）的物體區域 PSNR 與覆蓋率、
-     顏色校正比較、多尺度比較、比較表與對照圖；M6c（2026-12-13）：crop: auto 由基準組的 align run 計算
+     顏色校正比較、多尺度比較、比較表與對照圖；M6c（2026-12-13）：crop: auto 由基準組的 align run 計算；
+     M7b（2026-12-16）：crop_of 傳入場景 type（room 用教室的自動裁切框）
 """
 
 from __future__ import annotations
@@ -390,7 +391,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         ctx.check("物體區域比較", False, f"基準組 {ref} 的 stats.json 沒有 input_run（align run）", warn_only=True)
     else:
         if crop == "auto":                               # M6c：由基準組使用的 align run 計算
-            crop, crop_auto = crop_of(crop, ctx.upstream("align", primary=False, ref=ref_s9), cfg.params.crop_auto)
+            crop, crop_auto = crop_of(crop, ctx.upstream("align", primary=False, ref=ref_s9), cfg.params.crop_auto,
+                                      str(ctx.config["scene"].get("type", "object")))   # 教室另一種做法（M7b）
             log.info(describe_crop(crop, crop_auto))
         roi, mask_ratio, modes = compare_roi(ctx, P, crop, runs, comparable, ref, ref_s9, scales)
 

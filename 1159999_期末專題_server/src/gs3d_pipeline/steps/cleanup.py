@@ -21,7 +21,8 @@ GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失�
      runtime（StepContext、save_csv）
   ③ 自行撰寫（原資料夾撰寫）：過濾流程、SOR 尺寸保護、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
      裁切邊界檢查、裁切框下方診斷；M6c（2026-12-13）：crop: auto 由 train 使用的 align run 計算，stats 記 crop_auto；
-     M6e（2026-12-16）：「清理後高斯數」標為必要條件（required）
+     M6e（2026-12-16）：「清理後高斯數」標為必要條件（required）；
+     M7b（2026-12-16）：crop_of 傳入場景 type（room 用教室的自動裁切框）
 """
 
 from __future__ import annotations
@@ -58,7 +59,9 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     s9 = ctx.upstream("align", primary=False, ref=s10.get("input_run"))   # train 使用的 align run
     rmode = render_mode_of(up)                        # 與 train 相同的光柵化模式（classic / antialiased）
     log.info(f"train 使用的 align：{ctx.paths.rel(s9)}；渲染模式 {rmode}（同 train）")
-    crop, crop_info = crop_of(ctx.config["scene"]["crop"], s9, cfg.params.crop_auto)   # crop: auto 由 s9 計算（M6c）
+    scene_cfg = ctx.config["scene"]
+    crop, crop_info = crop_of(scene_cfg["crop"], s9, cfg.params.crop_auto,   # crop: auto 由 s9 計算（M6c）
+                              str(scene_cfg.get("type", "object")))           # 教室另一種做法（M7b）
     if crop_info["source"] == "auto":
         log.info(describe_crop(crop, crop_info))
     with ctx.stage("讀取 PLY"):

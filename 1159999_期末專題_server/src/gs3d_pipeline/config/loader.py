@@ -10,7 +10,8 @@
   ① PyYAML safe_load；pydantic ValidationError
   ② deep_merge、apply_overrides、load_configs 的規則移植自原資料夾 common/core/io_utils.py
   ③ 自行撰寫（場景名稱檢查、錯誤訊息格式、來源與雜湊）；
-     M8c（2026-12-16）：load_config 的 scene_text、parse_yaml_text（驗證網頁上還沒存檔的場景檔）
+     M8c（2026-12-16）：load_config 的 scene_text、parse_yaml_text（驗證網頁上還沒存檔的場景檔）；
+     M7c（2026-12-16）：場景檔的 train_preset → pipeline.trainer.preset（--set pipeline.trainer.preset 優先）
 """
 
 from __future__ import annotations
@@ -162,6 +163,34 @@ def format_validation_error(err: ValidationError, origins: Mapping[str, str], ha
 
 
 # ---------------------------------------------------------------- 主函式
+def _sets_trainer_preset(overrides: Sequence[str]) -> bool:
+    """--set 是否指定了 pipeline.trainer.preset（或整個 pipeline.trainer / pipeline 區段）。"""
+    for item in overrides:
+        parts = [p for p in item.split("=", 1)[0].strip().split(".") if p]
+        if parts and parts == ["pipeline", "trainer", "preset"][:len(parts)]:
+            return True
+    return False
+
+
+def _apply_scene_train_preset(raw: dict[str, Any], overrides: Sequence[str], scene_file: str) -> None:
+    """場景檔的 train_preset（M7c）→ pipeline.trainer.preset。
+
+    優先順序：--set pipeline.trainer.preset（手動、train_sweep 的每一組）> 場景檔的 train_preset
+    （含 --set scene.train_preset）> pipeline.yaml。在 schema 驗證前處理，下游都看到同一個生效的設定組。
+    """
+    name = (raw.get("scene") or {}).get("train_preset")
+    if name is None or not isinstance(name, str) or _sets_trainer_preset(overrides):
+        return                                   # 非字串時由 schema 報型別錯誤
+    trainer = (raw.get("pipeline") or {}).get("trainer")
+    if not isinstance(trainer, dict):
+        return                                   # pipeline.yaml 本身的錯誤由 schema 報
+    presets = trainer.get("presets") or {}
+    if name not in presets:
+        raise ConfigError(f"{scene_file} 的 train_preset {name!r} 不在 pipeline.yaml 的 trainer.presets 中"
+                          f"（可用：{', '.join(presets) or '無'}）")
+    trainer["preset"] = name
+
+
 def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequence[str] = (),
                 scene_text: str | None = None) -> LoadedConfig:
     """scene_text（M8c）：以這段文字代替 configs/scenes/<scene>.yaml 的內容。
@@ -200,6 +229,8 @@ def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequen
             raise ConfigError(f"{sp.name} 的 params_override 必須是鍵值對")
         raw["params"] = deep_merge(raw["params"], override)
     applied = apply_overrides(raw, list(overrides))
+    if scene:
+        _apply_scene_train_preset(raw, overrides, scene_path(paths, scene).name)
     try:
         model = Gs3dConfig.model_validate(raw)
     except ValidationError as e:

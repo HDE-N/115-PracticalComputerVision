@@ -22,7 +22,8 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
      影像清單存為 input_images.csv 給 train；
      M6d（2026-12-15）：多段錄影時 stats 列出各段在模型中的張數；
      M6e（2026-12-16）：自動裁切框的 x、z 用相機位置（steps/_runs.py 的 camera_centers）；
-     「三角化角點數」標為必要條件（required，流程中未過時停止）
+     「三角化角點數」標為必要條件（required，流程中未過時停止）；
+     M7b（2026-12-16）：自動裁切框依場景 type（room 用教室的做法）；align_check 圖的範圍包含教室的框
 """
 
 from __future__ import annotations
@@ -271,7 +272,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         pts_w = np.array([p.xyz for p in aligned.points.values()], float).reshape(-1, 3)
         try:
             crop_box, crop_info = auto_crop_of_points(pts_w, cfg.params.crop_auto, "本次 align",
-                                                      camera_centers(aligned))
+                                                      camera_centers(aligned), scene.type)   # 教室：M7b
         except InputError as e:
             crop_box = None
             ctx.warn(f"{e}（align 照常輸出；之後用到 crop 的步驟會停止）")

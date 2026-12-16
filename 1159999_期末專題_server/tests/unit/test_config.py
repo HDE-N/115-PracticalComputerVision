@@ -5,7 +5,8 @@
 
 程式來源：
   ① pytest；Python 標準函式庫 shutil
-  ③ 自行撰寫
+  ③ 自行撰寫；M7b（2026-12-16）：params.crop_auto 教室鍵（room_*）的錯誤訊息；
+     M7c（2026-12-16）：場景檔的 train_preset 與優先順序
 """
 
 from __future__ import annotations
@@ -82,8 +83,31 @@ def test_template_valid_after_rename(project: ProjectPaths, template: str, kind:
     assert cfg.model.scene is not None and cfg.model.scene.type == kind
     assert cfg.model.params.evaluate.table_y_m is None          # M6a：範本不覆寫，由板子厚度推得
     assert cfg.model.params.train.max_minutes_warn_only is True     # 兩個範本都是錄影場景的訓練設定
+    if kind == "room":                                              # M7c：教室範本選用設定組 room
+        assert cfg.model.scene.train_preset == "room" and cfg.model.pipeline.trainer.preset == "room"
+    else:
+        assert cfg.model.scene.train_preset is None
     with pytest.raises(ConfigError, match="必須等於檔名"):
         load_config(project, template)
+
+
+def test_scene_train_preset(project: ProjectPaths) -> None:
+    """M7c：場景檔的 train_preset；--set pipeline.trainer.preset 優先（不論 --set 的順序）。"""
+    default = load_config(project, SCENE).model.pipeline.trainer.preset
+    assert default != "room"
+    cfg = load_config(project, SCENE, ["scene.train_preset=room"])
+    assert cfg.model.pipeline.trainer.preset == "room" and cfg.data["pipeline"]["trainer"]["preset"] == "room"
+    for sets in (["scene.train_preset=room", "pipeline.trainer.preset=mcmc"],
+                 ["pipeline.trainer.preset=mcmc", "scene.train_preset=room"]):
+        assert load_config(project, SCENE, sets).model.pipeline.trainer.preset == "mcmc"
+    data = read_yaml(scene_path(project, SCENE))                    # 寫在場景檔裡
+    data["train_preset"] = "room"
+    write_yaml(scene_path(project, SCENE), data)
+    assert load_config(project, SCENE).model.pipeline.trainer.preset == "room"
+    assert load_config(project, SCENE, ["scene.train_preset=null"]).model.pipeline.trainer.preset == default
+    with pytest.raises(ConfigError, match="train_preset 'nope' 不在") as e:
+        load_config(project, SCENE, ["scene.train_preset=nope"])
+    assert f"{SCENE}.yaml" in str(e.value) and "room" in str(e.value)
 
 
 def test_set_overrides(project: ProjectPaths) -> None:
@@ -170,6 +194,8 @@ def test_cross_and_range_checks(project: ProjectPaths, over: str, msg: str) -> N
     (["params.crop_auto.xz_percentile=[99, 1]"], "xz_percentile"),
     (["params.crop_auto.y_min_m=0.01"], "y_min_m < 0"),
     (["params.crop_auto.max_height_m=0.005"], "table_band_m < max_height_m"),
+    (["params.crop_auto.room_xz_percentile=[99, 1]"], "room_xz_percentile"),          # M7b
+    (["params.crop_auto.room_y_min_m=0.01"], "room_y_min_m"),
     (["scene.measured.objects=[{name: a, dims_mm: [1, 2, 3]}]"], "只能擇一"),
     (["scene.measured.objects=[]"], "空清單"),
     (["scene.measured.object_dims_mm=null", "scene.measured.objects=[{name: a, dims_mm: [1, 2, 3]}, "

@@ -5,8 +5,8 @@
 # 以 _ 開頭的檔案是範本：gs3d config check --all 不會檢查它（name 還沒改，直接載入會報錯）。
 #
 # 教室專用的處理分階段加入（PLAN.md 第 5.12 節），完成前用物品場景的做法：
-#   M7b 教室的自動裁切框（稀疏點百分位）；M7c 訓練設定組 room；M7d 房間尺寸、平面圖；M7e 網頁走動模式、部署。
-#   M7b 完成前 crop: auto 仍是物品的做法（相機位置範圍內縮），會把教室切掉：測試資料拍好後先跑到 align 即可。
+#   M7b 教室的自動裁切框（稀疏點百分位）；M7c 訓練設定組 room（train_preset）；M7d 房間尺寸、平面圖；M7e 網頁走動模式。
+#   M7d 完成前 evaluate 量的是「物體」，對教室沒有意義（只會有警告）。
 
 name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
 type: room                    # object（物體）| room（教室）| outdoor（建築外觀）；room 時 sfm 依時間配對（M6b）
@@ -18,7 +18,8 @@ align:                        # 尺度與座標對齊：ChArUco 板平放在地�
   mode: charuco
   origin: board_center        # 原點在板子中心；板子的邊與牆平行時，x、z 軸就與牆平行
 
-crop: auto                    # 自動裁切框（M7b 起為教室的做法）；框畫在 align_check.jpg、cleanup_check.jpg，請確認有包住整間教室
+crop: auto                    # 自動裁切框（type: room 時為教室的做法，M7b：全部稀疏點的 0.5–99.5 百分位外擴 0.1 m）；
+                              # 框畫在 align_check.jpg、cleanup_check.jpg，請確認有包住整間教室（窗外的點撐大框時改手填）
 # 也可以手填方框（對齊後座標，公尺；用捲尺量教室後填入，各邊外擴約 0.1 m），例：
 #   crop:
 #     min: [-5.0, -0.05, -4.0]
@@ -26,6 +27,9 @@ crop: auto                    # 自動裁切框（M7b 起為教室的做法）�
 
 measured:
   object_dims_mm: null        # 教室不量物體；房間長寬高的欄位在 M7d 加入
+
+train_preset: room            # 訓練設定組（M7c）：pipeline.yaml trainer.presets 的 room（MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒）；
+                              # 省略 = pipeline.yaml 的 trainer.preset；--set pipeline.trainer.preset=… 優先於這裡
 
 params_override:              # 覆寫 params.yaml（只寫和預設不同的項目）
   sfm:

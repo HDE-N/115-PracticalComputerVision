@@ -43,6 +43,21 @@ train 的模型含整個房間的背景與漂浮雜點。依場景的 `crop` 只
 gs3d run cleanup --scene box_001 --set scene.crop=auto --no-latest      # 不改場景檔，試用自動裁切框
 ```
 
+### 教室的 `crop: auto`（M7b，2026-12-16，PLAN.md 第 5.19 節）
+
+場景檔 `type: room` 時改用教室的做法（`core/crop.py` 的 `auto_crop_room`）；`object`、`outdoor` 照上面的做法，框與紀錄不變。
+教室的相機在房間中間，牆、桌椅、天花板都在相機範圍外面，所以不用相機範圍，也不需要地板上的點：
+
+1. x、z：align 後**全部**稀疏點的 `room_xz_percentile`（0.5、99.5）百分位，各邊外擴 `room_margin_m`（0.10 m）。
+   窗外零星的點（對面的大樓、樹）不會撐大框。
+2. 高度上限：x、z 在範圍內的點，y 的 `room_y_percentile`（99.5）百分位 + `room_margin_m`（天花板、燈都包進去）。
+3. 底面：`room_y_min_m`（−0.05 m，板面下 5 cm；地板在板面下約一個板厚 2.4 mm）。地板反光造成的「地板下方的點」不影響。
+4. 稀疏點少於 `room_min_points`（1,000）時停止（結束碼 1；align 只警告），請改用手填方框。
+
+- 計算紀錄另有 `method: room`、框外的點數、相機範圍，以及框比相機範圍各邊多出幾公尺（`reach_m`）。
+  多出很多（例：某一邊 > 6 m）通常是窗外的點撐大了框：看 `align_check.jpg`，必要時改手填方框（用捲尺量教室，各邊外擴約 0.1 m）。
+- 清理的做法與參數不變（M7b 決定 6）；room_001 的結果出來後再看要不要另訂。
+
 ## 上游
 
 - train 的 run（預設 latest）：`point_cloud.ply`、stats.json 的 `input_run`（align run）、`test_every`、`psnr`、`rasterize_mode`。
@@ -72,6 +87,8 @@ stats.json 的鍵（同原版）：
 - `crop_auto`（只有 `crop: auto` 時才有；M6c）：`source, align_run, n_points, n_table, n_above, n_above_max_height,
   height_percentile_m`；M6e 起另有 `xz_source`（`cameras` 或 `table`）、`n_cameras`、`camera_inset_m`、
   `camera_xz_range{min,max}`（[x, z]）。`crop` 是實際使用的框。
+  教室（`type: room`，M7b）：`source, align_run, method: room, n_points, xz_percentile, y_percentile, margin_m, y_min_m,
+  n_outside_xz, n_cameras, camera_xz_range{min,max}, reach_m{x_min,x_max,z_min,z_max}`（框比相機範圍各邊多出的公尺）。
 
 ## 檢查
 

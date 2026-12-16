@@ -10,7 +10,9 @@
 程式來源：
   ① pytest；NumPy；OpenCV（cv2.imencode 產生合成影像）
   ③ 自行撰寫；M6d（2026-12-15）：多段錄影各段各自整段留出；
-     M6e（2026-12-16）：evaluate 的錄影摘要、多段 ingest 的追溯、流程自動採用的文字；camera_centers
+     M6e（2026-12-16）：evaluate 的錄影摘要、多段 ingest 的追溯、流程自動採用的文字；camera_centers；
+     M7b（2026-12-16）：教室（type: room）的 crop: auto；
+     M7c（2026-12-16）：場景檔的 train_preset（教室的設定組 room）
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import pytest
 
 from conftest import BOARD, REPO_ROOT, SCENE
 from gs3d_pipeline.cli import main
+from gs3d_pipeline.config.loader import load_config
 from gs3d_pipeline.config.schema import VideoHoldoutParams
 from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, read_model_bin, write_model, write_model_bin
 from gs3d_pipeline.core.gs_ply import SH_C0, Gaussians, read_ply, write_ply
@@ -113,6 +116,22 @@ def _table_sparse(rng: np.random.Generator) -> np.ndarray:
 def _small_box_points(rng: np.random.Generator, n: int, center_z: float) -> np.ndarray:
     """小盒子（長 80、寬 60、高 52 mm），體積內均勻分布。"""
     return np.c_[rng.uniform(-0.04, 0.04, n), rng.uniform(0.0, 0.052, n), rng.uniform(-0.03, 0.03, n) + center_z]
+
+
+def _classroom_sparse(rng: np.random.Generator) -> np.ndarray:
+    """教室的 crop: auto（M7b）用的稀疏點：牆 x = ±2.0、z = ±1.5（高 0～2.5 m）+ 天花板 y = 2.5 + 桌面 y = 0.7。
+
+    共 2200 點；教室的自動裁切框 = x ±2.1、z ±1.6、y −0.05～2.6 m（牆上的點佔 18%，百分位正好落在牆上）。
+    """
+    def wall_x(x: float) -> np.ndarray:
+        return np.c_[np.full(400, x), rng.uniform(0.0, 2.5, 400), rng.uniform(-1.5, 1.5, 400)]
+
+    def wall_z(z: float) -> np.ndarray:
+        return np.c_[rng.uniform(-2.0, 2.0, 400), rng.uniform(0.0, 2.5, 400), np.full(400, z)]
+
+    ceiling = np.c_[rng.uniform(-2.0, 2.0, 300), np.full(300, 2.5), rng.uniform(-1.5, 1.5, 300)]
+    desks = np.c_[rng.uniform(-1.8, 1.8, 300), np.full(300, 0.7), rng.uniform(-1.3, 1.3, 300)]
+    return np.vstack([wall_x(-2.0), wall_x(2.0), wall_z(-1.5), wall_z(1.5), ceiling, desks])
 
 
 # ---------------------------------------------------------------- 合成的上游 run
@@ -313,6 +332,24 @@ def test_train_dry_run_needs_no_gpu(project: ProjectPaths, fake_gsplat: Path, mo
     assert st["dry_run"] is True and cmd == st["command"] and cmd[-2:] == ["--steps-scaler", "2"]
     assert (st["preset"], st["max_steps_effective"], st["data_factor"]) == ("long", 20, 1)
     assert not (run / "gsplat").exists() and not (run / "logs" / "gsplat_train.log").exists()
+    assert "preset_source" not in st                    # 場景檔沒有 train_preset 時不加鍵（M7c）
+
+
+def test_train_room_preset_dry_run(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7c：場景檔的 train_preset: room → gsplat 的 mcmc 子指令 + 上限 300 萬 + 雙邊網格 + 抗鋸齒；--set 優先。"""
+    _align_run(project)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat, "--dry-run", "--set", "scene.train_preset=room")) == 0
+    st = read_json(_last_run(project, "train") / "stats.json")
+    cmd = st["command"]
+    script = next(i for i, a in enumerate(cmd) if a.endswith("simple_trainer.py"))
+    assert cmd[script + 1] == "mcmc" and (st["preset"], st["strategy"]) == ("room", "mcmc")
+    assert " --strategy.cap-max 3000000 --use-bilateral-grid --antialiased" in " ".join(cmd)
+    assert st["preset_source"] == "scene"
+    assert main(_train_args(project, fake_gsplat, "--dry-run", "--set", "scene.train_preset=room",
+                            "--set", "pipeline.trainer.preset=long")) == 0
+    st = read_json(_last_run(project, "train") / "stats.json")
+    assert (st["preset"], st["preset_source"]) == ("long", "--set") and "mcmc" not in st["command"]
 
 
 def test_train_help_mismatch_stops(project: ProjectPaths, fake_gsplat: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -602,6 +639,36 @@ def test_cleanup_crop_auto_without_table_points(project: ProjectPaths, monkeypat
     assert main([*_g(project), "run", "cleanup", "--scene", SCENE, "--set", "scene.crop=auto"]) == 1
     err = read_json(_last_run(project, "cleanup") / "manifest.json")["error"]
     assert "crop: auto 無法計算" in err and align.name in err and "手填方框" in err
+
+
+def test_cleanup_crop_auto_room(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7b：type: room 的 crop: auto 用教室的做法（全部稀疏點的百分位），框包住整間教室。"""
+    _no_gpu(monkeypatch, "cleanup")
+    align = _align_run(project, pts=_classroom_sparse(np.random.default_rng(9)))
+    _train_run(project, align, _dirty_model(np.random.default_rng(5)))
+    assert main([*_g(project), "run", "cleanup", "--scene", SCENE, "--set", "scene.crop=auto",
+                 "--set", "scene.type=room", "--set", "params.cleanup.knn_verify_samples=0"]) == 0
+    st = read_json(_latest(project, "cleanup") / "stats.json")
+    ca = st["crop_auto"]
+    assert ca["source"] == "auto" and ca["method"] == "room" and ca["align_run"] == align.name
+    assert ca["n_points"] == 2200 and "reach_m" in ca
+    np.testing.assert_allclose(st["crop"]["min"], [-2.1, -0.05, -1.6], atol=1e-9)
+    np.testing.assert_allclose(st["crop"]["max"], [2.1, 2.6, 1.6], atol=1e-9)
+
+
+def test_auto_crop_of_points_scene_type(project: ProjectPaths) -> None:
+    """M7b：auto_crop_of_points 依 scene_type 選做法；教室的點用物品的做法會因桌面點不足而失敗。"""
+    P = load_config(project, SCENE).model.params.crop_auto
+    pts = _classroom_sparse(np.random.default_rng(3))
+    crop, info = _runs.auto_crop_of_points(pts, P, "測試", scene_type="room")
+    assert info["source"] == "auto" and info["method"] == "room" and "reach_m" not in info
+    np.testing.assert_allclose(crop["max"], [2.1, 2.6, 1.6], atol=1e-9)
+    text = _runs.describe_crop(crop, info)
+    assert "教室" in text and "0.5–99.5" in text and "2200" in text
+    with pytest.raises(InputError, match="桌面附近"):
+        _runs.auto_crop_of_points(pts, P, "測試", scene_type="object")
+    with pytest.raises(InputError, match="只有 10 個"):
+        _runs.auto_crop_of_points(pts[:10], P, "測試", scene_type="room")
 
 
 # ---------------------------------------------------------------- evaluate

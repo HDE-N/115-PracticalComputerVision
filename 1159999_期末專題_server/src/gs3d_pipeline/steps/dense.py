@@ -28,7 +28,8 @@ GPU：patch_match_stereo（COLMAP CUDA，沒有 CPU 版）、3DGS ↔ 稠密點�
      runtime（StepContext、save_csv、format_cmd）
   ③ 自行撰寫（原資料夾撰寫）：流程與進度、裁切、板子平面與桌面高度檢查、3DGS ↔ 稠密點距離統計、檢查圖；
      本專案：--dry-run（commands.txt）；M6c（2026-12-13）：crop: auto 由 align run 計算；
-     M6b（2026-12-13）：train_run_for，同一個 align run 的 train run 有測試清單時依清單取測試視角
+     M6b（2026-12-13）：train_run_for，同一個 align run 的 train run 有測試清單時依清單取測試視角；
+     M7b（2026-12-16）：crop_of 傳入場景 type（room 用教室的自動裁切框）
 """
 
 from __future__ import annotations
@@ -152,7 +153,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     ds = s9 / s9st.get("dataset_dir", "dataset")
     if not (ds / "images").is_dir() or not (ds / "sparse" / "0").is_dir():
         raise InputError(f"{ctx.paths.rel(ds)} 沒有 images/ 或 sparse/0/（align 的 dataset/）")
-    crop, crop_info = crop_of(scene_cfg["crop"], s9, cfg.params.crop_auto)   # crop: auto 由 s9 計算（M6c）
+    crop, crop_info = crop_of(scene_cfg["crop"], s9, cfg.params.crop_auto,   # crop: auto 由 s9 計算（M6c）
+                              str(scene_cfg.get("type", "object")))           # 教室另一種做法（M7b）
     if crop_info["source"] == "auto":
         log.info(describe_crop(crop, crop_info))
     has_gpu = cuda_available()

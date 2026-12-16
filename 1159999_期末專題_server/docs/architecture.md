@@ -43,6 +43,7 @@ preprocess 之後的步驟依影像清單 `images.csv`（`core/image_table.py`�
 2. `config.load_config()`：
    - 讀 `configs/` 的 yaml。
    - 合併場景的 `params_override`，再套用 `--set`。
+   - 場景檔有 `train_preset`（M7c）而且 `--set` 沒有指定 `pipeline.trainer.preset` 時，以它作為 `pipeline.trainer.preset`。
    - 以 schema 驗證。失敗時結束碼 1，訊息會指出鍵的路徑。
 3. `StepContext.create()`：
    - 建立 `workspace/runs/<NN_步驟>/<場景>/run_YYYYMMDD_HHMMSS/`。

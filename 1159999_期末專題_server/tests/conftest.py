@@ -11,14 +11,15 @@
   子資料夾不另放 conftest.py：測試以 `from conftest import …` 取用共用常數，同名模組會互相覆蓋。
 
 程式來源：
-  ① pytest（fixture、monkeypatch）；Python 標準函式庫 shutil
-  ③ 自行撰寫
+  ① pytest（fixture、monkeypatch）；Python 標準函式庫 shutil、re
+  ③ 自行撰寫；M7c 驗收（2026-12-16）：複製的 pipeline.yaml 的 deploy.target_dir 改回 null
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -35,9 +36,22 @@ REAL_CONFIGS = REPO_ROOT / "configs"
 BOX001_RIG = REAL_CONFIGS / "rig_history" / "rig_20261202.yaml"
 
 
+def _unset_deploy_target(pipeline_yaml: Path) -> None:
+    """複製來的 pipeline.yaml 的 deploy.target_dir 改回 null：測試不可寫入使用者真正的部署資料夾。
+
+    本專案的 pipeline.yaml 設了 target_dir（M8d 驗收的 ~/gs3d-pages-test）時，部署測試會寫進那裡
+    （2026-12-16 M7b / M7c 驗收時發生）。需要目標的測試自己把 `  target_dir: null` 換成 tmp_path。
+    """
+    text = pipeline_yaml.read_text(encoding="utf-8")
+    new = re.sub(r"(?m)^  target_dir: .*$", "  target_dir: null   # 單元測試：不用本專案的設定", text, count=1)
+    assert new.count("  target_dir: null") == 1, "pipeline.yaml 沒有 deploy.target_dir"
+    pipeline_yaml.write_text(new, encoding="utf-8")
+
+
 def copy_parity_configs(dst: Path) -> None:
     """parity 測試用：複製本專案的 configs/ 到 dst，rig.yaml 換成 box_001 拍攝時的標定（BOX001_RIG）。"""
     shutil.copytree(REAL_CONFIGS, dst)
+    _unset_deploy_target(dst / "pipeline.yaml")
     shutil.copy2(BOX001_RIG, dst / "rig.yaml")
 
 BOARD = {
@@ -86,6 +100,7 @@ def project(tmp_path: Path) -> ProjectPaths:
     (cdir / "scenes").mkdir(parents=True)
     for name in ("pipeline.yaml", "params.yaml"):
         shutil.copy(REAL_CONFIGS / name, cdir / name)
+    _unset_deploy_target(cdir / "pipeline.yaml")
     for p in (REAL_CONFIGS / "scenes").glob("_template*.yaml"):     # 範本照實際的複製；場景只有合成的 SCENE
         shutil.copy(p, cdir / "scenes" / p.name)
     write_yaml(cdir / "scenes" / f"{SCENE}.yaml", UNIT_SCENE)

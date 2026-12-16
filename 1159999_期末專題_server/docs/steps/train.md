@@ -15,6 +15,17 @@ gs3d run train --scene box_001 --set pipeline.trainer.data_factor=2   # 影像�
 - 指令加 `--no-normalize-world-space`：高斯留在 align 的公尺座標，之後的步驟直接使用。
 - 以測試視角（依攤平後的檔名排序，每 `test_every` 張取 1 張，同 gsplat）的 PSNR / SSIM / LPIPS 驗收。
 - 設定組（`pipeline.trainer.preset`）：可指定策略（default / mcmc）、額外參數、`steps_scaler`（`--steps-scaler`，步數與增密排程一起乘上倍率）。
+- 場景檔的設定組（M7c）：場景檔可以寫 `train_preset: <名稱>`（教室範本是 `room`）。優先順序：
+  1. `--set pipeline.trainer.preset=…`（手動指定；train_sweep 每一組也是這樣指定）；
+  2. 場景檔的 `train_preset`（也可以 `--set scene.train_preset=…`）；
+  3. `pipeline.yaml` 的 `trainer.preset`（目前 `bilagrid_aa`）。
+  - 在載入設定時決定（`config/loader.py`），config_used.yaml 的 `pipeline.trainer.preset` 就是實際用的設定組。
+  - 名稱不在 `pipeline.yaml` 的 `trainer.presets` 中時，結束碼 1，訊息指出場景檔。
+- 教室的設定組 `room`（M7c，PLAN.md 第 5.12 節決定 6、第 5.20 節）：3DGS as MCMC（上限 300 萬顆）+ 雙邊網格 + 抗鋸齒。
+  - 300 萬顆 × 32 bytes ≈ 96 MB，export 不用裁減。
+  - gsplat 的 `mcmc` 子指令自動帶入 `init_opa 0.5`、`init_scale 0.1`、`opacity_reg 0.01`、`scale_reg 0.01`。
+  - 已知風險：box_001 的比較（原資料夾 HQ_PLAN.md）中，MCMC 讓裁切後的桌面變半透明（不透明覆蓋率 18.6% vs bilagrid 48.1%）。
+    教室最後用哪一組，等 room_001 的結果再決定。
 - 測試清單寫成 `test_views.txt`（M6b，每行一個 COLMAP 影像名稱）。cleanup、export、train_sweep、dense 依這份清單取測試視角
   （`steps/_runs.views_of_train`）；沒有這個檔的 run（匯入的原版 run、M6b 之前的 run）依 `test_every` 重算，結果相同。
 
@@ -80,13 +91,15 @@ stats.json 的鍵（同原版）：
 - （`crop: auto`，M6c）`crop, crop_auto`：由 align run 算出的自動裁切框（訓練前先算，算不出來時結束碼 1、不開始訓練）；
   只用在 `in_crop_ratio` 與 `gaussians_check.jpg`。手填方框時沒有這兩個鍵。
 - `test_views`（M6b）：`"test_views.txt"`。
+- （場景檔有 `train_preset` 時，M7c）`preset_source`：`scene`（用了場景檔的設定組）或 `--set`
+  （被 `--set pipeline.trainer.preset` 蓋過）。場景檔沒有這個鍵時不加（box_001 的 parity 比對鍵名）。
 - （錄影模式，M6b）`mode: "video", holdout`：整段留出的設定與結果
   （`every_s, length_s, offset_s, guard_s, n_images, n_no_time, n_windows, duration_s, n_test_in_windows, n_guard, n_train, applied`；
   套用時另有 `n_test, n_dropped, dropped, test_every, windows`）。
 - （步數放大時，M6b）`steps_auto`：`steps_per_image, n_train, max_steps_scaler, preset_scaler`。
 - `dataset_dir` 相對於工作區（原版相對於原資料夾根目錄）。
 - `--dry-run` 時為 `input_run, dry_run: true, command, preset, strategy, max_steps_effective, data_factor, test_every`；
-  錄影模式另加 `holdout`。
+  錄影模式另加 `holdout`；場景檔有 `train_preset` 時另加 `preset_source`（M7c）。
 
 `rasterize_mode`：gsplat `cfg.yml` 的 `antialiased: true` → `antialiased`，否則 `classic`。cleanup、export、網頁都依此選擇渲染模式。
 

@@ -2,7 +2,9 @@
 
 程式來源：
   ① pytest；NumPy
-  ③ 自行撰寫；M6e（2026-12-16）：x、z 用相機位置的範圍向內縮
+  ③ 自行撰寫；M6e（2026-12-16）：x、z 用相機位置的範圍向內縮；
+     M7b（2026-12-16）：教室的 auto_crop_room（合成的 8 × 6 × 3 m 教室、窗外的點、地板下方的反光點）；
+     core/plots.py draw_align_check 的範圍包含教室的框（物品的框不改變範圍）
 """
 
 from __future__ import annotations
@@ -12,7 +14,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from gs3d_pipeline.core.crop import auto_crop
+from gs3d_pipeline.core.colmap_model import Camera, Image, Model
+from gs3d_pipeline.core.crop import auto_crop, auto_crop_room
+from gs3d_pipeline.core.plots import draw_align_check
 
 P: dict[str, Any] = {"table_band_m": 0.01, "min_table_points": 200, "xz_percentile": (1.0, 99.0), "xz_margin_m": 0.05,
                      "max_height_m": 1.0, "height_percentile": 99.0, "height_margin_m": 0.05, "y_min_m": -0.03}
@@ -93,3 +97,106 @@ def test_auto_crop_needs_table_points() -> None:
         auto_crop(pts, **P)
     with pytest.raises(ValueError, match="只有 0 個"):
         auto_crop(np.zeros((0, 3)), **P)
+
+
+# ---------------------------------------------------------------- 教室（M7b）
+ROOM: dict[str, Any] = {"xz_percentile": (0.5, 99.5), "y_percentile": 99.5, "margin_m": 0.10, "y_min_m": -0.05,
+                        "min_points": 1000}
+N_WINDOW = 20                                   # 窗外的點：約全部的 0.3%
+
+
+def _classroom(rng: np.random.Generator, n_window: int = N_WINDOW) -> np.ndarray:
+    """8 × 6 × 3 m 的教室：牆 x = ±4、z = ±3，地板 y ≈ −2.4 mm，天花板 y = 3，桌面 y 0.7–0.75；
+    窗外的點（對面的大樓）在 x = 9–19 m、y 0–10 m。地板下方有反光造成的點（y −0.5）。"""
+    walls_x = np.c_[rng.choice([-4.0, 4.0], 2000), rng.uniform(0, 3, 2000), rng.uniform(-3, 3, 2000)]
+    walls_z = np.c_[rng.uniform(-4, 4, 2000), rng.uniform(0, 3, 2000), rng.choice([-3.0, 3.0], 2000)]
+    floor = np.c_[rng.uniform(-4, 4, 300), rng.normal(-0.0024, 0.002, 300), rng.uniform(-3, 3, 300)]
+    mirror = np.c_[rng.uniform(-1, 1, 50), np.full(50, -0.5), rng.uniform(-1, 1, 50)]
+    ceiling = np.c_[rng.uniform(-4, 4, 800), np.full(800, 3.0), rng.uniform(-3, 3, 800)]
+    desks = np.c_[rng.uniform(-3, 3, 1500), rng.uniform(0.7, 0.75, 1500), rng.uniform(-2, 2, 1500)]
+    window = np.c_[rng.uniform(9, 19, n_window), rng.uniform(0, 10, n_window), rng.uniform(-3, 3, n_window)]
+    return np.vstack([walls_x, walls_z, floor, mirror, ceiling, desks, window])
+
+
+def test_room_crop_wraps_classroom() -> None:
+    pts = _classroom(np.random.default_rng(0))
+    cams = _ring(n=40, radius=1.5, height=1.2)
+    crop, info = auto_crop_room(pts, **ROOM, cameras=cams)
+    # 牆、天花板外擴 0.10 m；窗外的點（0.3%）不撐大框；底面固定 −0.05（地板下方的反光點不影響）
+    np.testing.assert_allclose(crop["min"], [-4.1, -0.05, -3.1], atol=1e-9)
+    np.testing.assert_allclose(crop["max"], [4.1, 3.1, 3.1], atol=1e-9)
+    assert info["method"] == "room" and info["n_points"] == len(pts) and info["n_outside_xz"] == N_WINDOW
+    assert info["height_percentile_m"] == pytest.approx(3.0) and info["n_cameras"] == 40
+    assert info["xz_percentile"] == [0.5, 99.5] and info["margin_m"] == 0.10 and info["y_min_m"] == -0.05
+    for k in ("x_min", "x_max"):
+        assert info["reach_m"][k] == pytest.approx(2.6, abs=0.01)          # 4.1 − 1.5
+    for k in ("z_min", "z_max"):
+        assert info["reach_m"][k] == pytest.approx(1.6, abs=0.01)          # 3.1 − 1.5
+    # 物品的做法會把教室切掉（相機範圍內縮），所以教室要用另一種做法
+    obj, _ = auto_crop(pts, **{**P, "min_table_points": 100}, cameras=cams, camera_inset_m=0.05)
+    assert obj["max"][0] < 1.5 and obj["max"][1] <= 1.0
+
+
+def test_room_crop_without_cameras_and_deterministic() -> None:
+    pts = _classroom(np.random.default_rng(1))
+    crop, info = auto_crop_room(pts, **ROOM)
+    assert "reach_m" not in info and info["n_cameras"] == 0
+    assert auto_crop_room(pts.copy(), **ROOM) == (crop, info)
+
+
+def test_room_crop_errors() -> None:
+    rng = np.random.default_rng(2)
+    with pytest.raises(ValueError, match="只有 999 個"):
+        auto_crop_room(rng.uniform(-1, 1, (999, 3)), **ROOM)
+    low = np.c_[rng.uniform(-1, 1, 2000), np.full(2000, -1.0), rng.uniform(-1, 1, 2000)]   # 全部在底面以下
+    with pytest.raises(ValueError, match="高度上限"):
+        auto_crop_room(low, **ROOM)
+
+
+# ---------------------------------------------------------------- core/plots.py draw_align_check 的範圍（M7b）
+CROP_COLOR = (220, 120, 0)
+PANEL = 700
+
+
+def _cams_model() -> Model:
+    """兩台相機（中心 x = ±0.3、y 0.4～0.5、z −0.5），沒有稀疏點。"""
+    cams = {1: Camera(1, "PINHOLE", 32, 24, np.array([30.0, 30.0, 16.0, 12.0]))}
+    centers = [(-0.3, 0.4, -0.5), (0.3, 0.5, -0.5)]
+    images = {k + 1: Image(k + 1, np.array([1.0, 0.0, 0.0, 0.0]), -np.array(c), 1, f"cam{k}/group_00001.jpg")
+              for k, c in enumerate(centers)}
+    return Model(cams, images, {})
+
+
+def _board() -> tuple[np.ndarray, np.ndarray]:
+    outline = np.array([[-0.18, 0.0, -0.135], [0.18, 0.0, -0.135], [0.18, 0.0, 0.135], [-0.18, 0.0, 0.135]])
+    return outline[:2] * 0.5, outline
+
+
+def _crop_pixels(img: np.ndarray, col0: int) -> np.ndarray:
+    """一個面板（col0 起 PANEL 寬）中裁切框顏色的像素座標（列、行）。"""
+    panel = img[:, col0:col0 + PANEL]
+    return np.argwhere(np.all(panel == CROP_COLOR, axis=2))
+
+
+def test_align_check_range_includes_room_crop() -> None:
+    """教室的框（8 × 6 m）遠大於相機與板子的範圍：圖的範圍擴大到包含框，兩個面板都畫得到整個框。"""
+    corners, outline = _board()
+    crop = {"min": [-4.0, -0.05, -3.0], "max": [4.0, 3.0, 3.0]}
+    img = draw_align_check(_cams_model(), corners, outline, crop, panel=PANEL)
+    assert img.shape == (PANEL, 2 * PANEL + 6, 3)
+    for col0 in (0, PANEL + 6):                                   # 俯視、側視
+        rc = _crop_pixels(img, col0)
+        assert len(rc) > 0
+        assert rc.min(0).min() >= 20 and rc.max(0).max() <= PANEL - 20   # 框完整在面板內
+        assert rc[:, 1].max() - rc[:, 1].min() > 500                    # x 方向佔面板大部分
+
+
+def test_align_check_range_unchanged_for_object_crop() -> None:
+    """物品的框在相機與板子的範圍內：有框與沒有框的圖只差框線本身（範圍不變）。"""
+    corners, outline = _board()
+    crop = {"min": [-0.2, -0.03, -0.15], "max": [0.2, 0.15, 0.15]}
+    with_crop = draw_align_check(_cams_model(), corners, outline, crop, panel=PANEL)
+    without = draw_align_check(_cams_model(), corners, outline, None, panel=PANEL)
+    diff = np.any(with_crop != without, axis=2)
+    assert diff.sum() > 100
+    assert np.all(with_crop[diff] == CROP_COLOR)

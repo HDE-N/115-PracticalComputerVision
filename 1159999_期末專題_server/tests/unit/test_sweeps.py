@@ -9,7 +9,7 @@
 
 程式來源：
   ① pytest（monkeypatch、capsys）
-  ③ 自行撰寫
+  ③ 自行撰寫；M7c（2026-12-16）：場景檔的 train_preset 不影響各組的設定組
 """
 
 from __future__ import annotations
@@ -399,6 +399,18 @@ def test_train_sweep_runs_presets(project: ProjectPaths, fake: FakeChildren) -> 
     assert stats["gpu_used"]["compare"] is False and stats["rasterize_modes"] == {}
     md = (run / "sweep_summary.md").read_text(encoding="utf-8")
     assert "| mcmc | done | classic | 22.50 | +1.50 |" in md and "train run" in md and "盒子" not in md
+
+
+def test_train_sweep_overrides_scene_train_preset(project: ProjectPaths, fake: FakeChildren) -> None:
+    """M7c：場景檔有 train_preset 時，各組的 --set pipeline.trainer.preset 仍優先（各組用各自的設定組）。"""
+    _upstream(project, "align")
+    assert main([*_g(project), "run", "train_sweep", "--scene", SCENE, "--presets", "baseline,mcmc",
+                 "--set", "scene.train_preset=room"]) == 0
+    assert len(fake.calls) == 2
+    for c, n in zip(fake.calls, ("baseline", "mcmc"), strict=True):
+        sets = [c[i + 1] for i, a in enumerate(c) if a == "--set"]
+        assert sets == ["scene.train_preset=room", f"pipeline.trainer.preset={n}"]
+        assert load_config(project, SCENE, sets).model.pipeline.trainer.preset == n
 
 
 def test_train_sweep_reuse_and_resume(project: ProjectPaths, fake: FakeChildren,

@@ -11,7 +11,9 @@
   ② 鍵與其意義來自原資料夾 config/pipeline.yaml、params.yaml、board.yaml、rig.yaml、scenes/*.yaml；
      設定組的檢查（preset 必須在 presets 中）沿用 S8/sfm.py、S10/train.py 執行時的檢查
   ③ 自行撰寫（schema、範圍與交叉檢查）；M8c（2026-12-16）：pipeline.pi（Pi 連線，PiLinkConfig）
-M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）
+M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）；
+M7b（2026-12-16）：params.crop_auto 的教室鍵（room_*）；
+M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）
 """
 
 from __future__ import annotations
@@ -345,12 +347,21 @@ class CropAutoParams(Section):
     height_percentile: Annotated[float, Field(ge=0.0, le=100.0)]
     height_margin_m: NonNegFloat
     y_min_m: float
+    # M7b：教室（場景 type: room）的做法（core/crop.py 的 auto_crop_room）
+    room_xz_percentile: tuple[float, float]
+    room_y_percentile: Annotated[float, Field(ge=0.0, le=100.0)]
+    room_margin_m: NonNegFloat
+    room_y_min_m: float
+    room_min_points: PosInt
 
     @model_validator(mode="after")
     def _ranges(self) -> CropAutoParams:
-        lo, hi = self.xz_percentile
-        if not 0.0 <= lo < hi <= 100.0:
-            raise ValueError(f"xz_percentile 必須 0 ≤ 下限 < 上限 ≤ 100：{list(self.xz_percentile)}")
+        for key in ("xz_percentile", "room_xz_percentile"):
+            lo, hi = getattr(self, key)
+            if not 0.0 <= lo < hi <= 100.0:
+                raise ValueError(f"{key} 必須 0 ≤ 下限 < 上限 ≤ 100：{list(getattr(self, key))}")
+        if not self.room_y_min_m < 0.0:
+            raise ValueError(f"room_y_min_m 必須 < 0（板面以下）：{self.room_y_min_m}")
         if not self.y_min_m < 0.0 < self.table_band_m < self.max_height_m:
             raise ValueError(f"必須 y_min_m < 0 < table_band_m < max_height_m：{self.y_min_m}、{self.table_band_m}、"
                              f"{self.max_height_m}")
@@ -453,6 +464,7 @@ class SceneConfig(Section):
     crop: Crop | Literal["auto"]                 # auto（M6c）：由 align 後的稀疏點自動計算（params.crop_auto）
     measured: Measured = Field(default_factory=Measured)
     params_override: dict[str, dict[str, Any]] = Field(default_factory=dict)   # 合併後以 ParamsConfig 驗證
+    train_preset: str | None = None              # 訓練設定組（M7c）；None = pipeline.yaml 的（loader 處理）
     viewer: Viewer | None = None
     capture_plan: str = ""
 
