@@ -144,6 +144,20 @@ evaluate:                     # 評估（輸入：cleanup 的 cleaned.ply）
   grid_min_count: 3           # 每格至少幾顆高斯才算有東西
   dim_percentile: [0.5, 99.5] # 長、寬、高取此百分位範圍
   list_components: 5          # log 與 components.csv 列出前幾大的物體
+  # 教室模式（場景 type: room，M7d，core/room.py，PLAN.md 第 5.21 節）：量房間、平面圖、可走範圍。
+  # 依教室尺度估計的初始值；room_001 的結果出來後，要改需經使用者同意。
+  room_dim_percentile: [1, 99]   # 牆（轉正後的 x、z）與天花板（y 上限）的百分位
+  room_wall_y_m: [0.3, 2.0]      # 找牆的方向與長寬時，只用地板以上這個高度範圍的高斯
+  room_yaw_step_deg: 0.5         # 牆的方向：−45°～+45° 每隔幾度試一次
+  room_sample: 200000            # 找方向時抽樣的高斯數（固定種子）
+  room_min_gaussians: 10000      # （門檻）找到房間：不透明高斯數下限
+  room_min_side_m: 1.0           # （門檻）找到房間：長、寬下限
+  room_min_height_m: 1.5         # （門檻）找到房間：高度下限
+  floor_cell_m: 0.05             # 平面圖、可走範圍的格子大小
+  obstacle_y_m: [0.1, 1.8]       # 地板以上這個高度範圍內有東西 = 障礙
+  obstacle_min_count: 5          # 每格至少幾顆不透明高斯才算障礙
+  walk_clearance_m: 0.25         # 離障礙這個距離內不可走（人的半徑）
+  camera_free_min_ratio: 0.9     # （只警告）相機位置所在格子不是障礙的比例下限
 
 dense:                        # 稠密重建（幾何參考，不是 evaluate 的門檻）；量測參數沿用上面的 evaluate
   min_points_in_crop: 100000  # （門檻）場景 crop 內的稠密點數

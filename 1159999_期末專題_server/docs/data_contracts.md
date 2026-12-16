@@ -465,3 +465,26 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
 ```json
 {"deployed": "2026-12-16T12:00:00", "target_dir": "/home/…/gs3d-pages", "scene": "table_001", "url": "https://…/table_001/", "bytes": 44096960}
 ```
+
+## 20. 教室的房間量測與可走範圍（M7d：evaluate 的教室模式，docs/steps/evaluate.md）
+
+**metrics.json / stats.json 的 `room`**（只有場景 `type: room` 時；此時 `object` 為 null）：
+```json
+{"length_m": 8.02, "width_m": 6.01, "height_m": 3.00, "yaw_deg": 10.0, "floor_y_m": -0.0024, "ceiling_y_m": 2.998,
+ "center_xz_m": [0.1, -0.2], "corners_xz_m": [[…], […], […], […]], "percentile": [1.0, 99.0],
+ "n_gaussians": 1234567, "n_wall": 456789, "measured_m": [8.0, 6.0, 3.0], "err_pct": [0.25, 0.17, 0.0],
+ "walkable": {"cell_m": 0.05, "nx": 210, "nz": 170, "n_cells": 12000, "area_m2": 30.0, "n_obstacle": 9000,
+              "n_cameras": 1554, "camera_free_ratio": 0.97, "clearance_m": 0.25}}
+```
+- `yaw_deg`：牆的方向（align 座標 x 軸轉到房間長邊或短邊的角度，−45°～+45°）；`corners_xz_m`：量到的房間方框四角。
+- `measured_m`：場景檔的 `measured.room_dims_m`（沒有時 null）；`err_pct`：長、寬、高的誤差（長寬依大小配對；沒有實測值時 null）。
+- 計算失敗（不透明高斯不足）時 `room` 為 null。
+
+**`walkable.json`**（evaluate run；M7e 的網頁碰撞用）：
+```json
+{"schema_version": 1, "scene": "room_001", "cell_m": 0.05, "origin_xz": [-5.1, -4.1], "nx": 210, "nz": 170,
+ "floor_y": -0.0024, "clearance_m": 0.25, "evaluate_run": "run_…", "cleanup_run": "run_…",
+ "rows": ["000111…", "…"]}
+```
+- `rows[i][j]`（`1` = 可走）是 z 第 i 列、x 第 j 行的格子，範圍 x ∈ [origin_x + j·cell, origin_x + (j+1)·cell)、
+  z ∈ [origin_z + i·cell, origin_z + (i+1)·cell)；align 的公尺座標。共 `nz` 列，每列 `nx` 個字元。

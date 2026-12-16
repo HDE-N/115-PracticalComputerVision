@@ -208,6 +208,32 @@ def test_m6c_scene_errors(project: ProjectPaths, overs: list[str], msg: str) -> 
         load_config(project, SCENE, overs)
 
 
+@pytest.mark.parametrize(("overs", "msg"), [
+    (["scene.measured.room_dims_m=[8, 6]"], "room_dims_m"),
+    (["scene.measured.room_dims_m=[8, 6, -3]"], "room_dims_m"),
+    (["params.evaluate.room_dim_percentile=[99, 1]"], "room_dim_percentile"),
+    (["params.evaluate.room_wall_y_m=[-0.1, 2.0]"], "room_wall_y_m"),
+    (["params.evaluate.obstacle_y_m=[1.8, 0.1]"], "obstacle_y_m"),
+    (["params.evaluate.room_yaw_step_deg=0"], "room_yaw_step_deg"),
+    (["params.evaluate.camera_free_min_ratio=1.5"], "camera_free_min_ratio"),
+    (["params.evaluate.walk_clearance_m=-0.1"], "walk_clearance_m"),
+])
+def test_m7d_room_errors(project: ProjectPaths, overs: list[str], msg: str) -> None:
+    """M7d 的設定檢查（場景的 measured.room_dims_m、params.evaluate 的教室模式鍵）。"""
+    with pytest.raises(ConfigError, match=msg):
+        load_config(project, SCENE, overs)
+
+
+def test_m7d_room_defaults(project: ProjectPaths) -> None:
+    cfg = load_config(project, SCENE, ["scene.type=room", "scene.measured.room_dims_m=[9.5, 7.2, 3.1]"])
+    assert cfg.model.scene is not None and cfg.model.scene.measured.room_dims_m == (9.5, 7.2, 3.1)
+    P = cfg.model.params.evaluate
+    assert P.room_dim_percentile == (1.0, 99.0) and P.room_wall_y_m == (0.3, 2.0) and P.obstacle_y_m == (0.1, 1.8)
+    assert (P.floor_cell_m, P.obstacle_min_count, P.walk_clearance_m, P.camera_free_min_ratio) == (0.05, 5, 0.25, 0.9)
+    scene = load_config(project, SCENE).model.scene
+    assert scene is not None and scene.measured.room_dims_m is None
+
+
 def test_m6c_scene_accepts_auto_and_objects(project: ProjectPaths) -> None:
     cfg = load_config(project, SCENE, ["scene.crop=auto", "scene.measured.object_dims_mm=null",
                                            "scene.measured.objects=[{name: 盒子, dims_mm: [210, 140, 105]}]"])

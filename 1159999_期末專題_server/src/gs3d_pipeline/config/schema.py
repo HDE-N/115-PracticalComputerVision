@@ -13,7 +13,8 @@
   ③ 自行撰寫（schema、範圍與交叉檢查）；M8c（2026-12-16）：pipeline.pi（Pi 連線，PiLinkConfig）
 M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）；
 M7b（2026-12-16）：params.crop_auto 的教室鍵（room_*）；
-M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）
+M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）；
+M7d（2026-12-16）：params.evaluate 的教室模式鍵、場景的 measured.room_dims_m
 """
 
 from __future__ import annotations
@@ -326,12 +327,30 @@ class EvaluateParams(Section):
     grid_min_count: PosInt
     dim_percentile: tuple[float, float]
     list_components: PosInt
+    # M7d：教室模式（場景 type: room，core/room.py）
+    room_dim_percentile: tuple[float, float]
+    room_wall_y_m: tuple[float, float]
+    room_yaw_step_deg: Annotated[float, Field(gt=0.0, le=45.0)]
+    room_sample: PosInt
+    room_min_gaussians: PosInt
+    room_min_side_m: PosFloat
+    room_min_height_m: PosFloat
+    floor_cell_m: PosFloat
+    obstacle_y_m: tuple[float, float]
+    obstacle_min_count: PosInt
+    walk_clearance_m: NonNegFloat
+    camera_free_min_ratio: Ratio
 
     @model_validator(mode="after")
     def _percentile(self) -> EvaluateParams:
-        lo, hi = self.dim_percentile
-        if not 0.0 <= lo < hi <= 100.0:
-            raise ValueError(f"dim_percentile 必須 0 ≤ 下限 < 上限 ≤ 100：{list(self.dim_percentile)}")
+        for key in ("dim_percentile", "room_dim_percentile"):
+            lo, hi = getattr(self, key)
+            if not 0.0 <= lo < hi <= 100.0:
+                raise ValueError(f"{key} 必須 0 ≤ 下限 < 上限 ≤ 100：{[lo, hi]}")
+        for key in ("room_wall_y_m", "obstacle_y_m"):
+            lo, hi = getattr(self, key)
+            if not 0.0 <= lo < hi:
+                raise ValueError(f"{key} 必須 0 ≤ 下限 < 上限（地板以上的高度，公尺）：{[lo, hi]}")
         return self
 
 
@@ -434,6 +453,7 @@ class MeasuredObject(Section):
 class Measured(Section):
     object_dims_mm: tuple[PosFloat, PosFloat, PosFloat] | None = None   # None = 跳過尺寸門檻（只警告）
     objects: list[MeasuredObject] | None = None  # M6c 多物體；與 object_dims_mm 擇一
+    room_dims_m: tuple[PosFloat, PosFloat, PosFloat] | None = None   # M7d：教室的 [長, 寬, 高]（公尺；只列出誤差）
 
     @model_validator(mode="after")
     def _one_kind(self) -> Measured:

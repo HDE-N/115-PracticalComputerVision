@@ -761,6 +761,90 @@ def test_evaluate_multi_objects(project: ProjectPaths) -> None:
     assert target["result"] == "未達" and "配對 2/3" in target["value"]
 
 
+def _room_gaussians(rng: np.random.Generator) -> Gaussians:
+    """合成教室（M7d）：x ±4、z ±3、高 3 m 的四面牆、地板、天花板，兩排桌子（x ±1～±3、z 1.0–1.6、高 0.75 m）。
+
+    地板 y = −0.0024（合成板子的厚度）；_align_run 的相機位置（x 0、z −0.6～−0.75）在走道上。
+    """
+    fy = -0.0024
+
+    def wall_x(x: float) -> np.ndarray:
+        return np.c_[x + rng.normal(0, 0.003, 9000), rng.uniform(0, 3, 9000) + fy, rng.uniform(-3, 3, 9000)]
+
+    def wall_z(z: float) -> np.ndarray:
+        return np.c_[rng.uniform(-4, 4, 9000), rng.uniform(0, 3, 9000) + fy, z + rng.normal(0, 0.003, 9000)]
+
+    floor = np.c_[rng.uniform(-4, 4, 8000), np.full(8000, fy), rng.uniform(-3, 3, 8000)]
+    ceiling = np.c_[rng.uniform(-4, 4, 8000), np.full(8000, 3.0 + fy), rng.uniform(-3, 3, 8000)]
+    dx = np.where(rng.random(24000) < 0.5, -1.0, 1.0) * rng.uniform(1, 3, 24000)
+    desks = np.c_[dx, rng.uniform(0, 0.75, 24000) + fy, rng.uniform(1.0, 1.6, 24000)]
+    return _gaussians(np.vstack([wall_x(-4), wall_x(4), wall_z(-3), wall_z(3), floor, ceiling, desks]))
+
+
+def test_evaluate_room(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7d：場景 type: room —— 量房間的長寬高、平面圖、可走範圍；不寫 components.csv、measure_check.jpg。"""
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)      # 單元測試不用 GPU（GPU 版在 tests/gpu）
+    _, _, cleanup = _chain(project)
+    write_ply(cleanup / "cleaned.ply", _room_gaussians(np.random.default_rng(21)))
+    base = [*_g(project), "run", "evaluate", "--scene", SCENE, "--set", "scene.type=room",
+            "--set", "scene.crop={min: [-4.5, -0.1, -3.5], max: [4.5, 3.2, 3.5]}"]
+    assert main([*base, "--set", "scene.measured.room_dims_m=[6.0, 8.0, 3.0]"]) == 0
+    run = _latest(project, "evaluate")
+    m = read_json(run / "metrics.json")
+    r = m["room"]
+    assert m["object"] is None and m["components"] == [] and abs(r["yaw_deg"]) <= 0.5
+    np.testing.assert_allclose([r["length_m"], r["width_m"], r["height_m"]], [8.0, 6.0, 3.0], atol=0.02)
+    assert r["measured_m"] == [6.0, 8.0, 3.0] and max(r["err_pct"]) < 0.5 and r["floor_y_m"] == pytest.approx(-0.0024)
+    w = r["walkable"]
+    assert (w["nx"], w["nz"], w["cell_m"], w["n_cameras"], w["camera_free_ratio"]) == (180, 140, 0.05, 16, 1.0)
+    assert w["area_m2"] == pytest.approx(w["n_cells"] * 0.05 ** 2) and 20 < w["area_m2"] < 48
+    targets = {t["item"]: t for t in m["targets"]}
+    assert len(targets) == 9 and "物體尺寸誤差" not in targets
+    assert targets["房間尺寸誤差"]["result"] == "只列出" and targets["房間尺寸誤差"]["goal"] == "只列出（不當門檻）"
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["找到房間"]["ok"] and not checks["找到房間"]["warn_only"] and "找到物體" not in checks
+    assert checks["房間尺寸"]["ok"] and checks["房間尺寸"]["warn_only"] and "只列出" in checks["房間尺寸"]["detail"]
+    assert checks["相機位置在空地上"]["ok"] and "16/16" in checks["相機位置在空地上"]["detail"]
+    assert all((run / f).is_file() for f in ("floorplan.png", "room_check.jpg", "walkable.json"))
+    assert not (run / "components.csv").exists() and not (run / "measure_check.jpg").exists()
+    wj = read_json(run / "walkable.json")
+    assert (wj["nx"], wj["nz"], wj["cleanup_run"], wj["evaluate_run"]) == (180, 140, cleanup.name, run.name)
+    assert len(wj["rows"]) == 140 and {len(s) for s in wj["rows"]} == {180}
+    assert sum(s.count("1") for s in wj["rows"]) == w["n_cells"] and wj["rows"][56][90] == "1"   # 相機位置
+    st = read_json(run / "stats.json")
+    assert st["gpu_used"] == {"floor_grid": False} and st["object"] is None and st["room"] == r
+    summary = (run / "summary.md").read_text(encoding="utf-8")
+    assert "## 房間尺寸" in summary and "## 可走範圍" in summary and "## 物體尺寸" not in summary
+    assert "| 實測（m，長寬由大到小） | 8.00 | 6.00 | 3.00 |" in summary
+
+    # 沒有實測值：「房間尺寸」只警告，提醒填入
+    assert main(base) == 0
+    run = _last_run(project, "evaluate")
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert not checks["房間尺寸"]["ok"] and "measured.room_dims_m" in checks["房間尺寸"]["detail"]
+    m = read_json(run / "metrics.json")
+    assert m["room"]["measured_m"] is None and m["room"]["err_pct"] is None
+    target = next(t for t in m["targets"] if t["item"] == "房間尺寸誤差")
+    assert (target["result"], target["note"]) == ("未量測", "沒有實測值")
+    assert "| 實測（m） | 未提供 | 未提供 | 未提供 |" in (run / "summary.md").read_text(encoding="utf-8")
+
+    # 量不到房間（只有貼著地板的點）：「找到房間」未過，仍輸出平面圖與 walkable.json
+    rng = np.random.default_rng(22)
+    write_ply(cleanup / "cleaned.ply", _gaussians(np.c_[rng.uniform(-1, 1, 500), np.full(500, 0.05),
+                                                       rng.uniform(-1, 1, 500)]))
+    assert main(base) == 2
+    run = _last_run(project, "evaluate")
+    m = read_json(run / "metrics.json")
+    assert m["room"] is None and m["object"] is None
+    assert next(t for t in m["targets"] if t["item"] == "房間尺寸誤差")["note"] == "沒有量到房間"
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert not checks["找到房間"]["ok"] and "找不到牆" in checks["找到房間"]["detail"]
+    assert (run / "floorplan.png").is_file() and (run / "walkable.json").is_file()
+    assert not (run / "room_check.jpg").exists()
+    assert "沒有量到房間" in (run / "summary.md").read_text(encoding="utf-8")
+
+
 def test_evaluate_broken_chain(project: ProjectPaths) -> None:
     _, _, cleanup = _chain(project, train_passed=True)
     st = read_json(cleanup / "stats.json")

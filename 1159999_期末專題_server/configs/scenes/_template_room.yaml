@@ -6,7 +6,7 @@
 #
 # 教室專用的處理分階段加入（PLAN.md 第 5.12 節），完成前用物品場景的做法：
 #   M7b 教室的自動裁切框（稀疏點百分位）；M7c 訓練設定組 room（train_preset）；M7d 房間尺寸、平面圖；M7e 網頁走動模式。
-#   M7d 完成前 evaluate 量的是「物體」，對教室沒有意義（只會有警告）。
+#   M7d 起 evaluate 量房間的長寬高，並輸出平面圖 floorplan.png 與可走範圍 walkable.json（docs/steps/evaluate.md）。
 
 name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
 type: room                    # object（物體）| room（教室）| outdoor（建築外觀）；room 時 sfm 依時間配對（M6b）
@@ -26,7 +26,8 @@ crop: auto                    # 自動裁切框（type: room 時為教室的做�
 #     max: [ 5.0,  3.20,  4.0]
 
 measured:
-  object_dims_mm: null        # 教室不量物體；房間長寬高的欄位在 M7d 加入
+  object_dims_mm: null        # 教室不量物體
+  room_dims_m: null           # 房間的 [長, 寬, 高]（公尺，雷射測距儀或捲尺量；M7d）；evaluate 列出誤差，不當門檻
 
 train_preset: room            # 訓練設定組（M7c）：pipeline.yaml trainer.presets 的 room（MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒）；
                               # 省略 = pipeline.yaml 的 trainer.preset；--set pipeline.trainer.preset=… 優先於這裡
