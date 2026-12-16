@@ -6,11 +6,11 @@
    cli.py                     使用者入口（api/ 保留層級，M4 決定不做 HTTP API）
         │
    diagnostics.py             gs3d doctor（環境檢查）
-   webui/                     gs3d serve 的網頁介面（M8a 唯讀、M8b 執行工作、M8c 資料與場景檔；Flask；
+   webui/                     gs3d serve 的網頁介面（M8a 唯讀、M8b 執行工作、M8c 資料與場景檔、M8d 部署；Flask；
                               與 diagnostics 同層，彼此不 import）
         │
    pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）、
-                              datasets（伺服器與 Pi 上的 session，M8c）
+                              datasets（伺服器與 Pi 上的 session，M8c）、deploy（部署到 GitHub Pages，M8d）
         │
    steps/                     各步驟：讀上游 → 計算 → 檢查 → 寫輸出；base.py（StepDef）、註冊表；
                               實驗步驟 sfm_sweep、train_sweep（M5：各組以子行程執行 gs3d run）
@@ -116,9 +116,9 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
 
 格式見 [data_contracts.md](data_contracts.md)。
 
-## 6. 網頁介面（M8a–M8c）
+## 6. 網頁介面（M8a–M8d）
 
-`gs3d serve`（`webui/`）用 Flask 把上面這些檔案以 HTTP 提供給瀏覽器，說明見 [webui.md](webui.md)，介面見 [api.md](api.md) 第 5–7 節。
+`gs3d serve`（`webui/`）用 Flask 把上面這些檔案以 HTTP 提供給瀏覽器，說明見 [webui.md](webui.md)，介面見 [api.md](api.md) 第 5–8 節。
 - 讀取（M8a）：GET 路由，在網頁伺服器的程序內讀檔（`pipeline/catalog.py`、`webui/readers.py`）。
   - 例外：`gs3d doctor` 會 import torch 並初始化 CUDA，所以用子程序執行，不在網頁伺服器內佔用顯示卡記憶體。
 - 執行工作（M8b）：網頁不直接呼叫步驟，只組 `gs3d` 指令，以子程序執行，結果與終端機相同。
@@ -132,4 +132,8 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
   - `webui/scenes.py`：場景檔的新建（由範本改行）、驗證（`load_config(scene_text=…)`）、備份與原子寫入。
 - `webui/readers.py`、`webui/jobs.py`、`webui/scenes.py` 不依賴 Flask（單元測試直接測）；
   `webui/app.py` 只負責路由、路徑與 POST 的檢查。
-- 部署在 M8d 加入（PLAN.md 第 5.13 節）。
+- 部署（M8d，[deploy.md](deploy.md)）：
+  - `pipeline/deploy.py`：`gs3d deploy` 與部署頁共用；檢查（export run、目標資料夾、GitHub 的大小上限）、
+    複製 export run 的 `site/` 到 `deploy.target_dir/<場景>/`、首頁與 `gs3d_deploy.json`（data_contracts 第 19 節）；
+    git 由使用者執行；
+  - 網頁的部署也是一種工作（kind = deploy），不排隊，同採用直接執行；`GET /api/deploy` 在網頁伺服器內只讀取。

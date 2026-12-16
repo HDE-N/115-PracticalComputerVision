@@ -11,6 +11,7 @@
 - M8c（2026-12-16）：資料與場景檔的路由（docs/api.md 第 7 節）：伺服器與 Pi 上的 session（pipeline/datasets）、
   場景檔的新建、讀取、檢查、存檔（webui/scenes）。從 Pi 下載走 POST /api/jobs（kind = fetch）。
   刪除場景檔（第 5.17 節）：POST /api/scene-delete/<場景>。
+- M8d（2026-12-16）：GET /api/deploy（部署頁，pipeline/deploy）；部署走 POST /api/jobs（kind = deploy，不排隊）。
 
 程式來源：
   ① Flask（路由、jsonify、send_from_directory、before_request）、Werkzeug（safe_join、開發用伺服器）；
@@ -30,7 +31,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gs3d_pipeline.config.loader import list_scenes, load_config
+from gs3d_pipeline.config.schema import DeployConfig
 from gs3d_pipeline.pipeline import datasets as DS
+from gs3d_pipeline.pipeline import deploy as DP
 from gs3d_pipeline.pipeline.catalog import DEFAULT_WEB_DIR, build_catalog, get_path
 from gs3d_pipeline.runtime.errors import ConfigError, InputError
 from gs3d_pipeline.runtime.paths import ProjectPaths
@@ -241,6 +244,18 @@ def create_app(paths: ProjectPaths, web_root: Path | None = None, queue: JB.JobQ
             return as_json({"pi": {"host": None, "data_root": None, "ok": False, "error": f"設定檔有錯：{e}"},
                             "remote": [], "local": DS.local_sessions(paths)})
         return as_json(DS.pi_overview(paths, pi))
+
+    @app.get("/api/deploy")
+    def api_deploy() -> ResponseReturnValue:
+        """M8d：部署頁（docs/api.md 第 8 節）。設定檔有錯時照樣回 200，target.ok = false。"""
+        try:
+            cfg = load_config(paths).model.pipeline.deploy
+        except ConfigError as e:
+            cfg = DeployConfig(target_dir=None, base_url=None)
+            out = DP.deploy_overview(paths, cfg)
+            out["target"]["error"] = f"設定檔有錯：{e}"
+            return as_json(out)
+        return as_json(DP.deploy_overview(paths, cfg))
 
     @app.get("/api/scene-file/<scene>")
     def api_scene_file(scene: str) -> ResponseReturnValue:

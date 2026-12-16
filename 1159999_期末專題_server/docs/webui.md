@@ -1,10 +1,10 @@
-# 網頁介面：`gs3d serve`（M8a 唯讀、M8b 執行工作、M8c 資料與場景）
+# 網頁介面：`gs3d serve`（M8a 唯讀、M8b 執行工作、M8c 資料與場景、M8d 部署）
 
-PLAN.md 第 5.13 節（M8）、第 5.14 節（M8a）、第 5.15 節（M8b）、第 5.16 節（M8c）。
+PLAN.md 第 5.13 節（M8）、第 5.14 節（M8a）、第 5.15 節（M8b）、第 5.16 節（M8c）、第 5.18 節（M8d）。
 - M8a：看場景、run、檢查、檢查圖、log、流程進度、網頁模型、系統狀態。
 - M8b：執行流程（含接續）、單一步驟、試跑、採用 run；排隊、停止。
 - M8c：資料頁（伺服器上的錄影 / 照片、Pi 上的 session、從 Pi 下載）、新建場景、修改場景檔。
-- 部署在 M8d 加入。
+- M8d：部署頁（部署到 GitHub Pages：試跑、確認部署、網址與 git 指令；第 5 節）。
 
 ## 1. 啟動與連線
 
@@ -43,6 +43,7 @@ ssh -L 8090:localhost:8090 <帳號>@<伺服器>
 | 流程 | `#/pipeline/<場景>/<run>` | 各步驟的 run 與狀態、未過的品質門檻、pipeline.log 末段；「接續」（M8b） |
 | 工作 | `#/jobs`、`#/job/<工作>` | 網頁送出的工作：排隊、執行中、已結束；指令、結束碼、相關的 run、輸出；「停止」「取消」（M8b） |
 | 模型 | `#/model/<場景>` | 嵌入現有的檢視器（`web/index.html`） |
+| 部署 | `#/deploy` | 部署到 GitHub Pages：設定、各場景可部署的 export run、目前部署的版本與網址；「試跑」「確認部署」（M8d） |
 | 系統 | `#/system` | GPU 使用率、記憶體、溫度；使用 GPU 的程式；工作區磁碟空間；「執行 gs3d doctor」 |
 
 **狀態的顏色**：
@@ -139,7 +140,17 @@ ssh -L 8090:localhost:8090 <帳號>@<伺服器>
 - 只刪場景檔：run、`workspace/incoming/` 的 session、Pi 上的檔案網頁都不刪。
 - 刪除後同名的場景可以再由「新建場景」建立。
 
-## 5. 安全與限制
+## 5. 部署（M8d）
+
+**部署頁**（`#/deploy`，PLAN.md 第 5.18 節，做法見 [deploy.md](deploy.md)）：
+- 上方：`configs/pipeline.yaml` 的 `deploy.target_dir`、`base_url`；未設定或不能用時顯示原因與設定方法；
+  目標目前的網站大小與 `.git` 大小。
+- 每個場景：可部署的 export run（passed 且有 `site/`；標出 latest 與大小）、目前部署的 run、時間與網址。
+- 「試跑」→ 執行 `gs3d deploy --dry-run`，顯示檢查結果與將複製的檔案 →「確認部署」→ 執行 `gs3d deploy` →
+  顯示網址與要由你執行的 git 指令（push 由你執行，網頁不碰 git）。
+- 部署不排隊（決定 6）：同「採用」，直接執行並等它結束（複製約 100 MB，幾秒內完成）；工作紀錄照常在「工作」頁。
+
+## 6. 安全與限制
 
 - 讀取：
   - 檔案只送 jpg、jpeg、png、csv、md、json、txt、log；PLY、.splat 不提供下載（M8a 決定 3）；
@@ -150,6 +161,7 @@ ssh -L 8090:localhost:8090 <帳號>@<伺服器>
   - `--set` 不寫入設定檔，同終端機的 `--set`；`params.yaml` 等共用設定與門檻不能在網頁上改（M8 決定 6）。
 - 寫入（M8c）：只有場景檔（`configs/scenes/<場景>.yaml`，不含 `_` 開頭的範本）與它的備份；
   刪除只限還沒有 run 的場景檔，且是移到備份資料夾（第 5.17 節）；
+  部署（M8d）只寫入 `deploy.target_dir`（`<場景>/`、`index.html`、`gs3d_deploy.json`、`.nojekyll`）與 export run 的 `deploys.jsonl`；
   下載只寫入 `workspace/incoming/<場景>/`，名稱只接受 Pi 的命名規則（場景 `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`、
   session `YYYYMMDD_HHMMSS`）。
 - 防止其他網站代送請求：

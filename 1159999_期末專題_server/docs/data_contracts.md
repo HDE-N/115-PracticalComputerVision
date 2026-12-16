@@ -444,3 +444,20 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
 **場景檔的備份**：網頁修改場景檔前，舊檔複製到 `workspace/config_backups/scenes/<場景>/<YYYYMMDD_HHMMSS>.yaml`
 （不進 git；全部保留）。網頁刪除場景檔（PLAN.md 第 5.17 節）時，檔案移到同一個資料夾的
 `<YYYYMMDD_HHMMSS>_deleted.yaml`。同一秒已有同名檔時加 `_2`、`_3`…。
+
+## 19. 部署紀錄（M8d：`gs3d deploy`，docs/deploy.md）
+
+**`<target_dir>/gs3d_deploy.json`**（目前狀態；每次部署整個檔原子寫入）：
+```json
+{"schema_version": 1,
+ "scenes": {
+   "table_001": {"run": "run_20261215_224916", "deployed": "2026-12-16T12:00:00", "bytes": 44096960,
+                 "files": 4, "description": "桌上的物體", "url": "https://…/table_001/"}}}
+```
+- `bytes`、`files`：`<target_dir>/<場景>/` 的大小與檔案數；`url`：沒有 `base_url` 時為 null。
+- 首頁 `index.html`（gs3d 產生的，含 `<meta name="generator" content="gs3d-deploy-index">`）依這個檔列出場景。
+
+**export run 的 `deploys.jsonl`**（部署歷史；每次部署附加一行）：
+```json
+{"deployed": "2026-12-16T12:00:00", "target_dir": "/home/…/gs3d-pages", "scene": "table_001", "url": "https://…/table_001/", "bytes": 44096960}
+```

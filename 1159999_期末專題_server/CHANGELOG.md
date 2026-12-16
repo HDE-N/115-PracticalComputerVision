@@ -4,6 +4,20 @@
 
 ## [未發布]
 
+### 新增（M8d：部署到 GitHub Pages，2026-12-16，驗收通過 2026-12-16：627 單元測試，table_001 部署到測試資料夾，網頁部署頁由使用者確認；push 到 GitHub 待建立儲存庫）
+- 細節計劃 PLAN.md 第 5.18 節（使用者：「同意，六項都照建議，開始寫 M8d」）；從 M7e 提前。不改任何步驟的計算、檢查與門檻。
+- `gs3d deploy --scene S [--run R] [--dry-run]`：把 export run 的 `site/` 複製到 `deploy.target_dir/<場景>/`
+  （GitHub Pages 儲存庫的本機資料夾），更新首頁場景列表與 `gs3d_deploy.json`，export run 寫 `deploys.jsonl`；
+  最後印出網址與 git 指令，push 由使用者執行。
+- 部署前檢查：export run passed、`site/` 完整、不是匯入的 run；目標已設定、不在本專案或其他 git 儲存庫裡面；
+  不覆蓋不是 gs3d 部署的資料夾；單檔 ≤ 100 MiB、網站 ≤ 1 GB（GitHub 的限制）、剩餘空間；任何一項沒過就不寫任何檔案。
+- `configs/pipeline.yaml` 新增 `deploy:`（target_dir、base_url，預設 null）。
+- 網頁：部署頁 `#/deploy`（試跑 → 確認部署 → 網址與 git 指令）；部署不排隊（同採用）；`GET /api/deploy`。
+- export 的 log 提示改成 `gs3d deploy`。
+- 文件：新增 docs/deploy.md；docs/webui.md 第 5 節、docs/api.md 第 6、8 節、docs/data_contracts.md 第 19 節、
+  docs/architecture.md、README「部署到 GitHub Pages」。
+- 測試：新增 `tests/unit/test_pipeline_deploy.py`。
+
 ### 新增（M8c 追加：網頁刪除場景檔，2026-12-16，驗收通過 2026-12-16：613 單元測試，網頁刪除由使用者確認）
 - 細節計劃 PLAN.md 第 5.17 節（使用者：「同意，四項都照建議，開始寫刪除功能」）；M8 決定 5 加註此變更。
 - 場景編輯頁最下面「刪除這個場景檔」：輸入場景名稱確認後，檔案移到

@@ -142,3 +142,8 @@ pi:                                    # Pi 拍攝機（M8c：gs3d pi list / fet
   web_port: 8000                       # Pi 網頁（python -m pi_rig）的埠：讀 /api/files 列出 session
   data_root: /mnt/ssd/3dgs_capture     # Pi 的 storage.root；與 /api/files 回傳的 root 不同時停止
   timeout_s: 5                         # 讀 Pi 網頁的逾時（秒）
+
+deploy:                                # 部署到 GitHub Pages（M8d：gs3d deploy、網頁的部署頁；docs/deploy.md）
+  # 先在 GitHub 建公開的 repo、開啟 Pages，clone 到伺服器（README「部署到 GitHub Pages」）；push 由使用者執行
+  target_dir: ~/gs3d-pages-test        # 那個 clone 的路徑（絕對路徑或 ~/…）；null = 尚未設定（gs3d deploy 會提示）
+  base_url: null                       # 網站網址，例 https://<帳號>.github.io/<repo>/；只用來印出網址，null = 不印

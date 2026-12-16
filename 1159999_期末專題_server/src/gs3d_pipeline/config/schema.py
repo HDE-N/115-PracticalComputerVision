@@ -11,6 +11,7 @@
   ② 鍵與其意義來自原資料夾 config/pipeline.yaml、params.yaml、board.yaml、rig.yaml、scenes/*.yaml；
      設定組的檢查（preset 必須在 presets 中）沿用 S8/sfm.py、S10/train.py 執行時的檢查
   ③ 自行撰寫（schema、範圍與交叉檢查）；M8c（2026-12-16）：pipeline.pi（Pi 連線，PiLinkConfig）
+M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）
 """
 
 from __future__ import annotations
@@ -153,12 +154,26 @@ class PiLinkConfig(Section):
     timeout_s: PosFloat
 
 
+class DeployConfig(Section):
+    """部署到 GitHub Pages（M8d：gs3d deploy；docs/deploy.md）。push 由使用者執行。"""
+
+    target_dir: Annotated[str, Field(min_length=1)] | None   # Pages 儲存庫的本機資料夾；None = 尚未設定
+    base_url: Annotated[str, Field(pattern=r"^https?://\S+$")] | None   # 只用來印出網址
+
+    @model_validator(mode="after")
+    def _check(self) -> DeployConfig:
+        if self.target_dir is not None and not (self.target_dir.startswith("/") or self.target_dir.startswith("~")):
+            raise ValueError(f"deploy.target_dir 要是絕對路徑或 ~/…：{self.target_dir}")
+        return self
+
+
 class PipelineConfig(Section):
     python: str | None = None                    # None = 執行 gs3d 的同一個 Python（sys.executable）
     colmap: ColmapConfig
     trainer: TrainerConfig
     dense: DenseToolConfig
     pi: PiLinkConfig                             # M8c
+    deploy: DeployConfig                         # M8d
 
 
 # ================================================================ params.yaml

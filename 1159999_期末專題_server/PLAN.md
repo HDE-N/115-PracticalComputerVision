@@ -31,6 +31,9 @@
 > **第 5.17 節（網頁刪除場景檔，使用者 2026-12-16 要求：「請你新增刪除功能」）：使用者同意（2026-12-16：
 > 「同意，四項都照建議，開始寫刪除功能」）；驗收通過（2026-12-16：「檢查執行完畢，全部通過」；613 個單元測試，
 > 網頁刪除 m8c_test 由使用者確認）**。
+> M8c（含刪除）已 commit（b5e594c，2026-12-16，使用者授權：「請先 commit，然後撰寫 M8d 計劃」）。
+> **M8d 細節（部署到 GitHub Pages，第 5.18 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M8d」）；驗收通過（2026-12-16：627 個單元測試，
+> table_001 試跑與兩次部署到 `~/gs3d-pages-test`，網頁部署頁由使用者確認；push 到 GitHub 待建立儲存庫時進行）**。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -2354,6 +2357,126 @@ box_001、範本、有工作 / run / 流程、名稱不符、不存在時拒絕�
 - 第 1 項 `bash scripts/check.sh`（`workspace/m8c_delete_check.log`）：ruff、mypy（76 個檔案）、613 個單元測試全過。
 - 第 2 項（網頁）：刪除 `m8c_test` 後 `configs/scenes/` 不再有它，備份 `workspace/config_backups/scenes/m8c_test/20261216_105614_deleted.yaml`
   （`workspace/m8c_delete.log`）；table_001 顯示不能刪、box_001 顯示唯讀，由使用者確認。
+
+### 5.18 M8d 細節：部署到 GitHub Pages（2026-12-16；**使用者同意：「同意，六項都照建議，開始寫 M8d」**）
+
+**範圍**
+- 把 export 產生的靜態網站（`runs/14_export/<場景>/<run>/site/`）放到 GitHub Pages 的儲存庫資料夾，讓別人用網址看模型。
+- 終端機 `gs3d deploy` 與網頁的「部署」頁都做；網頁照舊只組 `gs3d` 指令（M8 決定 3）。
+- 部署到哪裡沿用 M7 決定 10 (a)：GitHub Pages；`gs3d deploy` 只複製檔案並列出 git 指令，**push 由使用者執行**。
+- 不在 M8d：走動模式、導覽點（M7e）；export 本身不改；學校網站、zip 打包（M7 決定 10 (b)(c)，沒選）。
+
+**現況（2026-12-16 查過）**
+- export 通過門檻時產生 `site/`：`index.html`（預設場景改成這個場景）、`.nojekyll`、`assets/<場景>.json`、
+  `assets/<場景>.splat`（硬連結）。table_001 最新的 export run `run_20261215_224916`（passed）的 .splat 為 44 MB。
+- 檢視器以相對路徑讀 `assets/<場景>.json`、`.splat`，three.js 與 GaussianSplats3D 由 CDN 載入：整個 `site/` 放在任何子資料夾都能用。
+- export 的 log 目前只提示「cp -r site … 再放到 GitHub Pages，不要放進課程 repo」，沒有部署指令。
+- GitHub 的限制（2026-12-16 查官方文件）：
+  - 單一檔案超過 100 MiB 時 push 會被擋，超過 50 MiB 有警告（.splat 上限 100 MB ≈ 95.4 MiB，不會被擋，但會有警告）；
+  - 發布的網站不能超過 1 GB；來源儲存庫建議不超過 1 GB；頻寬每月 100 GB（軟性限制）；
+  - 重新部署同一個場景時舊的 .splat 會留在 git 歷史裡：table_001 每部署一次儲存庫約多 44 MB。
+
+**1. 新指令 `gs3d deploy --scene S [--run R] [--dry-run]`**（決定 1）
+- 輸入：export run（省略 `--run` = 該場景 export 的 latest）；必須是 passed 且 `site/` 完整（同 export 的 site 檢查）。
+- 目標：`configs/pipeline.yaml` 新增 `deploy:`：
+  - `target_dir`：伺服器上 GitHub Pages 儲存庫的本機資料夾（使用者先 `git clone` 好；預設 null = 未設定）；
+  - `base_url`：網站網址（例：`https://<帳號>.github.io/<儲存庫>/`，預設 null，只用來顯示網址）。
+- 放的位置（決定 2）：`<target_dir>/<場景>/`，網址是 `<base_url><場景>/`；一個 Pages 儲存庫可以放多個場景。
+- 部署前檢查（不通過就停止，結束碼 1；`--dry-run` 只做檢查並列出將複製的檔案）：
+  - `target_dir` 已設定、存在；不能在本專案（課程 repo）或其他 git 儲存庫的裡面（避免把 100 MB 的模型 commit 進課程 repo）；
+    `target_dir` 本身沒有 `.git` 時照樣複製，但提醒「不是 git 儲存庫，要自己上傳」；
+  - `<target_dir>/<場景>/` 已存在但不是 gs3d 部署的（`gs3d_deploy.json` 沒有記錄）：停止，不覆蓋使用者自己的檔案；
+  - 每個檔案 ≤ 100 MiB（超過停止）、> 50 MiB 提醒；
+  - 部署後整個網站（`target_dir` 中 `.git` 以外）≤ 1 GB（超過停止）；`.git` 超過 1 GB 時提醒（儲存庫建議上限）；
+  - 剩餘空間足夠。
+- 複製：先複製到 `<target_dir>/.<場景>.tmp/`（實際複製，不用硬連結），完成後換掉舊的 `<場景>/`
+  （舊的是之前部署的複本，在 git 歷史中仍有；原始的 export run 不動）。
+- 首頁（決定 3）：`<target_dir>/index.html` 列出所有已部署的場景（名稱、說明、部署時間、連結）。
+  只在沒有首頁、或首頁是 gs3d 產生的（檔內有標記）時才寫；使用者自己寫的首頁不動。
+- 紀錄（決定 5）：
+  - `<target_dir>/gs3d_deploy.json`：每個場景目前部署的是哪個 export run、時間、大小（首頁也讀它）；
+  - export run 資料夾的 `deploys.jsonl`：每次部署附加一行（時間、目標、網址）。這是 run 完成後唯一會再寫入的檔案（同採用的標記）。
+- 結束時印出（決定 4）：網址（有 `base_url` 時），與要由使用者執行的指令：
+  `cd <target_dir> && git add -A <場景> index.html gs3d_deploy.json && git commit -m "部署 <場景>（<run>）" && git push`。
+- 程式：`pipeline/deploy.py`（第 5 層；用 `steps/export.py` 的 site 檢查），`cli.py` 加 `deploy` 子指令。
+
+**2. 網頁：部署頁 `#/deploy`**（頁首加「部署」）
+- 上方：部署設定（`target_dir`、`base_url`；未設定時顯示設定方法）、目標目前的大小與 `.git` 大小。
+- 每個場景：可部署的 export run（passed 且有 `site/`；標出 latest、大小）、目前部署的 run 與時間、網址連結。
+- 「部署」→ 先以 `--dry-run` 試跑（顯示檢查結果與將複製的檔案）→「確認部署」→ 執行 → 顯示結果、網址與 git 指令（可複製）。
+- 場景頁加「部署」連結（有 passed 的 export run 時）。
+- 部署不排隊（決定 6）：同「採用」，網頁伺服器直接執行並等它結束（複製約 100 MB，數秒內完成）；工作紀錄照常寫在 `workspace/jobs/`。
+- HTTP：`GET /api/deploy`（設定、各場景可部署的 run、目前部署狀態）；`POST /api/jobs` 新種類
+  `{"kind": "deploy", "scene", "run", "dry_run"}`；防護同 M8b。
+
+**3. 文件**：docs/pipeline.md 或新的 docs/deploy.md（部署的做法與檢查）、docs/webui.md、docs/api.md、docs/data_contracts.md
+（`gs3d_deploy.json`、`deploys.jsonl`）、README（第一次設定 GitHub Pages：建立儲存庫、clone 到伺服器、Settings → Pages
+選分支、伺服器的 GitHub ssh 金鑰）、CHANGELOG。先改文件再寫程式。
+
+**4. 測試**（單元測試，不連 GitHub、不執行 git）
+- 合成的 export run（`site/` 四個檔）與暫存的目標資料夾：第一次部署、重新部署（換掉舊的）、`--dry-run` 不寫檔；
+- 拒絕：未設定、目標不存在、在其他 git 儲存庫裡面、`<場景>/` 不是 gs3d 部署的、run 不是 passed 或沒有 `site/`、
+  檔案或總大小超過上限（測試時把上限改小）；
+- 首頁：沒有首頁時產生、gs3d 產生的會更新、使用者自己的首頁不動；`gs3d_deploy.json`、`deploys.jsonl` 的內容；
+- CLI 結束碼；網頁的 `GET /api/deploy`、deploy 工作（試跑、執行、不排隊）、POST 防護。
+
+**需要使用者決定**（建議值寫在前面）
+1. `gs3d deploy` 什麼時候做：
+   - (a) 現在做（從 M7e 提前；不需要教室資料，用 table_001 驗收；M7e 只剩走動模式與導覽點）（建議）
+   - (b) 等 M7e 一起做
+2. 目標資料夾的結構：
+   - (a) 每個場景一個子資料夾 `<target_dir>/<場景>/`，一個 Pages 儲存庫放多個場景（建議；教室、物品可以放在同一個網站）
+   - (b) 一個儲存庫只放一個場景（放在根目錄）
+3. 首頁：
+   - (a) 自動產生簡單的場景清單（只在沒有首頁或首頁是 gs3d 產生的時候寫）（建議）
+   - (b) 不產生，使用者自己寫首頁
+4. git 操作：
+   - (a) 只複製檔案，列出 git add / commit / push 指令由使用者執行（建議；同 M7 決定 10，伺服器不用有 GitHub 的寫入權限）
+   - (b) `gs3d deploy` 也執行 git add / commit，push 由使用者執行
+   - (c) 全部自動（伺服器要設好 GitHub 的 ssh 金鑰，網頁按一下就上線）
+5. 部署紀錄：
+   - (a) 目標的 `gs3d_deploy.json`（目前狀態）+ export run 的 `deploys.jsonl`（歷史）（建議；同 M7 計劃「部署紀錄寫在 run 資料夾」）
+   - (b) 只寫在 `workspace/deploys/`
+6. 網頁上的部署：
+   - (a) 不排隊，直接執行（同採用；幾秒內完成）（建議）
+   - (b) 排進 GPU 佇列（訓練期間不能部署）
+
+**驗收**（使用者執行；不含手動停止）
+0. （只做一次）準備目標：在 GitHub 建一個公開的儲存庫並開啟 Pages，clone 到伺服器（例：`~/gs3d-pages`），
+   填入 `deploy.target_dir`、`deploy.base_url`。不想先上 GitHub 時，可以先用一個空資料夾驗收第 1、2 項。
+1. `bash scripts/check.sh` 全部通過。
+2. 網頁部署頁：table_001 列出 `run_20261215_224916`（latest）→ 試跑顯示檢查與檔案 → 確認部署：
+   `<target_dir>/table_001/` 有 index.html、.nojekyll、assets 的兩個檔；首頁列出 table_001；
+   `gs3d_deploy.json` 與 export run 的 `deploys.jsonl` 有紀錄；再部署一次照常換掉、不重複。
+3. （有 GitHub 儲存庫時）照網頁顯示的 git 指令 push，用電腦與手機開 `<base_url>table_001/`，模型正常顯示。
+
+**實作備註（2026-12-16，實作時補充的細節；計劃的範圍與決定不變）**
+- 拒絕從原資料夾匯入的 export run（box_001）：它們是指向原資料夾的符號連結，寫 `deploys.jsonl` 會寫進原資料夾（不可修改）。
+- 目標資料夾也不能包含本專案或工作區；重新部署時舊的 `<場景>/` 先改名成 `.<場景>.old/`，新的換上後才刪。
+- 同一時間只能一個部署：`workspace/deploy.lock`（flock，終端機與網頁共用）；`--dry-run` 不取鎖、不寫任何檔案。
+- git 指令多加 `.nojekyll`（目標根目錄沒有時 gs3d 會建立）；首頁不是 gs3d 產生的時候不列 `index.html`；
+  目標不是 git 儲存庫時不印 git 指令，改成提醒自己上傳。
+- 部署頁的連結放在場景頁（有網頁模型時）；部署頁不自動更新（同執行頁）。
+- export 的 log 提示改成 `gs3d deploy --scene <場景>`（只改提示文字，計算、檢查、stats 不變）。
+- 程式：`pipeline/deploy.py`（新）、`config/schema.py`（DeployConfig）、`cli.py`（deploy）、`webui/jobs.py`（kind = deploy，不排隊）、
+  `webui/app.py`（`GET /api/deploy`）、網頁（部署頁）；測試 `tests/unit/test_pipeline_deploy.py`。
+
+**驗收結果**
+- 第 1 項（2026-12-16，`workspace/m8d_check.log`）：第一次 ruff 2 項（PTH118 `os.path.join`、PTH121 `os.path.samefile`）
+  未過，改成 pathlib 寫法（行為不變）後全過：ruff、mypy（77 個檔案）、627 個單元測試。
+- 第 0、2、3 項（2026-12-16，使用者授權 Claude 執行一次：「現在提供你權限，用於執行你前面所提供的這些指令（僅限此次）」）：
+  - 第 0 項：目標用空資料夾 `~/gs3d-pages-test`（不是 git 儲存庫），`deploy.target_dir` 填入；`base_url` 保持 null；
+  - 第 2 項（`workspace/m8d_dry.log`）：`gs3d deploy --scene table_001 --dry-run` 結束碼 0，六項 [OK]、
+    列出 4 個檔案（.splat 44.1 MB）、提醒「不是 git 儲存庫」；目標資料夾維持空的；
+  - 第 3 項（`workspace/m8d_deploy.log`、`workspace/m8d_result.log`）：以網頁工作執行的同一個指令
+    `gs3d deploy --scene table_001 --run run_20261215_224916` 部署兩次，結束碼都是 0；第二次顯示「換掉目前部署的 …」。
+    `table_001/` 有 index.html（預設場景 table_001）、.nojekyll、assets 的兩個檔；.splat 內容與 export 相同，
+    是獨立的複本（硬連結數 1，inode 不同）；首頁只列一次 table_001；`gs3d_deploy.json` 一個場景；
+    export run 的 `deploys.jsonl` 兩行；沒有留下 `.table_001.tmp/`、`.table_001.old/`。
+  - 網頁部署頁（畫面、試跑、確認部署）：使用者確認（2026-12-16：「網頁驗收做完了」）。
+  - （選做）push 到 GitHub、以電腦與手機開網址：待使用者建立 GitHub Pages 儲存庫時進行。
+- **M8d 驗收通過（2026-12-16）**。`configs/pipeline.yaml` 的 `deploy.target_dir` 暫時是驗收用的 `~/gs3d-pages-test`，
+  建立 GitHub Pages 儲存庫的 clone 後改成它的路徑。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

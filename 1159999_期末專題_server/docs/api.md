@@ -121,6 +121,8 @@ gs3d runs adopt --scene <scene> --step <步驟> <run>
   - 試跑只有支援的步驟（sfm、train、dense）可以。
 - `fetch`（M8c，從 Pi 下載）：`scene`（Pi 上的場景名稱，可以還沒有設定檔）、`session`、`kind_on_pi`（`video` / `photo`）
   → `gs3d pi fetch --scene S --session X --kind K`。下載有自己的佇列（docs/webui.md 第 4 節）。
+- `deploy`（M8d，部署到 GitHub Pages）：`scene`、`run`（export 的 run 名稱，省略 = latest）、`dry_run`
+  → `gs3d deploy --scene S [--run R] [--dry-run]`。不排隊：網頁伺服器直接執行並等它結束（同採用），回傳工作與結果（含 `log`）。
 - `--set` 以 `gs3d config check --set` 同樣的方式驗證（不寫入設定檔）；路徑類的欄位只接受名稱，不接受路徑。
 - 回傳的工作：`job`、`kind`、`scene`、`step`、`dry_run`、`queued`、`args`、`command`、`created`、`state`、`exit_code`、
   `exit_text`、`pid`、`started`、`finished`、`seconds`、`stop_requested`（狀態見 data_contracts 第 17 節）。
@@ -143,3 +145,23 @@ gs3d runs adopt --scene <scene> --step <步驟> <run>
 | `/api/scene-file/<場景>` | `{"text", "sha256"}` → 驗證、確認 SHA-256 沒變、備份、原子寫入；回傳 `{"scene", "sha256", "backup"}`；不能存時 400 |
 | `/api/scene-new` | `{"template": "tabletop" / "room", "name", "description", "profile", "crop": "auto" 或 {"min", "max"}, "object_dims_mm": [l, w, h] 或 null}` → 建立 `configs/scenes/<name>.yaml`；回傳 `{"scene", "path"}` |
 | `/api/scene-delete/<場景>` | `{"confirm": "<場景名稱>"}` → 把場景檔移到 `workspace/config_backups/scenes/<場景>/<時間>_deleted.yaml`；回傳 `{"scene", "backup"}`；不能刪（box_001、範本、已有 run 或流程紀錄、有排隊或執行中的工作、名稱不符）時 400 |
+
+## 8. HTTP 介面：部署（M8d）
+
+`GET /api/deploy`（docs/deploy.md）：
+```json
+{
+  "target": {"target_dir": "/home/…/gs3d-pages", "base_url": "https://…/", "ok": true, "error": null,
+             "is_git": true, "site_bytes": 44100000, "git_bytes": 46000000},
+  "scenes": [
+    {"scene": "table_001",
+     "runs": [{"run": "run_20261215_224916", "status": "passed", "is_latest": true, "created": "…",
+               "bytes": 44096960, "imported": false}],
+     "deployed": {"run": "run_20261215_224916", "deployed": "2026-12-16T12:00:00", "bytes": 44096960,
+                  "url": "https://…/table_001/"}}
+  ]
+}
+```
+- `target.ok` 為 false 時（未設定、不存在、在其他 git 儲存庫裡面…）`error` 說明，`scenes` 照常列出。
+- `runs`：有 `site/` 的 export run（新的在前）；`deployed`：`gs3d_deploy.json` 中這個場景的紀錄，沒有部署過為 null。
+- 部署：`POST /api/jobs` 的 `deploy`（第 6 節）。
