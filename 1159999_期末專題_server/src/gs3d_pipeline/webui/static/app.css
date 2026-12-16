@@ -1,4 +1,4 @@
-/* gs3d 網頁介面（M8a、M8b）。程式來源：③ 自行撰寫（2026-12-16） */
+/* gs3d 網頁介面（M8a、M8b、M8c）。程式來源：③ 自行撰寫（2026-12-16） */
 :root {
   --ok: #1e8e3e; --warn: #b88600; --bad: #c5221f; --run: #1a73e8; --off: #80868b;
   --line: #dadce0; --bg-soft: #f6f8fa;
@@ -43,3 +43,7 @@ form { border: 1px solid var(--line); padding: 8px 12px; max-width: 1100px; }
 form > div { margin: 6px 0; }
 textarea, input[name="presets"] { font-family: ui-monospace, monospace; font-size: 12px; }
 button { cursor: pointer; } button:disabled { cursor: default; }
+textarea[name="text"] { width: 100%; }
+fieldset.crop-box { border: 1px dashed var(--line); margin: 4px 0; }
+fieldset.crop-box:disabled { opacity: 0.5; }
+pre.diff .add { color: var(--ok); } pre.diff .del { color: var(--bad); }

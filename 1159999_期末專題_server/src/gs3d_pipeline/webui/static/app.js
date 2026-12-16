@@ -1,10 +1,13 @@
 /*
-  gs3d 網頁介面（M8a、M8b）：讀 /api/… 的 JSON 組成頁面（docs/webui.md、docs/api.md 第 5、6 節）。
+  gs3d 網頁介面（M8a–M8c）：讀 /api/… 的 JSON 組成頁面（docs/webui.md、docs/api.md 第 5–7 節）。
   - 網址用 #/… 切換；畫面上有東西在執行時每 2 秒自動更新（保留捲動位置與展開的區塊）。
   - 所有文字都先跳脫再放進 HTML；summary.md 自己轉換標題、表格、清單（M8a 決定 4，不用外部套件）。
   - M8b：工作頁、執行頁（流程、單一步驟：先試跑或預覽指令，再確認執行）、流程接續、採用 run；
-    送出一律 POST JSON 並帶 X-Gs3d: 1（docs/webui.md 第 4 節）。執行頁不自動更新，以免清掉填到一半的表單。
-  程式來源：③ 自行撰寫（M8a、M8b，2026-12-16，PLAN.md 第 5.14、5.15 節）
+    送出一律 POST JSON 並帶 X-Gs3d: 1（docs/webui.md 第 5 節）。執行頁不自動更新，以免清掉填到一半的表單。
+  - M8c：資料頁（伺服器與 Pi 上的 session、從 Pi 下載）、新建場景、修改場景檔（先檢查看差異再存檔）、
+    刪除還沒有 run 的場景檔（輸入名稱確認，PLAN.md 第 5.17 節）；
+    執行頁可由資料頁帶入 session（#/exec/<場景>/<session>）。這些頁面也不自動更新。
+  程式來源：③ 自行撰寫（M8a、M8b、M8c，2026-12-16，PLAN.md 第 5.14–5.16 節）
 */
 "use strict";
 
@@ -50,6 +53,7 @@ function fmt(v) {
 function when(iso) { return iso ? esc(String(iso).replace("T", " ")) : "—"; }
 function mb(bytes) { return bytes == null ? "—" : `${(bytes / 1e6).toFixed(1)} MB`; }
 function gb(bytes) { return `${(bytes / 1e9).toFixed(1)} GB`; }
+function size(bytes) { return bytes == null ? "—" : (bytes >= 1e9 ? gb(bytes) : mb(bytes)); }
 function dur(s) {
   if (s == null) return "—";
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = Math.round(s % 60);
@@ -87,7 +91,7 @@ function jobChip(j) {
   const [cls, text] = JOB_STATE[j.state] || ["off", j.state || "未知"];
   return chip(cls, j.state === "running" && j.stop_requested ? "停止中" : text);
 }
-const KIND_TEXT = { pipeline: "流程", resume: "流程接續", step: "單一步驟", adopt: "採用" };
+const KIND_TEXT = { pipeline: "流程", resume: "流程接續", step: "單一步驟", adopt: "採用", fetch: "從 Pi 下載" };
 function jobKind(j) { return esc(KIND_TEXT[j.kind] || j.kind) + (j.dry_run ? "（試跑）" : ""); }
 function jobResult(d) {
   return `<p>${jobChip(d)} <a href="#/job/${enc(d.job)}">${esc(d.job)}</a>　<code>${esc(d.command)}</code></p>`
@@ -168,7 +172,8 @@ async function pageScenes() {
       + `<td>${esc(sc.description)}${err}</td><td><div class="steps-chips">${chips}</div></td><td>${wm}</td></tr>`;
   });
   const html = `<h1>場景</h1><table><tr><th>場景</th><th>類型</th><th>說明</th><th>各步驟的 latest</th><th>網頁模型</th></tr>`
-    + `${rows.join("")}</table>`;
+    + `${rows.join("")}</table>`
+    + '<p><a href="#/scene-new">＋ 新建場景</a>　<a href="#/data">資料（伺服器與 Pi 上的 session）</a></p>';
   return { html, live };
 }
 
@@ -199,7 +204,8 @@ async function pageScene(name) {
   const html = `<p><a href="#/">場景</a> / ${esc(sc.name)}</p>`
     + `<h1>${esc(sc.name)} <span class="muted">${esc(TYPE_TEXT[sc.type] || sc.type || "")}</span></h1>`
     + `<p>${esc(sc.description)}${model}</p>`
-    + (sc.has_config && !sc.config_error ? `<p><a href="#/exec/${enc(sc.name)}">▶ 執行流程或步驟</a></p>` : "")
+    + (sc.has_config ? "<p>" + (sc.config_error ? "" : `<a href="#/exec/${enc(sc.name)}">▶ 執行流程或步驟</a>　`)
+      + `<a href="#/scene-edit/${enc(sc.name)}">編輯設定檔</a></p>` : "")
     + (sc.config_error ? `<p class="error">設定錯誤：${esc(sc.config_error)}</p>` : "")
     + (warns.length ? `<h2>latest 中未過的品質門檻</h2><ul>${warns.join("")}</ul>` : "")
     + `<h2>步驟</h2><table><tr><th>步驟</th><th>latest</th><th>狀態</th><th>建立</th><th>主要指標</th><th>歷史 run</th></tr>${stepRows}</table>`
@@ -342,7 +348,8 @@ async function pageJobs() {
     + `<td>${when(j.created)}</td><td>${when(j.started)}</td><td class="num">${dur(j.seconds)}</td></tr>`).join("");
   const html = "<h1>工作</h1>"
     + (d.busy ? `<p>${chip("off", "等待中")} ${esc(d.busy)}</p>` : "")
-    + '<p class="muted">網頁送出的工作（新的在前）。流程與單一步驟一次只跑一個；終端機啟動的 gs3d 工作也算。</p>'
+    + '<p class="muted">網頁送出的工作（新的在前）。流程與單一步驟一次只跑一個；終端機啟動的 gs3d 工作也算。'
+    + '從 Pi 下載另外排隊（一次一個），可以和 GPU 工作同時進行。</p>'
     + (rows ? `<table><tr><th>工作</th><th>狀態</th><th>種類</th><th>場景</th><th>指令</th><th>送出</th><th>開始</th>`
       + `<th>耗時</th></tr>${rows}</table>` : '<p class="muted">還沒有工作</p>');
   return { html, live };
@@ -355,7 +362,8 @@ async function pageJob(name) {
   if (j.queued && j.state === "queued") stop = `<button type="button" data-action="stop" data-job="${esc(j.job)}" data-what="取消">取消</button>`;
   if (j.queued && j.state === "running" && !j.stop_requested) {
     stop = `<button type="button" data-action="stop" data-job="${esc(j.job)}" data-what="停止">停止</button>`
-      + ' <span class="muted">同 Ctrl+C：run 記為中斷，之後可以接續；30 秒後還沒結束才強制結束</span>';
+      + (j.kind === "fetch" ? ' <span class="muted">同 Ctrl+C：已下載的部分留在 .partial_ 資料夾，再下載時接續</span>'
+        : ' <span class="muted">同 Ctrl+C：run 記為中斷，之後可以接續；30 秒後還沒結束才強制結束</span>');
   }
   const busy = j.state === "queued" ? (await api("/api/jobs")).busy : null;
   const related = (j.related || []).map((r) => {
@@ -367,7 +375,8 @@ async function pageJob(name) {
     + `<h1>${jobKind(j)} <span class="muted">${esc(j.job)}</span></h1>`
     + `<p>${jobChip(j)} ${stop}</p>`
     + (busy ? `<p class="muted">${esc(busy)}</p>` : "")
-    + `<table class="kv"><tr><td>場景</td><td><a href="#/scene/${enc(j.scene)}">${esc(j.scene)}</a></td></tr>`
+    + `<table class="kv"><tr><td>場景</td><td><a href="${j.kind === "fetch" ? "#/data" : `#/scene/${enc(j.scene)}`}">`
+    + `${esc(j.scene)}</a></td></tr>`
     + `<tr><td>指令</td><td><code>${esc(j.command)}</code></td></tr>`
     + `<tr><td>送出</td><td>${when(j.created)}</td></tr><tr><td>開始</td><td>${when(j.started)}</td></tr>`
     + `<tr><td>結束</td><td>${when(j.finished)}（${dur(j.seconds)}）</td></tr>`
@@ -380,6 +389,7 @@ async function pageJob(name) {
 
 // ---------------------------------------------------------------- 執行頁（M8b）
 let execForm = null;     // /api/form/<場景> 的內容
+let execSession = "";    // M8c：由資料頁帶入的 session（#/exec/<場景>/<session>），預先勾選
 function options(items, selected) {
   return items.map(([v, t]) => `<option value="${esc(v)}"${v === selected ? " selected" : ""}>${esc(t)}</option>`).join("");
 }
@@ -397,7 +407,8 @@ function stepFields(name) {
   if (!st) return "";
   let html = "";
   if (name === "ingest") {
-    html += f.sessions.length ? `<div>session（incoming/${esc(f.scene)}/）<select name="source">${options(f.sessions.map((s) => [s, s]), "")}</select></div>`
+    html += f.sessions.length ? `<div>session（incoming/${esc(f.scene)}/）<select name="source">`
+      + `${options(f.sessions.map((s) => [s, s]), execSession)}</select></div>`
       : `<div class="error">workspace/incoming/${esc(f.scene)}/ 底下沒有 session</div>`;
   } else if (st.upstream) {
     const runs = f.runs[st.upstream] || [];
@@ -417,16 +428,20 @@ function stepFields(name) {
   return html;
 }
 
-async function pageExec(scene) {
+async function pageExec(scene, session = "") {
   execForm = await api(`/api/form/${enc(scene)}`);
+  execSession = session;
   const f = execForm;
   const order = f.pipeline_order.map((s) => [s, s]);
   const sessions = f.sessions.length
-    ? f.sessions.map((s) => `<label><input type="checkbox" name="sources" value="${esc(s)}"> ${esc(s)}</label>`).join("　")
+    ? f.sessions.map((s) => `<label><input type="checkbox" name="sources" value="${esc(s)}"${s === session ? " checked" : ""}>`
+      + ` ${esc(s)}</label>`).join("　")
     : '<span class="muted">（沒有；範圍不含 ingest 時不需要）</span>';
   const steps = f.steps.map((s) => [s.name, `${s.title}（${s.name}）${s.experimental ? "［實驗］" : ""}`]);
   const html = `<p><a href="#/">場景</a> / <a href="#/scene/${enc(scene)}">${esc(scene)}</a> / 執行</p>`
     + `<h1>執行 <span class="muted">${esc(scene)}</span></h1>`
+    + (session && !f.sessions.includes(session) ? `<p class="error">incoming/${esc(scene)}/ 底下沒有 ${esc(session)}</p>`
+      : (session ? `<p>已帶入 session ${esc(session)}（流程已勾選；單一步驟選 ingest 時預先選好）</p>` : ""))
     + '<p class="muted">網頁只組 gs3d 指令並在伺服器上執行，結果與在終端機執行相同。'
     + '能試跑的先試跑看計劃，其他先預覽指令，再按「確認執行」；確認後排隊，跳到工作頁。</p>'
     + '<h2>流程</h2><form data-kind="pipeline">'
@@ -577,6 +592,230 @@ async function stopJob(btn) {
   render();
 }
 
+// ---------------------------------------------------------------- 資料（M8c）
+const MODE_TEXT = { video: "錄影", scene: "照片", photo: "照片", calib: "標定" };
+const TEMPLATE_TEXT = { tabletop: "物品（_template_tabletop.yaml）", room: "教室（_template_room.yaml）" };
+let piHtml = "";         // 讀取 Pi 的結果（重新整理時保留）
+let fetchPending = null; // 預覽過、等待確認的下載
+
+function partsText(s) {
+  return s.groups ? `${s.groups} 組` : (s.segments ? `${s.segments} 段` : "—");
+}
+
+async function pageData() {
+  const d = await api("/api/data");
+  const rows = d.sessions.map((s) => {
+    const ing = s.ingested.map((r) => `${esc(r.run)} ${runChip(r)}${r.is_latest ? " " + tag("latest") : ""}`).join("<br>");
+    const warn = s.scene_in_json && s.scene_in_json !== s.scene
+      ? `<br><span class="error">session.json 的 scene 是 ${esc(s.scene_in_json)}（ingest 會拒絕）</span>` : "";
+    const tpl = s.profile === "room" ? "room" : "tabletop";
+    const act = s.has_scene_config
+      ? `<a href="#/exec/${enc(s.scene)}/${enc(s.session)}">執行流程</a>`
+      : `<a href="#/scene-new/${enc(s.scene)}/${tpl}${s.profile ? `/${enc(s.profile)}` : ""}">建立場景</a>`;
+    return `<tr><td>${esc(s.scene)}${s.has_scene_config ? "" : ' <span class="muted">（沒有設定檔）</span>'}${warn}</td>`
+      + `<td>${esc(s.session)}</td><td>${esc(MODE_TEXT[s.mode] || s.mode || "?")}</td><td>${when(s.created)}</td>`
+      + `<td>${esc(s.profile || "—")}</td><td class="num">${esc(fmt(s.cameras))}</td><td class="num">${dur(s.duration_s)}</td>`
+      + `<td class="num">${partsText(s)}</td><td class="num">${size(s.bytes)}</td>`
+      + `<td>${s.ended ? chip("ok", "已結束") : chip("warn", "沒有 session_summary.json")}</td>`
+      + `<td>${ing || '<span class="muted">未匯入</span>'}</td><td>${act}</td></tr>`;
+  }).join("");
+  const html = "<h1>資料</h1>"
+    + `<h2>伺服器上（workspace/incoming/）</h2>`
+    + (rows ? `<table><tr><th>場景</th><th>session</th><th>種類</th><th>拍攝時間</th><th>設定檔</th><th>相機</th><th>長度</th>`
+      + `<th>片段 / 組</th><th>大小</th><th>結束</th><th>已匯入（ingest run）</th><th></th></tr>${rows}</table>`
+      : '<p class="muted">還沒有 session</p>')
+    + '<p class="muted">建立場景時名稱要和 Pi 上的場景名稱相同（ingest 會比對 session.json 的 scene）。</p>'
+    + "<h2>Pi 上</h2>"
+    + '<p><button type="button" data-action="pi-load">讀取 Pi 上的 session</button>'
+    + ' <span class="muted">（讀 Pi 網頁的 /api/files；Pi 網頁要開著）</span></p>'
+    + `<div id="pi-out">${piHtml}</div><div id="fetch-out"></div>`;
+  return { html, live: false };
+}
+
+async function loadPi(btn) {
+  btn.disabled = true;
+  const out = document.getElementById("pi-out");
+  out.innerHTML = '<p class="muted">讀取中…</p>';
+  try {
+    const d = await api("/api/pi/sessions");
+    const remote = [...d.remote].sort((a, b) => String(b.session).localeCompare(String(a.session)));
+    const rows = remote.map((s) => {
+      const here = s.local ? tag("伺服器上已有") : (s.partial ? chip("warn", "下載一半") : "");
+      const btnText = s.local ? "補下載" : (s.partial ? "接續下載" : "下載");
+      const act = s.downloadable
+        ? `<button type="button" data-action="fetch-preview" data-scene="${esc(s.scene)}" data-session="${esc(s.session)}"`
+          + ` data-kind="${esc(s.kind)}">${btnText}</button>`
+        : `<span class="muted">${esc(s.reason || "")}</span>`;
+      const state = s.open ? chip("run", "錄影中") : (s.ended ? chip("ok", "已結束") : chip("warn", "未結束"));
+      return `<tr><td>${esc(MODE_TEXT[s.kind] || s.kind)}</td><td>${esc(s.scene)}</td><td>${esc(s.session)}</td>`
+        + `<td>${when(s.created)}</td><td>${esc(s.profile || "—")}</td><td class="num">${dur(s.duration_s)}</td>`
+        + `<td class="num">${partsText(s)}${s.incomplete ? `（${esc(s.incomplete)} 個不完整）` : ""}</td>`
+        + `<td class="num">${size(s.bytes)}</td><td>${state}</td><td>${here}</td><td>${act}</td></tr>`;
+    }).join("");
+    const head = `<p class="muted">Pi ${esc(d.pi.host || "（未設定）")}:${esc(d.pi.data_root || "")}　讀取時間 ${esc(new Date().toLocaleString("zh-TW", { hour12: false }))}</p>`;
+    piHtml = d.pi.ok
+      ? head + (rows ? `<table><tr><th>種類</th><th>場景</th><th>session</th><th>拍攝時間</th><th>設定檔</th><th>長度</th>`
+        + `<th>片段 / 組</th><th>大小</th><th>狀態</th><th>伺服器上</th><th></th></tr>${rows}</table>` : '<p class="muted">Pi 上沒有 session</p>')
+      : head + `<p class="error">讀不到 Pi：${esc(d.pi.error)}</p>`
+        + '<p class="muted">檢查 configs/pipeline.yaml 的 pi.host、Pi 網頁是否開著（README「從 Pi 下載」）。</p>';
+  } catch (e) {
+    piHtml = `<p class="error">${esc(e.message)}</p>`;
+  }
+  const out2 = document.getElementById("pi-out");
+  if (out2) out2.innerHTML = piHtml;
+  btn.disabled = false;
+}
+
+async function fetchPreview(btn) {
+  const out = document.getElementById("fetch-out");
+  const b = { kind: "fetch", scene: btn.dataset.scene, session: btn.dataset.session, kind_on_pi: btn.dataset.kind };
+  fetchPending = null;
+  try {
+    const d = await post("/api/jobs", { ...b, preview: true });
+    fetchPending = b;
+    out.innerHTML = `<p>將執行：<code>${esc(d.command)}</code></p>`
+      + `<p><button type="button" data-action="fetch-go">確認下載</button> <span class="muted">排隊後跳到工作頁</span></p>`;
+    out.scrollIntoView({ block: "nearest" });
+  } catch (e) {
+    out.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  }
+}
+
+async function fetchGo(btn) {
+  if (!fetchPending) return;
+  btn.disabled = true;
+  try {
+    const d = await post("/api/jobs", fetchPending);
+    fetchPending = null;
+    location.hash = `#/job/${enc(d.job)}`;
+  } catch (e) {
+    document.getElementById("fetch-out").innerHTML += `<p class="error">${esc(e.message)}</p>`;
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- 新建場景（M8c）
+function vecInputs(name) {
+  return ["x", "y", "z"].map((a) => `${a} <input type="number" step="any" name="${name}_${a}" size="7">`).join(" ");
+}
+
+async function pageSceneNew(name = "", template = "tabletop", profile = "") {
+  const d = await api("/api/data");
+  const tpls = d.templates.map((t) => [t, TEMPLATE_TEXT[t] || t]);
+  const profs = [["", "（照範本）"], ...d.profiles.map((p) => [p, p])];
+  if (profile && !d.profiles.includes(profile)) profs.push([profile, `${profile}（rig.yaml 沒有）`]);
+  const html = `<p><a href="#/">場景</a> / 新建</p><h1>新建場景</h1>`
+    + '<p class="muted">由範本建立 configs/scenes/&lt;名稱&gt;.yaml：只改下面幾項，其他內容與註解照範本；'
+    + "建立後可以在「編輯設定檔」修改其他項目。</p>"
+    + '<form data-form="scene-new">'
+    + `<div>名稱 <input name="name" size="30" spellcheck="false" value="${esc(name)}"> `
+    + '<span class="muted">英數字、_、-（同 Pi）；要和 Pi 上的場景名稱相同，ingest 會比對</span></div>'
+    + `<div>範本 <select name="template">${options(tpls, d.templates.includes(template) ? template : d.templates[0])}</select></div>`
+    + '<div>說明 <input name="description" size="60"> <span class="muted">留白 = 照範本</span></div>'
+    + `<div>設定檔（rig.yaml 的 profiles）<select name="profile">${options(profs, profile)}</select></div>`
+    + '<div>裁切框：<label><input type="radio" name="crop" value="auto" checked> 自動（相機範圍）</label>'
+    + ' <label><input type="radio" name="crop" value="box"> 手填（對齊後座標，公尺）</label></div>'
+    + `<fieldset class="crop-box" disabled><div>min ${vecInputs("min")}</div><div>max ${vecInputs("max")}</div></fieldset>`
+    + `<div>物品尺寸（mm，順序不限；留空 = null）${vecInputs("dims")}</div>`
+    + '<div><button type="button" data-action="scene-new">建立</button></div><div class="result"></div></form>';
+  return { html, live: false };
+}
+
+function readVec(form, name) {
+  const v = ["x", "y", "z"].map((a) => form.elements[`${name}_${a}`].value.trim());
+  if (v.every((x) => x === "")) return null;
+  return v.map((x) => (x === "" ? null : Number(x)));
+}
+
+async function sceneNew(btn) {
+  const form = btn.closest("form");
+  const el = form.elements;
+  const out = form.querySelector(".result");
+  const b = { template: el.template.value, name: el.name.value.trim(), description: el.description.value.trim(),
+    profile: el.profile.value, object_dims_mm: readVec(form, "dims") };
+  b.crop = form.querySelector('input[name="crop"]:checked').value === "auto" ? "auto"
+    : { min: readVec(form, "min"), max: readVec(form, "max") };
+  btn.disabled = true;
+  try {
+    const d = await post("/api/scene-new", b);
+    location.hash = `#/scene-edit/${enc(d.scene)}`;
+  } catch (e) {
+    out.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- 修改場景檔（M8c）
+async function pageSceneEdit(scene) {
+  const f = await api(`/api/scene-file/${enc(scene)}`);
+  const html = `<p><a href="#/">場景</a> / <a href="#/scene/${enc(scene)}">${esc(scene)}</a> / 設定檔</p>`
+    + `<h1>設定檔 <span class="muted">configs/scenes/${esc(scene)}.yaml</span></h1>`
+    + (f.editable ? '<p class="muted">修改後按「檢查」看驗證結果與差異，沒有問題再「存檔」（舊檔備份到 '
+      + `workspace/config_backups/scenes/${esc(scene)}/）。name 不能改。</p>`
+      : `<p class="error">${esc(f.reason)}</p>`)
+    + `<form data-form="scene-edit" data-scene="${esc(scene)}" data-sha="${esc(f.sha256)}" data-editable="${f.editable ? 1 : 0}">`
+    + `<div><textarea name="text" rows="36" cols="120" spellcheck="false">${esc(f.text)}</textarea></div>`
+    + '<div><button type="button" data-action="scene-check">檢查</button> '
+    + '<button type="button" data-action="scene-save" disabled>存檔</button></div><div class="result"></div></form>'
+    + "<h2>刪除這個場景檔</h2>"
+    + (f.deletable
+      ? '<p class="muted">檔案移到 workspace/config_backups/scenes/'
+        + `${esc(scene)}/（…_deleted.yaml），刪錯了可以複製回 configs/scenes/ 復原。只刪場景檔，不刪 run 與 incoming 的資料。</p>`
+        + `<form data-form="scene-delete" data-scene="${esc(scene)}"><div>輸入場景名稱 <code>${esc(scene)}</code> 確認：`
+        + '<input name="confirm" size="30" spellcheck="false" autocomplete="off"> '
+        + '<button type="button" data-action="scene-delete" disabled>刪除</button></div><div class="result"></div></form>'
+      : `<p class="muted">不能刪：${esc(f.delete_reason)}</p>`);
+  return { html, live: false };
+}
+
+async function sceneDelete(btn) {
+  const form = btn.closest("form");
+  const scene = form.dataset.scene;
+  if (form.elements.confirm.value !== scene) return;
+  btn.disabled = true;
+  try {
+    const r = await post(`/api/scene-delete/${enc(scene)}`, { confirm: form.elements.confirm.value });
+    alert(`已刪除 ${scene}（備份：${r.backup}）`);
+    location.hash = "#/";
+  } catch (e) {
+    form.querySelector(".result").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    btn.disabled = false;
+  }
+}
+
+function diffBlock(lines) {
+  if (!lines.length) return '<p class="muted">和目前的檔案相同</p>';
+  const cls = (l) => (l.startsWith("+") && !l.startsWith("+++") ? "add" : (l.startsWith("-") && !l.startsWith("---") ? "del" : ""));
+  return `<pre class="diff">${lines.map((l) => `<span class="${cls(l)}">${esc(l)}</span>`).join("\n")}</pre>`;
+}
+
+async function sceneCheck(btn) {
+  const form = btn.closest("form");
+  const out = form.querySelector(".result");
+  const save = form.querySelector('[data-action="scene-save"]');
+  save.disabled = true;
+  try {
+    const r = await post("/api/scene-check", { scene: form.dataset.scene, text: form.elements.text.value });
+    out.innerHTML = (r.ok ? `<p>${chip("ok", "設定合法")}</p>` : `<p class="error">${esc(r.error)}</p>`) + diffBlock(r.diff);
+    save.disabled = !(r.ok && r.diff.length && form.dataset.editable === "1");
+  } catch (e) {
+    out.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  }
+}
+
+async function sceneSave(btn) {
+  const form = btn.closest("form");
+  const out = form.querySelector(".result");
+  btn.disabled = true;
+  try {
+    const r = await post(`/api/scene-file/${enc(form.dataset.scene)}`, { text: form.elements.text.value, sha256: form.dataset.sha });
+    form.dataset.sha = r.sha256;
+    out.innerHTML = `<p>${chip("ok", "已存檔")} ${r.backup ? `舊檔備份：<code>${esc(r.backup)}</code>` : "（內容沒有變）"}</p>`;
+  } catch (e) {
+    out.innerHTML += `<p class="error">${esc(e.message)}</p>`;
+  }
+}
+
 // ---------------------------------------------------------------- 模型
 async function pageModel(scene) {
   const cat = await api("/api/catalog");
@@ -654,7 +893,10 @@ async function render(auto = false) {
     else if (page === "system") res = await pageSystem();
     else if (page === "jobs" && !args.length) res = await pageJobs();
     else if (page === "job" && args.length === 1) res = await pageJob(args[0]);
-    else if (page === "exec" && args.length === 1) res = await pageExec(args[0]);
+    else if (page === "exec" && (args.length === 1 || args.length === 2)) res = await pageExec(args[0], args[1] || "");
+    else if (page === "data" && !args.length) res = await pageData();
+    else if (page === "scene-new" && args.length <= 3) res = await pageSceneNew(...args);
+    else if (page === "scene-edit" && args.length === 1) res = await pageSceneEdit(args[0]);
     else res = { html: '<p class="error">沒有這個頁面</p>', live: false };
     if (my !== token) return;
     const open = new Set([...app.querySelectorAll("details[open]")].map((d) => d.dataset.key));
@@ -685,12 +927,23 @@ app.addEventListener("click", (e) => {
   else if (action === "resume-go") resumeGo();
   else if (action === "adopt") adoptRun(t);
   else if (action === "stop") stopJob(t);
+  else if (action === "pi-load") loadPi(t);
+  else if (action === "fetch-preview") fetchPreview(t);
+  else if (action === "fetch-go") fetchGo(t);
+  else if (action === "scene-new") sceneNew(t);
+  else if (action === "scene-check") sceneCheck(t);
+  else if (action === "scene-save") sceneSave(t);
+  else if (action === "scene-delete") sceneDelete(t);
 });
 app.addEventListener("change", (e) => {
   const t = e.target;
   if (t.id === "model-select") { location.hash = `#/model/${enc(t.value)}`; return; }
   const form = t.closest("form");
-  if (!form || !execForm) return;
+  if (form && form.dataset.form === "scene-new" && t.name === "crop") {
+    form.querySelector(".crop-box").disabled = t.value === "auto";
+    return;
+  }
+  if (!form || !execForm || !form.dataset.kind) return;           // 以下只用於執行頁的表單
   resetConfirm(form);                                   // 表單改過：要重新試跑或預覽
   if (t.name === "step") {
     form.querySelector(".step-fields").innerHTML = stepFields(t.value);
@@ -703,6 +956,10 @@ app.addEventListener("submit", (e) => e.preventDefault());      // 輸入框按 
 app.addEventListener("input", (e) => {
   const form = e.target.closest("form");
   if (form && form.dataset.pending) resetConfirm(form);
+  if (form && form.dataset.form === "scene-edit") form.querySelector('[data-action="scene-save"]').disabled = true;   // 改過要重新檢查
+  if (form && form.dataset.form === "scene-delete") {                   // 名稱輸入正確才能按「刪除」
+    form.querySelector('[data-action="scene-delete"]').disabled = form.elements.confirm.value !== form.dataset.scene;
+  }
 });
 window.addEventListener("hashchange", () => render());
 document.getElementById("refresh").addEventListener("click", () => render());

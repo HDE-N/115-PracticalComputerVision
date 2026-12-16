@@ -9,12 +9,16 @@
 - 執行：包裝程式 webui/jobrun.py 以新的 process group 啟動，與網頁伺服器分開（決定 5）。
 - 排隊（決定 1）：一次一個；工作區中有執行中的 run 或流程（含終端機啟動的）時等待。
 - 停止（決定 2）：SIGINT 給整個 process group（同 Ctrl+C），STOP_GRACE_S 秒後還沒結束送 SIGTERM；排隊中直接取消。
+- M8c（2026-12-16）：從 Pi 下載（kind = fetch，`gs3d pi fetch`）有自己的佇列（M8c 決定 3）：
+  下載一次一個，與 GPU 工作同時進行；要下載的 session 正被排隊或執行中的工作使用時等待，
+  GPU 工作要用的 session 正在下載時也等待。
 
 程式來源：
   ① Python 標準函式庫 subprocess（start_new_session）、os.killpg、signal、threading、shlex；Linux /proc/<pid>/cmdline
   ② 本專題既有模組：config/loader（場景清單、--set 驗證）、runtime/run（run 清單、狀態、RUN_NAME_RE）、
-     runtime/layout（步驟與上游、PIPELINE_ORDER）、pipeline/record（流程紀錄）、steps（是否支援 --dry-run）
-  ③ 自行撰寫（M8b，2026-12-16）
+     runtime/layout（步驟與上游、PIPELINE_ORDER）、pipeline/record（流程紀錄）、steps（是否支援 --dry-run）、
+     adapters/pi（M8c：名稱規則、incoming 路徑）
+  ③ 自行撰寫（M8b、M8c，2026-12-16）
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from gs3d_pipeline.adapters.pi import PiError, check_names, incoming_dir
 from gs3d_pipeline.config.loader import list_scenes, load_config
 from gs3d_pipeline.pipeline.record import PIPELINE_FILE, list_pipelines, read_pipeline, scene_dir
 from gs3d_pipeline.runtime.errors import ConfigError, Gs3dError
@@ -60,6 +65,12 @@ SYNC_TIMEOUT_S = 600.0          # 試跑、採用（不排隊）最多等多久
 TICK_S = 2.0                    # 排隊檢查的間隔
 SWEEP_STEPS = frozenset({"sfm_sweep", "train_sweep"})
 EXIT_TEXT = {0: "完成", 2: "未達門檻", 1: "錯誤", 130: "中斷", 143: "被結束（SIGTERM）"}
+FETCH = "fetch"                 # M8c：從 Pi 下載，自己一個佇列（M8c 決定 3）
+LANES = ("gpu", FETCH)
+
+
+def lane_of(job: Mapping[str, Any]) -> str:
+    return FETCH if job.get("kind") == FETCH else "gpu"
 
 
 class JobError(Exception):
@@ -68,7 +79,7 @@ class JobError(Exception):
 
 @dataclass(frozen=True)
 class JobSpec:
-    kind: str                   # pipeline | resume | step | adopt
+    kind: str                   # pipeline | resume | step | adopt | fetch
     scene: str
     args: tuple[str, ...]       # gs3d 之後的參數
     step: str | None = None
@@ -119,10 +130,6 @@ def check_sets(paths: ProjectPaths, scene: str, sets: Sequence[str]) -> list[str
     return out
 
 
-def incoming_dir(paths: ProjectPaths, scene: str) -> Path:
-    return paths.workspace / "incoming" / scene
-
-
 def incoming_sessions(paths: ProjectPaths, scene: str) -> list[str]:
     """workspace/incoming/<場景>/ 底下的資料夾（不含 . 開頭）。"""
     d = incoming_dir(paths, scene)
@@ -150,9 +157,24 @@ def check_pipeline_run(paths: ProjectPaths, scene: str, run: str) -> str:
     return run
 
 
+def build_fetch(body: Mapping[str, Any]) -> JobSpec:
+    """kind = fetch（M8c）：gs3d pi fetch --scene S --session X --kind K。場景可以還沒有設定檔。"""
+    scene, session = _str(body, "scene") or "", _str(body, "session") or ""
+    kind_on_pi = _str(body, "kind_on_pi") or "video"
+    if body.get("dry_run") or _str_list(body, "sets"):
+        raise JobError("下載沒有試跑與 --set")
+    try:
+        check_names(scene, session, kind_on_pi)
+    except PiError as e:
+        raise JobError(str(e)) from None
+    return JobSpec(FETCH, scene, ("pi", "fetch", "--scene", scene, "--session", session, "--kind", kind_on_pi))
+
+
 def build_spec(paths: ProjectPaths, body: Mapping[str, Any]) -> JobSpec:
     """POST /api/jobs 的內容 → JobSpec（docs/api.md 第 6 節「工作的欄位」）。"""
     kind = body.get("kind")
+    if kind == FETCH:
+        return build_fetch(body)
     scene = check_scene(paths, _str(body, "scene"))
     dry = body.get("dry_run", False)
     if not isinstance(dry, bool):
@@ -185,7 +207,7 @@ def build_spec(paths: ProjectPaths, body: Mapping[str, Any]) -> JobSpec:
             ok = "、".join(n for n, s in REGISTRY.items() if s.supports_dry_run)
             raise JobError(f"{step} 不支援試跑（支援：{ok}）")
     else:
-        raise JobError("kind 要是 pipeline、resume 或 step")
+        raise JobError("kind 要是 pipeline、resume、step 或 fetch")
     for s in sets:
         args += ["--set", s]
     if dry:
@@ -320,7 +342,7 @@ def read_job(d: Path, alive: Callable[[object, Path], bool] = pid_alive) -> dict
     if isinstance(result, dict) and state != "cancelled":
         state = "finished"
     code = result.get("exit_code") if isinstance(result, dict) else None
-    keys = ("job", "kind", "scene", "step", "dry_run", "queued", "command", "created")
+    keys = ("job", "kind", "scene", "step", "dry_run", "queued", "args", "command", "created")
     return {**{k: job.get(k) for k in keys}, "job": d.name, "state": state, "exit_code": code,
             "exit_text": (EXIT_TEXT.get(code, f"結束碼 {code}") if code is not None else None),
             "pid": started.get("pid") if isinstance(started, dict) else None,
@@ -353,7 +375,7 @@ def job_detail(paths: ProjectPaths, name: str, alive: Callable[[object, Path], b
 
 def related_runs(paths: ProjectPaths, job: Mapping[str, Any]) -> list[dict[str, Any]]:
     scene, t0 = job.get("scene"), job.get("started")
-    if not scene or not t0 or job.get("kind") == "adopt":
+    if not scene or not t0 or job.get("kind") in ("adopt", FETCH):
         return []
     t1 = job.get("finished") or datetime.now().isoformat(timespec="seconds")
     lo, hi = str(t0)[:19], str(t1)[:19]
@@ -455,22 +477,37 @@ class JobQueue:
                     del self._procs[name]
             jobs = list_jobs(self.paths, self.alive)
             self._escalate(jobs)
-            running = [j for j in jobs if j["state"] == "running" and j["queued"]]
-            waiting = [j for j in jobs if j["state"] == "queued" and j["queued"]]
-            if not waiting:
-                self.busy = None
-                return
-            if running:
-                self.busy = f"等待工作 {running[0]['job']}（{running[0]['command']}）結束"
-                return
+            reasons = [r for lane in LANES if (r := self._tick_lane(jobs, lane))]
+            self.busy = "；".join(reasons) or None
+
+    def _tick_lane(self, jobs: Sequence[Mapping[str, Any]], lane: str) -> str | None:
+        """一個佇列（gpu / fetch）：可以開始就啟動第一個排隊的工作；不能開始時回傳原因。"""
+        mine = [j for j in jobs if j["queued"] and lane_of(j) == lane]
+        running = [j for j in mine if j["state"] == "running"]
+        waiting = [j for j in mine if j["state"] == "queued"]
+        if not waiting:
+            return None
+        if running:
+            return f"等待工作 {running[0]['job']}（{running[0]['command']}）結束"
+        nxt = waiting[0]
+        if lane == FETCH:                   # 要下載的 session 正被 GPU 工作使用（排隊或執行中）
+            target = _fetch_target(self.paths, nxt.get("args"))
+            users = [j for j in jobs if j["queued"] and lane_of(j) != FETCH
+                     and j["state"] in ("queued", "running") and target in (j.get("args") or ())]
+            if users:
+                return f"下載等待工作 {users[0]['job']}（使用同一個 session）結束"
+        else:
             reason = self.busy_check(self.paths)
             if reason:
-                self.busy = reason
-                return
-            self.busy = None
-            nxt = waiting[0]["job"]
-            log.info(f"開始工作 {nxt}：{waiting[0]['command']}")
-            self._procs[nxt] = self.launcher(jobs_dir(self.paths) / nxt)
+                return reason
+            for j in jobs:                  # GPU 工作要用的 session 正在下載
+                if j["state"] == "running" and lane_of(j) == FETCH:
+                    target = _fetch_target(self.paths, j.get("args"))
+                    if target in (nxt.get("args") or ()):
+                        return f"等待下載 {j['job']}（{j['command']}）結束"
+        log.info(f"開始工作 {nxt['job']}：{nxt['command']}")
+        self._procs[str(nxt["job"])] = self.launcher(jobs_dir(self.paths) / str(nxt["job"]))
+        return None
 
     def _escalate(self, jobs: Sequence[Mapping[str, Any]]) -> None:
         """停止後 STOP_GRACE_S 秒還沒結束：送 SIGTERM（只送一次）。"""
@@ -499,6 +536,18 @@ class JobQueue:
 
     def close(self) -> None:
         self._stop.set()
+
+
+def _fetch_target(paths: ProjectPaths, args: object) -> str | None:
+    """下載工作的參數（pi fetch --scene S --session X …）→ 下載到的資料夾（同 check_session 的寫法）。"""
+    if not isinstance(args, (list, tuple)):
+        return None
+    a = [str(x) for x in args]
+    try:
+        scene, session = a[a.index("--scene") + 1], a[a.index("--session") + 1]
+    except (ValueError, IndexError):
+        return None
+    return (incoming_dir(paths, scene) / session).as_posix()
 
 
 def _now() -> str:

@@ -24,6 +24,13 @@
 > M6e、M7a、M8a 已 commit（0ed768d，2026-12-16，使用者授權：「請先 commit」）。
 > **M8b 細節（從網頁執行工作，第 5.15 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M8b」）；
 > 驗收通過（2026-12-16：「有」——執行中的 run 頁進度條每 2 秒更新，M8a 第 3 項一併確認）**（實作說明、驗收數據見第 5.15 節末）。
+> M8b 已 commit（47f2d62，2026-12-16，使用者授權：「請先 commit，然後撰寫 M8c 計劃」）。
+> **M8c 細節（資料集、從 Pi 下載、新建 / 修改場景，第 5.16 節）：使用者同意（2026-12-16：「同意，七項都照建議，開始寫 M8c」）；
+> 程式與網頁驗收通過（2026-12-16，第 1、2 項：611 個單元測試；網頁新建、修改、備份由使用者確認），
+> Pi 下載待 Pi 能用時驗收（第 3 項）**（實作說明、驗收數據見第 5.16 節末）。
+> **第 5.17 節（網頁刪除場景檔，使用者 2026-12-16 要求：「請你新增刪除功能」）：使用者同意（2026-12-16：
+> 「同意，四項都照建議，開始寫刪除功能」）；驗收通過（2026-12-16：「檢查執行完畢，全部通過」；613 個單元測試，
+> 網頁刪除 m8c_test 由使用者確認）**。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -1875,6 +1882,7 @@ README、CHANGELOG；先改文件再寫程式。
    - (a) 網頁按鈕從 Pi rsync 下載到 `incoming/`（建議；使用者要先設好伺服器到 Pi 的 ssh 金鑰，網頁不存密碼）
    - (b) 維持手動 rsync，網頁只列出 `incoming/`
 5. 刪除：(a) 網頁不提供刪除 run、原始資料（建議；沿用「原始資料只增不刪」） (b) 可刪除未採用的 run（二次確認）
+   - 2026-12-16 追加（第 5.17 節，使用者同意）：網頁可以刪除**還沒有 run 的場景檔**（移到備份資料夾）；run、原始資料照舊不刪。
 6. 網頁能改哪些設定：(a) 只改場景檔（`configs/scenes/*.yaml`），`params.yaml` 只能在執行時用單次 `--set`（建議；
    門檻在 params.yaml，依規則不能隨意改） (b) 也能改 params.yaml
 7. 順序：
@@ -2130,6 +2138,222 @@ README、CHANGELOG。先改文件再寫程式。
      建立 run_20261216_061036（清理後 1,440,493 顆、不透明區域 PSNR 19.64 → 19.64 dB，全部通過，與 M6e 的 cleanup 一致）；
    - run 頁的進度條每 2 秒更新（使用者確認：「有」；M8a 第 3 項一併通過）。
 3. `gs3d runs list --scene table_001 --step cleanup`（`workspace/m8b_runs.log`）：多一個 run，latest 仍是 run_20261215_224753。
+
+### 5.16 M8c 細節：資料集、從 Pi 下載、新建 / 修改場景（2026-12-16；**使用者同意：「同意，七項都照建議，開始寫 M8c」**）
+
+**範圍**
+- 網頁上看伺服器已有的錄影 / 照片（`workspace/incoming/`）、看 Pi 上的 session 並下載到伺服器、由範本新建場景、修改場景檔。
+- 做完後網頁可以走完：Pi 錄好 → 下載 → 建場景 → 執行流程（M8b）→ 看結果 / 採用（M8a、M8b）。部署在 M8d。
+- 不在 M8c：
+  - 改 `params.yaml`、`pipeline.yaml`、`board.yaml`、`rig.yaml`（M8 決定 6；room 標定換檔照 README 手動做）；
+  - 刪除任何東西（M8 決定 5：不刪場景檔、incoming 的 session、Pi 上的檔案）；
+  - Pi 端的操作（錄影、標定、備註、刪除仍在 Pi 網頁做）；標定 session 只列出，不下載。
+
+**現況（2026-12-16 查過）**
+- Pi 網頁（`pi_rig/app.py`）聽 `0.0.0.0:8000`；`GET /api/files` 回傳資料根目錄 `root` 與每個 session 的
+  種類（photo / calib / video）、場景、時間、設定檔、片段數、未正常結束的片段數、長度、大小、是否已結束、是否正在錄。
+- 目前傳檔：使用者照 Pi 網頁顯示的指令手動 rsync（SSH 埠 22204，使用者 user4），table_001 兩段共 5.7 GB。
+- ingest 要求 `--source` 底下有 `session.json`，且其中的 `scene` 等於 `--scene`：所以**場景名稱要和 Pi 上的場景名稱相同**。
+  ingest 會用各片段的 SHA256SUMS 檢查檔案，下載時不用另外驗證。
+- 伺服器有 `~/.ssh/id_ed25519`、rsync、ssh；Pi 是否已接受這把金鑰未知（下載前要設定，見「驗收」第 0 項）。
+- 場景檔有很多說明用的註解（例：table_001.yaml）；gs3d 環境沒有能保留註解的 YAML 套件（只有 PyYAML）。
+
+**1. 從 Pi 下載：新的 CLI 指令**（網頁仍只組 `gs3d` 指令，M8 決定 3）
+- `gs3d pi list [--json]`：讀 Pi 網頁的 `/api/files`，列出 Pi 上的 session，並標出伺服器上是否已有、已匯入哪個 ingest run。
+- `gs3d pi fetch --scene S --session X [--kind video|photo]`：
+  - 下載前檢查：Pi 上有這個 session、不是正在錄（`open`）、已結束；工作區剩餘空間 ≥ session 大小 × 1.1；
+  - `rsync -a --partial -e "ssh -p <埠> -o BatchMode=yes"`（不問密碼，沒設金鑰就直接失敗並說明怎麼設）；
+  - 先下載到 `incoming/<場景>/.partial_<session>/`，rsync 成功後才改名成 `incoming/<場景>/<session>/`
+    （決定 4；ingest 與網頁都不列 `.` 開頭的資料夾，所以不會讀到下載一半的資料）；
+  - 已經下載過：再執行只補新的或不同的檔案（rsync 不加 `--delete`，只增不刪），用於 Pi 上接續過的 session；
+  - 進度：每 10 秒印一行（已傳 / 總量、速度、預估剩餘），寫進工作的 output.log；
+  - 結束碼：0 完成、1 錯誤（連不上、金鑰、空間不足…）、130 中斷（下次再執行會從 `.partial_` 接續）。
+- Pi 的連線設定（決定 1）：`host`（Pi 的 IP）、`user`（user4）、`ssh_port`（22204）、`web_port`（8000）、
+  `data_root`（`/mnt/ssd/3dgs_capture`，與 `/api/files` 的 `root` 不同時停止）。不存密碼。
+- 程式：`adapters/pi.py`（讀 Pi 網頁、組 rsync 指令、解析 rsync 進度；第 3 層），`cli.py` 加 `pi` 子指令。
+
+**2. 頁面**
+- **資料集**（新頁 `#/data`，頁首加連結）：
+  - 伺服器上（`incoming/<場景>/<session>/`）：種類（錄影 / 照片）、拍攝時間、設定檔、相機、長度、片段數、大小、
+    是否正常結束、已匯入的 ingest run（讀 ingest run 的 stats.json：`scene`、`session`）；
+  - 場景沒有設定檔時顯示「建立場景 <名稱>」（名稱、設定檔、類型由 session.json 帶入）；
+  - 有設定檔時顯示「執行流程」，連到執行頁並預先勾選這個 session。
+- **Pi**（資料集頁的第二個區塊；按「讀取 Pi 上的 session」才連線，逾時 5 秒）：
+  - 列出錄影與照片 session（新的在前）：場景、時間、長度、大小、是否已結束；伺服器上已有的標「已下載」；
+  - 「下載」→ 顯示將執行的 `gs3d pi fetch …`（M8b 決定 3 的預覽）→ 確認 → 工作頁；
+  - 標定 session 只列出（灰色），正在錄的不能下載。
+- **新建場景**（`#/scene-new`，也可從資料集頁帶入）（決定 5）：
+  - 範本：物品（`_template_tabletop.yaml`）或教室（`_template_room.yaml`）；
+  - 表單只填：名稱（同 Pi 的命名規則 `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`，不能已存在、不能以 `_` 開頭）、說明、
+    設定檔（rig.yaml 的設定檔清單 + session 的設定檔）、裁切框（auto 或手填 min / max）、量測值（物品尺寸 mm，可留空）；
+  - 由範本的文字改出新檔（只替換這幾個鍵的那一行，其他內容與註解照範本），檔頭加一行「由網頁從 <範本> 建立（日期）」；
+  - 存檔前以 `config/loader` 驗證（同 `gs3d config check --scene`）；不合法時顯示錯誤，不寫檔。
+- **修改場景檔**（場景頁的「編輯設定檔」→ `#/scene-edit/<場景>`）：
+  - 整個 YAML 文字編輯（保留註解）；「檢查」→ 顯示驗證結果與和目前檔案的差異（逐行）→「存檔」；
+  - 存檔前：再驗證一次；舊檔備份（決定 6）；用讀取時的 SHA-256 確認檔案沒有被別人改過，改過就拒絕；
+  - 以下情況不能存（避免改到執行中的設定）：這個場景有排隊或執行中的網頁工作，或有執行中的 run / 流程（含終端機）；
+  - `name` 不能改（場景名稱 = 檔名 = run 資料夾名稱）；box_001 唯讀（決定 7）。
+- **執行頁**（M8b）：網址可帶 session（`#/exec/<場景>/<session>`）預先勾選。
+
+**3. 排隊**（決定 3）
+- `pi fetch` 是新的工作種類 `fetch`，有自己的佇列：下載一次一個，不等 GPU 工作，GPU 工作也不等下載。
+- 例外：要下載的 session 正被排隊或執行中的工作使用（指令中的 `--source` 是它）時，下載等待。
+
+**4. HTTP 介面**（docs/api.md 第 6 節）
+- `GET /api/data`：伺服器上的 session（上面「資料集」的欄位）。
+- `GET /api/pi/sessions`：同 `gs3d pi list --json`（在網頁伺服器內讀 Pi 網頁，逾時 5 秒；不開子程序）。
+- `POST /api/jobs` 新種類 `fetch`：`{"kind": "fetch", "scene", "session", "kind_on_pi": "video" | "photo"}`。
+- `GET /api/scene-file/<場景>`：`{"text", "sha256", "editable", "reason"}`。
+- `POST /api/scene-check`：`{"scene", "text"}` → `{"ok", "error", "diff"}`（不寫檔）。
+- `POST /api/scene-file/<場景>`：`{"text", "sha256"}` → 驗證、備份、原子寫入。
+- `POST /api/scene-new`：`{"template", "name", "description", "profile", "crop", "object_dims_mm"}` → 建檔。
+- POST 的防護同 M8b（JSON、`X-Gs3d: 1`、本機 Host）。
+
+**5. 文件**：docs/webui.md（資料集、Pi、新建 / 修改場景）、docs/api.md、docs/data_contracts.md（備份的位置；
+`pi list --json` 的格式）、docs/cli.md 或 README（`gs3d pi`）、configs 說明（Pi 連線設定）、CHANGELOG。先改文件再寫程式。
+
+**6. 測試**（單元測試，不連真的 Pi）
+- `adapters/pi.py`：用假的 HTTP 回應測 session 清單、`open` / 未結束 / 標定的過濾、`root` 不同時停止；
+  rsync 指令的組成（埠、BatchMode、`.partial_`、不含 `--delete`）；rsync 進度行的解析。
+- `pi fetch`：用假的 rsync（寫檔後結束碼 0 / 非 0 的小程式）測改名、失敗時保留 `.partial_`、空間不足拒絕、已存在時補檔。
+- 新建場景：範本替換後的檔案通過驗證且保留註解；名稱不合規則 / 已存在 / `_` 開頭拒絕；不合法的裁切框拒絕。
+- 修改場景：驗證失敗不寫檔；SHA-256 不同拒絕；有執行中的工作或 run 拒絕；`name` 改了拒絕；box_001 拒絕；備份有寫。
+- 資料集：已匯入的對應（ingest stats.json）；`.partial_` 不列出。
+- 佇列：fetch 與 GPU 工作同時執行；兩個 fetch 依序；fetch 等待使用該 session 的工作。
+- POST 的防護（403）沿用 M8b 的測試方式。
+
+**需要使用者決定**（建議值寫在前面）
+1. Pi 連線設定放哪裡：
+   - (a) `configs/pipeline.yaml` 新增 `pi:` 區段（建議；與其他工具設定一起驗證；只有 IP、帳號、埠，沒有密碼）
+   - (b) `workspace/pi.yaml`（不進 git）
+2. 列出 Pi 上的 session：
+   - (a) 讀 Pi 網頁的 `/api/files`（建議；有長度、是否結束、是否正在錄，且與 Pi 網頁看到的一致；Pi 網頁要開著）
+   - (b) 用 ssh 列資料夾（Pi 網頁沒開也能列，但沒有這些資訊）
+3. 下載的排隊：
+   - (a) 下載自己一個佇列，一次一個，與 GPU 工作同時進行（建議；下載吃網路與硬碟，不影響 GPU）
+   - (b) 和 GPU 工作同一個佇列（訓練幾小時期間不能下載）
+4. 下載的位置：
+   - (a) 先下載到 `.partial_<session>/`，完成才改名（建議；中途失敗不會被當成完整的 session）
+   - (b) 直接下載到最終位置
+5. 場景檔的編輯方式：
+   - (a) 新建用表單（從範本，只改名稱、說明、設定檔、裁切框、量測值）；修改用 YAML 文字編輯，存檔前驗證並顯示差異（建議；保留註解）
+   - (b) 全部用表單（存檔時重寫整個 YAML，註解會消失）
+6. 修改前的備份：
+   - (a) `workspace/config_backups/scenes/<場景>/<時間>.yaml`（建議；不進 git，git 本身有歷史）
+   - (b) `configs/scenes/_history/`（進 git）
+7. box_001：(a) 網頁上唯讀（建議；它是 parity 測試的基準，改了 parity 會不過） (b) 可以改
+
+**驗收**（使用者執行；不含手動停止工作）
+0. （只做一次）讓伺服器能免密碼連 Pi：`ssh-copy-id -p 22204 user4@<Pi IP>`，再 `ssh -p 22204 -o BatchMode=yes user4@<Pi IP> true` 不問密碼；
+   把 Pi 的 IP 填進決定 1 的位置。
+1. `bash scripts/check.sh` 全部通過。
+2. `gs3d serve`：
+   - 資料集頁：列出 incoming 的 table_001 兩段錄影，標出已匯入的 ingest run；
+   - 新建場景：從物品範本建 `m8c_test`（說明隨意、裁切框 auto），檔案通過 `gs3d config check --scene m8c_test`，註解保留；
+   - 修改場景：把 `m8c_test` 的說明改掉 → 檢查顯示差異 → 存檔；`workspace/config_backups/scenes/m8c_test/` 有一份備份；
+     box_001 顯示唯讀；
+   - 驗收後 `m8c_test.yaml` 由使用者自己刪除（網頁不提供刪除）。
+3. Pi（Pi 開機、Pi 網頁開著時；暫時不能用就延到下次錄影時驗收）：
+   - 資料集頁讀到 Pi 上的 session，與 Pi 網頁的檔案頁一致；
+   - 下載一個小的 session（例：幾十秒的測試錄影）→ 工作頁有進度 → 完成後出現在 incoming，`.partial_` 不在了；
+   - 同一個 session 再下載一次：很快結束，沒有新的檔案；
+   - 下載的 session 用 `gs3d run ingest --scene <場景> --source …` 或網頁的 ingest 匯入，ingest 的檔案檢查通過。
+
+**實作說明**（2026-12-16，與上面計劃不同或補充的地方）
+- HTTP 介面寫在 docs/api.md 第 7 節（第 6 節是 M8b 的工作）；`fetch` 種類寫在第 6 節。
+- `GET /api/pi/sessions`：讀不到 Pi（沒設 `pi.host`、Pi 網頁沒開、逾時）時照樣回 200，`pi.ok: false`、`pi.error` 說明，
+  `local` 照常列出（同 `gs3d pi list --json`；只有 CLI 的結束碼是 1）。
+- Pi 連線設定多一個 `timeout_s`（預設 5 秒）；`host`、`user`、`data_root` 的格式由 schema 檢查（只接受主機名稱 / IP 的字元）。
+- 佇列（`webui/jobs.py` 的 `_tick_lane`）：GPU 與下載各自依送出順序，一次一個。
+  - 下載等待：佇列最前面的下載要寫的 `incoming/<場景>/<session>` 出現在排隊或執行中的 GPU 工作的參數（`--source`）中；
+    它等待時，後面的下載也等（依送出順序）。
+  - GPU 工作等待：執行中的下載要寫的資料夾出現在它的參數中。流程接續（`--resume`）的參數沒有 `--source`，不在此列。
+  - `/api/jobs` 的 `busy` 是兩個佇列等待原因以「；」相連。
+- 新建場景：
+  - 名稱規則同 Pi（`[A-Za-z0-9][A-Za-z0-9_-]{0,63}`），所以不會以 `_` 開頭；YAML 會讀成其他型別的名稱（例：`001`）寫成加引號的字串；
+  - 資料頁的「建立場景」依 session 的設定檔帶入範本（`room` → 教室，其他 → 物品）與設定檔；
+    設定檔不在 rig.yaml 時仍列出並註明，驗證照 `gs3d config check`（沒有標定時 sfm 讓 COLMAP 自行估計內參）；
+  - 說明留白時沿用範本的說明；替換後讀回比對，範本格式不符時停止並請改用文字編輯。
+- 修改場景：不能存的場景（box_001、有工作或 run 執行中）仍可在網頁上改文字並「檢查」看差異，只是「存檔」不能按；
+  下載工作（fetch）不算這個場景的工作（不影響設定）。
+- 工作頁：下載的「停止」說明改成「已下載的部分留在 .partial_ 資料夾，再下載時接續」；場景連結到資料頁（場景可能還沒有設定檔）。
+- `gs3d pi fetch --kind calib`：argparse 的參數錯誤（結束碼 1），標定不下載。
+- 測試：`tests/unit/test_adapters_pi.py`（adapters/pi、pipeline/datasets、`gs3d pi`）、`tests/unit/test_webui_scenes.py`（新建、
+  檢查、存檔、唯讀、路由）、`tests/unit/test_webui_jobs.py` 加下載的欄位檢查與兩個佇列。
+
+**驗收結果**（2026-12-16，使用者執行）
+- 第 1 項 `bash scripts/check.sh`（`workspace/m8c_check.log`）：第一次 ruff 2 項（測試的 `match=` 未跳脫）、mypy 1 項
+  （scenes.py 型別收窄）、1 個測試（測試輔助函式的參數撞名）未過，只改寫法後全過：ruff、mypy（76 個檔案）、611 個單元測試。
+- 第 2 項（網頁）通過（使用者：「網頁驗收做完了」）：
+  - 新建 `m8c_test`（物品範本、裁切框 auto）：`gs3d config check --scene m8c_test` 為 OK（`workspace/m8c_config.log`），
+    檔頭兩行由網頁寫入，範本的註解保留；
+  - 修改說明後存檔：備份 `workspace/config_backups/scenes/m8c_test/20261216_103304.yaml`（`workspace/m8c_backup.log`），
+    內容是修改前的檔案。
+- 第 3 項（Pi）：待 Pi 能用時驗收。
+- 驗收後使用者要求網頁可以刪除（第 5.17 節）；`m8c_test.yaml` 先保留，用來驗收刪除功能。
+
+### 5.17 M8c 追加：網頁刪除場景檔（2026-12-16，使用者要求：「請你新增刪除功能」；**使用者同意：「同意，四項都照建議，開始寫刪除功能」**）
+
+決定 1–4 都照建議：只刪場景檔；移到備份資料夾（`_deleted.yaml`）；已有 run 或流程紀錄的場景不能刪；輸入場景名稱確認。
+
+**背景**
+- M8 決定 5（第 5.13 節）與 M8c 範圍（第 5.16 節）原本是「網頁不刪除任何東西」，所以 M8c 驗收的 `m8c_test.yaml` 要使用者手動刪。
+  這次由使用者要求改變，只改「場景檔」這一項；run、incoming 的 session、Pi 上的檔案照舊不刪（除非決定 1 選其他）。
+- 每個 run 都存有當時的 `config_used.yaml`，所以刪掉場景檔不影響已有 run 的檢視；但之後不能再執行、接續或修改這個場景。
+
+**做法**
+- 場景的編輯頁（`#/scene-edit/<場景>`）最下面加「刪除這個場景檔」區塊：說明刪除後的影響 → 輸入場景名稱 →「刪除」。
+- 後端（`webui/scenes.py` 的 `delete_scene`，與修改同一個模組，不開子程序；網頁伺服器內直接處理，同 M8c 的存檔）：
+  - 不能刪的情況（回 400，網頁上直接顯示原因、按鈕不能按）：
+    - box_001（M8c 決定 7）；`_` 開頭的範本；
+    - 這個場景有排隊或執行中的網頁工作、執行中的 run 或流程（同修改的條件）；
+    - 決定 3 選 (a) 時：這個場景已有任何 run 或流程紀錄；
+    - 輸入的名稱和場景名稱不同。
+  - 刪除：依決定 2，把檔案移到 `workspace/config_backups/scenes/<場景>/<YYYYMMDD_HHMMSS>_deleted.yaml`（與修改的備份同一個資料夾）。
+- 刪除後回到場景列表；同名的場景之後可以再由「新建場景」建立（備份不影響）。
+- HTTP：`POST /api/scene-delete/<場景>`，內容 `{"confirm": "<場景名稱>"}` → `{"scene", "backup"}`；防護同 M8b（JSON、`X-Gs3d: 1`、本機 Host）。
+  `GET /api/scene-file/<場景>` 多回傳 `deletable`、`delete_reason`，讓網頁事先知道能不能刪。
+- 不加 CLI 指令（終端機直接刪檔即可）。
+
+**文件**：docs/webui.md 第 4、5 節（刪除與寫入範圍）、docs/api.md 第 7 節、docs/data_contracts.md 第 18 節（`_deleted` 備份）、
+PLAN 第 5.13 節決定 5 註記此變更、CHANGELOG、README。先改文件再寫程式。
+
+**測試**（`tests/unit/test_webui_scenes.py`）：刪除後檔案移到備份、場景清單不再列出、可以再新建同名場景；
+box_001、範本、有工作 / run / 流程、名稱不符、不存在時拒絕且檔案不動；路由的 403 / 400 / 200。
+
+**需要使用者決定**（建議值寫在前面）
+1. 刪除的範圍：
+   - (a) 只有場景檔（建議；run 與原始資料沿用「只增不刪」，佔空間的是它們，但它們是結果與證據）
+   - (b) 場景檔 + 沒有採用（不是 latest）的 run
+   - (c) 場景檔 + run + incoming 的 session（全部可刪；需要另寫更完整的計劃，包括磁碟空間、Pi 上是否還有原檔）
+2. 刪除的方式：
+   - (a) 移到 `workspace/config_backups/scenes/<場景>/…_deleted.yaml`（建議；刪錯了可以複製回 `configs/scenes/` 復原）
+   - (b) 直接刪除檔案
+3. 已有 run 的場景：
+   - (a) 不能刪（建議；只能刪還沒執行過的場景，例如建錯名稱、測試用的 m8c_test；table_001 這類有結果的場景不會被誤刪）
+   - (b) 可以刪，run 保留，場景頁顯示「沒有設定檔」
+4. 確認方式：
+   - (a) 輸入場景名稱才能按「刪除」（建議；避免誤按）
+   - (b) 瀏覽器的確認視窗
+
+**驗收**（使用者執行）
+1. `bash scripts/check.sh` 全部通過。
+2. 網頁：
+   - `m8c_test` 的編輯頁 → 輸入名稱 → 刪除：場景列表不再有它，`workspace/config_backups/scenes/m8c_test/` 多一個 `_deleted.yaml`；
+   - table_001 的編輯頁：顯示不能刪（已有 run，決定 3 (a)），按鈕不能按；box_001 顯示唯讀。
+
+**實作說明**（2026-12-16）
+- `webui/scenes.py`：`delete_blocked`（不能刪的原因）、`delete_scene`；修改與刪除的備份共用 `_backup_path`（同一秒加 `_2`…）。
+  刪除是先寫備份、再刪原檔（`configs/` 與 `workspace/` 可能不在同一個檔案系統，不用 rename）。
+- 檢查順序：先檢查能不能刪，再比對輸入的名稱；不能刪時編輯頁不顯示輸入框，只顯示原因。
+- 「已有 run」包含所有步驟的 run（含匯入的）；「流程紀錄」是 `workspace/pipelines/<場景>/` 的流程 run。
+- 刪除後網頁跳回場景列表；同名場景可再新建（新建只檢查 `configs/scenes/`，不看備份）。
+- 測試：`tests/unit/test_webui_scenes.py` 加 `test_delete_scene`、`test_delete_blocked` 與路由。
+
+**驗收結果**（2026-12-16，使用者執行：「檢查執行完畢，全部通過」）
+- 第 1 項 `bash scripts/check.sh`（`workspace/m8c_delete_check.log`）：ruff、mypy（76 個檔案）、613 個單元測試全過。
+- 第 2 項（網頁）：刪除 `m8c_test` 後 `configs/scenes/` 不再有它，備份 `workspace/config_backups/scenes/m8c_test/20261216_105614_deleted.yaml`
+  （`workspace/m8c_delete.log`）；table_001 顯示不能刪、box_001 顯示唯讀，由使用者確認。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

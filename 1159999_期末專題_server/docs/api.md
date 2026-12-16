@@ -119,6 +119,27 @@ gs3d runs adopt --scene <scene> --step <步驟> <run>
   - `sets`；
   - `presets`：sfm_sweep / train_sweep 的設定組（逗號分隔）。
   - 試跑只有支援的步驟（sfm、train、dense）可以。
+- `fetch`（M8c，從 Pi 下載）：`scene`（Pi 上的場景名稱，可以還沒有設定檔）、`session`、`kind_on_pi`（`video` / `photo`）
+  → `gs3d pi fetch --scene S --session X --kind K`。下載有自己的佇列（docs/webui.md 第 4 節）。
 - `--set` 以 `gs3d config check --set` 同樣的方式驗證（不寫入設定檔）；路徑類的欄位只接受名稱，不接受路徑。
-- 回傳的工作：`job`、`kind`、`scene`、`step`、`dry_run`、`queued`、`command`、`created`、`state`、`exit_code`、`exit_text`、
-  `pid`、`started`、`finished`、`seconds`、`stop_requested`（狀態見 data_contracts 第 17 節）。
+- 回傳的工作：`job`、`kind`、`scene`、`step`、`dry_run`、`queued`、`args`、`command`、`created`、`state`、`exit_code`、
+  `exit_text`、`pid`、`started`、`finished`、`seconds`、`stop_requested`（狀態見 data_contracts 第 17 節）。
+
+## 7. HTTP 介面：資料與場景檔（M8c）
+
+**讀取**（GET）：
+
+| 路徑 | 內容 |
+|---|---|
+| `/api/data` | `{"sessions": [...], "scenes": [...], "templates": [...], "profiles": [...]}`：伺服器上的 session（`workspace/incoming/`，欄位同 data_contracts 第 18 節的 `gs3d pi list --json` 的 `local`）、場景清單、範本、rig.yaml 的設定檔 |
+| `/api/pi/sessions` | 同 `gs3d pi list --json`（在網頁伺服器內讀 Pi 網頁，逾時 `pi.timeout_s`）；連不上或設定不全時照樣回 200，`pi.ok: false`、`pi.error` 說明，`remote` 是空清單，`local` 照常列出 |
+| `/api/scene-file/<場景>` | `{"scene", "text", "sha256", "editable", "reason", "deletable", "delete_reason"}`：場景檔的文字；`editable: false` 時 `reason` 說明（box_001、有執行中的工作…）；`deletable: false` 時 `delete_reason` 說明（已有 run…，PLAN 第 5.17 節） |
+
+**送出**（POST，同第 6 節的防護）：
+
+| 路徑 | 內容 |
+|---|---|
+| `/api/scene-check` | `{"scene", "text"}` → `{"ok", "error", "diff"}`：驗證（同 `gs3d config check --scene`）與和目前檔案的差異（unified diff 的行），不寫檔 |
+| `/api/scene-file/<場景>` | `{"text", "sha256"}` → 驗證、確認 SHA-256 沒變、備份、原子寫入；回傳 `{"scene", "sha256", "backup"}`；不能存時 400 |
+| `/api/scene-new` | `{"template": "tabletop" / "room", "name", "description", "profile", "crop": "auto" 或 {"min", "max"}, "object_dims_mm": [l, w, h] 或 null}` → 建立 `configs/scenes/<name>.yaml`；回傳 `{"scene", "path"}` |
+| `/api/scene-delete/<場景>` | `{"confirm": "<場景名稱>"}` → 把場景檔移到 `workspace/config_backups/scenes/<場景>/<時間>_deleted.yaml`；回傳 `{"scene", "backup"}`；不能刪（box_001、範本、已有 run 或流程紀錄、有排隊或執行中的工作、名稱不符）時 400 |

@@ -9,12 +9,14 @@
 程式來源：
   ① PyYAML safe_load；pydantic ValidationError
   ② deep_merge、apply_overrides、load_configs 的規則移植自原資料夾 common/core/io_utils.py
-  ③ 自行撰寫（場景名稱檢查、錯誤訊息格式、來源與雜湊）
+  ③ 自行撰寫（場景名稱檢查、錯誤訊息格式、來源與雜湊）；
+     M8c（2026-12-16）：load_config 的 scene_text、parse_yaml_text（驗證網頁上還沒存檔的場景檔）
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -125,6 +127,17 @@ def _read(path: Path, what: str) -> dict[str, Any]:
     return data
 
 
+def parse_yaml_text(text: str, what: str) -> dict[str, Any]:
+    """還沒寫入檔案的 yaml 文字（M8c：網頁編輯中的場景檔）；規則同 _read。"""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{what} 不是合法的 yaml：\n{e}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{what} 的最上層必須是鍵值對（mapping）")
+    return data
+
+
 def _origins(paths: ProjectPaths, scene: str | None) -> dict[str, str]:
     out = {k: paths.rel(paths.config_dir / f) for k, f in CONFIG_FILES.items()}
     if scene:
@@ -149,7 +162,12 @@ def format_validation_error(err: ValidationError, origins: Mapping[str, str], ha
 
 
 # ---------------------------------------------------------------- 主函式
-def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequence[str] = ()) -> LoadedConfig:
+def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequence[str] = (),
+                scene_text: str | None = None) -> LoadedConfig:
+    """scene_text（M8c）：以這段文字代替 configs/scenes/<scene>.yaml 的內容。
+
+    用於驗證還沒存檔的場景檔（網頁的新建、修改）；這時檔案可以還不存在。
+    """
     cdir = paths.config_dir
     raw: dict[str, Any] = {}
     sources: dict[str, ConfigSource] = {}
@@ -164,14 +182,19 @@ def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequen
         sources[key] = ConfigSource(paths.rel(p), sha256_file(p))
     if scene:
         sp = scene_path(paths, scene)
-        if not sp.exists():
-            raise ConfigError(f"找不到場景設定 {sp}（複製 configs/scenes/{SCENE_TEMPLATE} 改名後修改；"
-                              f"現有場景：{', '.join(list_scenes(paths)) or '無'}）")
-        sc = _read(sp, sp.name)
+        if scene_text is not None:
+            sc = parse_yaml_text(scene_text, sp.name)
+            sha = hashlib.sha256(scene_text.encode("utf-8")).hexdigest()
+        else:
+            if not sp.exists():
+                raise ConfigError(f"找不到場景設定 {sp}（複製 configs/scenes/{SCENE_TEMPLATE} 改名後修改；"
+                                  f"現有場景：{', '.join(list_scenes(paths)) or '無'}）")
+            sc = _read(sp, sp.name)
+            sha = sha256_file(sp)
         if sc.get("name") != scene:
             raise ConfigError(f"{sp.name} 的 name（{sc.get('name')!r}）必須等於檔名 {scene!r}")
         raw["scene"] = sc
-        sources["scene"] = ConfigSource(paths.rel(sp), sha256_file(sp))
+        sources["scene"] = ConfigSource(paths.rel(sp), sha)
         override = sc.get("params_override")
         if override is not None and not isinstance(override, dict):
             raise ConfigError(f"{sp.name} 的 params_override 必須是鍵值對")

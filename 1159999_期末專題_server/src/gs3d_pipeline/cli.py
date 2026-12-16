@@ -16,6 +16,8 @@
     gs3d pipeline status --scene S [--run RUN] [--json]
     gs3d catalog [--scene S] [--json] [--output FILE]
     gs3d serve [--port 8090] [--host 127.0.0.1]                       （網頁介面，M8a；執行工作，M8b）
+    gs3d pi list [--json]                                              （Pi 與伺服器上的 session，M8c）
+    gs3d pi fetch --scene S --session X [--kind video|photo]           （從 Pi 下載，M8c）
 
 結束碼：0 通過、2 未達門檻（gs3d run、gs3d pipeline run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
@@ -25,7 +27,8 @@ argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本�
   ② --input-run / --force-latest / --no-latest / --set 的意義沿用原資料夾 common/core/step.py
   ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）；
      M6e（2026-12-16）：pipeline status 列出未過的品質門檻（狀態 warned 的步驟）；
-     M8a（2026-12-16）：gs3d serve（webui/app.py）；M8b（2026-12-16）：serve 的說明（可執行工作）
+     M8a（2026-12-16）：gs3d serve（webui/app.py）；M8b（2026-12-16）：serve 的說明（可執行工作）；
+     M8c（2026-12-16）：gs3d pi list / fetch（adapters/pi.py、pipeline/datasets.py）
 """
 
 from __future__ import annotations
@@ -40,9 +43,11 @@ from typing import Any, NoReturn
 import yaml
 
 from gs3d_pipeline import __version__
+from gs3d_pipeline.adapters.pi import FETCH_KINDS, PiLink, fetch
 from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
 from gs3d_pipeline.diagnostics import run_diagnostics
 from gs3d_pipeline.pipeline.catalog import build_catalog, catalog_lines
+from gs3d_pipeline.pipeline.datasets import pi_overview
 from gs3d_pipeline.pipeline.record import active_lock, pipeline_status
 from gs3d_pipeline.pipeline.runner import PipelineOutcome, PipelineRequest, resume_pipeline, run_pipeline
 from gs3d_pipeline.runtime.context import RunOptions
@@ -285,6 +290,42 @@ def cmd_catalog(args: argparse.Namespace) -> int:
     return int(ExitCode.OK)
 
 
+# ---------------------------------------------------------------- pi（M8c）
+def _gb(n: Any) -> str:
+    return f"{n / 1e9:.2f} GB" if isinstance(n, (int, float)) else "—"
+
+
+def cmd_pi_list(args: argparse.Namespace) -> int:
+    paths = _paths(args)
+    ov = pi_overview(paths, load_config(paths).model.pipeline.pi)
+    if args.json:
+        _print_json(ov)
+        return int(ExitCode.OK if ov["pi"]["ok"] else ExitCode.ERROR)
+    print(f"Pi（{ov['pi']['host'] or '未設定'}）：")
+    if not ov["pi"]["ok"]:
+        print(f"  讀不到：{ov['pi']['error']}")
+    for s in ov["remote"]:
+        mark = "已下載" if s["local"] else ("下載一半" if s["partial"] else "")
+        why = "" if s["downloadable"] else f"不能下載：{s['reason']}"
+        dur = f"{s['duration_s']:.0f} 秒" if isinstance(s.get("duration_s"), (int, float)) else ""
+        print(f"  {s.get('kind', ''):<6} {s.get('scene', ''):<14} {s.get('session', '')}  {dur:>7}  "
+              f"{_gb(s.get('bytes')):>9}  {mark} {why}".rstrip())
+    print("伺服器上（workspace/incoming/）：")
+    for s in ov["local"]:
+        ing = "、".join(f"{r['run']}（{r['status']}{'，latest' if r['is_latest'] else ''}）" for r in s["ingested"])
+        cfg = "" if s["has_scene_config"] else "（沒有場景設定檔）"
+        print(f"  {s['mode'] or '?':<6} {s['scene']:<14} {s['session']}  {_gb(s['bytes']):>9}  "
+              f"{'已匯入：' + ing if ing else '未匯入'}{cfg}")
+    return int(ExitCode.OK if ov["pi"]["ok"] else ExitCode.ERROR)
+
+
+def cmd_pi_fetch(args: argparse.Namespace) -> int:
+    paths = _paths(args)
+    link = PiLink.from_config(load_config(paths).model.pipeline.pi)
+    fetch(paths, link, args.scene, args.session, args.kind)
+    return int(ExitCode.OK)
+
+
 # ---------------------------------------------------------------- serve（M8a）
 def cmd_serve(args: argparse.Namespace) -> int:
     serve(_paths(args), host=args.host, port=args.port)
@@ -384,6 +425,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="輸出 JSON（docs/data_contracts.md 第 11 節）")
     p.add_argument("--output", type=Path, help="把 JSON 寫到這個檔案（原子寫入）")
     p.set_defaults(func=cmd_catalog)
+
+    pq = sub.add_parser("pi", help="Pi 拍攝機：列出、下載 session（M8c）").add_subparsers(
+        dest="pi_command", required=True, metavar="子指令")
+    p = pq.add_parser("list", help="Pi 上與伺服器上（workspace/incoming/）的 session、是否已下載 / 匯入")
+    p.add_argument("--json", action="store_true", help="輸出 JSON（docs/data_contracts.md 第 18 節）")
+    p.set_defaults(func=cmd_pi_list)
+    p = pq.add_parser("fetch", help="以 rsync 從 Pi 下載一個 session 到 workspace/incoming/<場景>/<session>/")
+    p.add_argument("--scene", required=True, help="Pi 上的場景名稱")
+    p.add_argument("--session", required=True, help="session 名稱，例：20261214_140136")
+    p.add_argument("--kind", choices=FETCH_KINDS, default="video", help="錄影（video，預設）或照片（photo）")
+    p.set_defaults(func=cmd_pi_fetch)
 
     p = sub.add_parser("serve", help="網頁介面（看結果、執行工作；只聽本機，從自己的電腦用 ssh -L 連線）")
     p.add_argument("--host", default=DEFAULT_HOST, help=f"只接受 127.0.0.1、localhost、::1（預設 {DEFAULT_HOST}）")
