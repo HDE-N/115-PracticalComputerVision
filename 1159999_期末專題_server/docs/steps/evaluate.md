@@ -45,7 +45,12 @@ stats.json 的鍵（同原版）：`input_run, runs, object, targets, pipeline_t
 
 `crop: auto`（M6c）時，檢查圖的裁切框用 cleanup stats.json 記錄的框。
 
-- 追溯時每一步的狀態：通過 / 未達門檻，使用者採用（該 run 是 latest）/ 未達門檻 / 沒有 checks.json。
+- 追溯時每一步的狀態：通過 / 未達門檻，流程自動採用（manifest 的 `adopted.by` 是 pipeline，M6e）/
+  未達門檻，使用者採用（該 run 是 latest）/ 未達門檻 / 沒有 checks.json。
+- 摘要的指標（M6e）：錄影模式的 S6 列 session、片段數、影格數、總長、有問題的影格、兩台重疊；
+  S7 列保留 / 影格數、各台張數、合併的段數（照片模式不變）。
+- 多段錄影（preprocess 的 stats 有 `input_runs`）時 S6 每一段一列（依時間排序），
+  `metrics.json` 的 `runs.S6` 是逗號連接的各段 run；耗時合計包含每一段的 ingest。
 - 目標未達時的備註由該步的 checks.json 與 latest.txt 判斷。
 - 追溯中斷（上游 run 找不到）時只警告，相關目標顯示「未量測」。
 

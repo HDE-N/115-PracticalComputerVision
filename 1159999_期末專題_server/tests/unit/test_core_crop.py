@@ -2,7 +2,7 @@
 
 程式來源：
   ① pytest；NumPy
-  ③ 自行撰寫
+  ③ 自行撰寫；M6e（2026-12-16）：x、z 用相機位置的範圍向內縮
 """
 
 from __future__ import annotations
@@ -50,6 +50,40 @@ def test_auto_crop_without_objects_uses_max_height() -> None:
 def test_auto_crop_is_deterministic() -> None:
     pts = _room(np.random.default_rng(2))
     assert auto_crop(pts, **P) == auto_crop(pts.copy(), **P)
+
+
+def _ring(n: int = 24, radius: float = 0.4, height: float = 0.5) -> np.ndarray:
+    """相機繞桌子一圈（半徑 radius、高 height）。"""
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return np.c_[radius * np.cos(a), np.full(n, height), radius * np.sin(a)]
+
+
+def test_auto_crop_uses_camera_range() -> None:
+    """M6e：x、z = 相機位置的範圍向內縮 camera_inset_m；桌面延伸到遠處也不影響。"""
+    rng = np.random.default_rng(4)
+    far = np.c_[rng.uniform(-2.0, -1.0, 800), rng.normal(0.0, 0.002, 800), rng.uniform(-0.4, 0.4, 800)]
+    pts = np.vstack([_room(rng), far])                          # 左邊遠處還有一大片桌面
+    old, _ = auto_crop(pts, **P)
+    assert old["min"][0] < -1.0                                 # M6c：百分位被遠處桌面撐大
+    crop, info = auto_crop(pts, **P, cameras=_ring(), camera_inset_m=0.05)
+    np.testing.assert_allclose([crop["min"][0], crop["max"][0]], [-0.35, 0.35], atol=1e-9)   # 半徑 0.4 − 0.05
+    np.testing.assert_allclose([crop["min"][2], crop["max"][2]], [-0.35, 0.35], atol=1e-9)
+    assert info["xz_source"] == "cameras" and info["n_cameras"] == 24 and info["camera_inset_m"] == 0.05
+    np.testing.assert_allclose(info["camera_xz_range"]["min"], [-0.4, -0.4], atol=0.01)
+    assert 0.12 + 0.03 < crop["max"][1] < 0.12 + 0.06          # 高度：框內的盒子，同 M6c
+    assert crop["min"][1] == -0.03
+
+
+def test_auto_crop_camera_fallback_to_table() -> None:
+    """M6e：相機少於 2 個或內縮後沒有範圍時，改用桌面點百分位（同 M6c）；沒給相機時紀錄的鍵同 M6c。"""
+    pts = _room(np.random.default_rng(0))
+    ref, ref_info = auto_crop(pts, **P)
+    assert "xz_source" not in ref_info
+    for cams in (np.zeros((1, 3)), np.c_[np.zeros(5), np.ones(5), np.linspace(-0.5, 0.5, 5)]):   # x 沒有範圍
+        crop, info = auto_crop(pts, **P, cameras=cams, camera_inset_m=0.05)
+        assert crop == ref and info["xz_source"] == "table" and info["n_cameras"] == len(cams)
+    crop, info = auto_crop(pts, **P, cameras=_ring(radius=0.04), camera_inset_m=0.05)               # 內縮後是負的
+    assert crop == ref and info["xz_source"] == "table"
 
 
 def test_auto_crop_needs_table_points() -> None:

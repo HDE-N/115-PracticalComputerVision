@@ -18,7 +18,9 @@ GPU：不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 工作在 tr
      core/gs_ply.py（read_ply）、core/measure.py（segment_objects、box_distance、draw_check、match_objects）、
      runtime（StepContext、read_latest、resolve_run、save_csv、write_json_atomic、write_text_atomic）
   ③ 自行撰寫：M6c（2026-12-13）多物體的配對、逐一檢查、各物體表；crop: auto 時檢查圖用 cleanup 記錄的框；
-     M6a（2026-12-13）桌面高度改由 steps/_runs.table_y_of 取得（table_y_m: null 時由板子厚度推得），來源寫進 summary.md
+     M6a（2026-12-13）桌面高度改由 steps/_runs.table_y_of 取得（table_y_m: null 時由板子厚度推得），
+     來源寫進 summary.md；
+     M6e（2026-12-16）錄影模式的 S6 / S7 摘要、多段錄影列出每一段的 ingest run、「流程自動採用」的狀態文字
      （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
@@ -41,7 +43,7 @@ from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_json_atomic, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
-from gs3d_pipeline.runtime.run import read_latest, resolve_run
+from gs3d_pipeline.runtime.run import adopted_by, read_latest, resolve_run
 from gs3d_pipeline.steps._runs import table_y_of
 from gs3d_pipeline.steps.base import StepDef
 
@@ -67,36 +69,64 @@ def _json_or_empty(p: Path) -> dict[str, Any]:
 def trace_runs(runs_dir: Path, scene: str, s12: Path, log: logging.Logger) -> list[dict[str, Any]]:
     """從 cleanup 沿 stats.json 的 input_run 往回追。
 
-    回傳各步 {step, tag, run_dir, stats, checks, timing, is_latest}。
+    回傳各步 {step, tag, run_dir, stats, checks, timing, is_latest, adopted_by}。
+    preprocess 合併多段錄影（stats 有 input_runs，M6d）時，每一段的 ingest run 各一筆（tag 都是 S6；
+    清單中由最後一段排到第一段，summary.md 由後往前列時依時間排序；M6e）。
     """
     out: list[dict[str, Any]] = []
+
+    def resolve(tag: str, step: str, ref: str) -> Path | None:
+        try:
+            return resolve_run(step_dir(runs_dir, step, scene), ref)
+        except InputError as e:
+            log.warning(f"追溯中斷：{tag} 的 input_run {ref} 找不到（{e}）"
+                        "；原資料夾的 run 請先以 `gs3d runs import` 匯入")
+            return None
+
     cur: Path | None = s12
     for i, (name, tag) in enumerate(CHAIN):
         if cur is None:
             break
         st = _json_or_empty(cur / "stats.json")
-        ck = _json_or_empty(cur / "checks.json")
-        tm = _json_or_empty(cur / "timing.json")
         latest = read_latest(step_dir(runs_dir, name, scene))
-        out.append({"step": name, "tag": tag, "run_dir": cur, "stats": st, "checks": ck, "timing": tm,
-                    "is_latest": latest == cur.name})
-        nxt = None
-        if i + 1 < len(CHAIN) and st.get("input_run"):
-            try:
-                nxt = resolve_run(step_dir(runs_dir, CHAIN[i + 1][0], scene), st["input_run"])
-            except InputError as e:
-                log.warning(f"追溯中斷：{tag} 的 input_run {st['input_run']} 找不到（{e}）"
-                            "；原資料夾的 run 請先以 `gs3d runs import` 匯入")
-        cur = nxt
+        out.append({"step": name, "tag": tag, "run_dir": cur, "stats": st,
+                    "checks": _json_or_empty(cur / "checks.json"),
+                    "timing": _json_or_empty(cur / "timing.json"), "is_latest": latest == cur.name,
+                    "adopted_by": adopted_by(cur)})
+        if i + 1 >= len(CHAIN) or not st.get("input_run"):
+            break
+        refs = [str(x) for x in st.get("input_runs") or []]
+        if len(refs) > 1 and i + 2 == len(CHAIN):          # 多段錄影：最後一步（ingest）列出每一段
+            name_n, tag_n = CHAIN[-1]
+            latest_n = read_latest(step_dir(runs_dir, name_n, scene))
+            for ref in reversed(refs):                     # 反序加入：summary.md 由後往前列，顯示依時間排序
+                p = resolve(tag, name_n, ref)
+                if p is not None:
+                    out.append({"step": name_n, "tag": tag_n, "run_dir": p, "stats": _json_or_empty(p / "stats.json"),
+                                "checks": _json_or_empty(p / "checks.json"),
+                                "timing": _json_or_empty(p / "timing.json"),
+                                "is_latest": latest_n == p.name, "adopted_by": adopted_by(p)})
+            break
+        cur = resolve(tag, CHAIN[i + 1][0], str(st["input_run"]))
     return out
 
 
 def step_metrics(tag: str, s: Mapping[str, Any]) -> str:
     """各步的主要指標（一行，給 summary.md 與 log）。"""
     g = s.get
+    video = g("mode") == "video"                 # 錄影模式（M6a）的鍵不同（M6e 起依模式顯示）
+    if tag == "S6" and video:
+        return (f"{g('session')}：{g('n_segments')} 個片段 / {g('n_frames')} 張影格"
+                f"（{fmt(g('duration_s'), '.1f')} 秒），有問題 {g('n_frames_bad')}，"
+                f"兩台重疊 {fmt(g('overlap_ratio'), '.1%')}")
     if tag == "S6":
         return (f"{g('n_groups')} 組 / {g('n_images')} 張，損壞 {g('n_images_bad')}、缺漏 {g('n_images_missing')}，"
                 f"時間差最大 {fmt((g('skew_ms') or {}).get('max'))} ms")
+    if tag == "S7" and video:
+        per_cam = "、".join(f"{k} {v}" for k, v in (g("n_kept_per_cam") or {}).items())
+        n_sess = len(g("sessions") or [])
+        return (f"保留 {g('n_kept')}/{g('n_frames')} 張影格（{fmt(g('keep_ratio'), '.1%')}；{per_cam}）"
+                + (f"，合併 {n_sess} 段錄影" if n_sess > 1 else ""))
     if tag == "S7":
         return f"保留 {g('n_kept')}/{g('n_groups')} 組（{fmt(g('keep_ratio'), '.1%')}）"
     if tag == "S8":
@@ -122,7 +152,9 @@ def adopted_note(by_tag: Mapping[str, Mapping[str, Any]], tag: str) -> str:
     c = by_tag.get(tag)
     if not c or (c["checks"] or {}).get("passed") is not False:
         return ""
-    return f"{tag} 未達門檻，latest 由使用者採用" if c["is_latest"] else f"{tag} 未達門檻，此 run 不是 latest"
+    if not c["is_latest"]:
+        return f"{tag} 未達門檻，此 run 不是 latest"
+    return f"{tag} 未達門檻，latest 由{'流程自動' if c.get('adopted_by') == 'pipeline' else '使用者'}採用"
 
 
 def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str, Any], s10: Mapping[str, Any],
@@ -245,7 +277,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     steps_out: list[dict[str, Any]] = []
     for c in chain:
         passed = (c["checks"] or {}).get("passed")
-        status = "通過" if passed else ("未達門檻，使用者採用" if c["is_latest"] else "未達門檻")
+        status = "通過" if passed else ("未達門檻，流程自動採用" if c.get("adopted_by") == "pipeline"
+                                       else "未達門檻，使用者採用" if c["is_latest"] else "未達門檻")
         if passed is None:
             status = "沒有 checks.json"
         line = step_metrics(c["tag"], c["stats"])
@@ -383,8 +416,11 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"   目標 {t['item']}：{t['value']}（{t['goal']}）→ {t['result']}{note}")
 
     total_s = sum(s["total_s"] or 0 for s in steps_out)
+    runs: dict[str, str] = {}
+    for s in steps_out:                      # 多段錄影的 S6（M6e）：各段 run 以逗號連接，依時間排序
+        runs[s["tag"]] = f"{s['run']},{runs[s['tag']]}" if s["tag"] in runs else s["run"]
     metrics = {"scene": ctx.scene, "generated": datetime.now().isoformat(timespec="seconds"), "s11_run": run_dir.name,
-               "runs": {s["tag"]: s["run"] for s in steps_out}, "steps": steps_out, "targets": targets,
+               "runs": runs, "steps": steps_out, "targets": targets,
                "object": None if not dims or best is None else {
                    "length_mm": dims[0], "width_mm": dims[1], "height_mm": dims[2], "n_gaussians": best["n"],
                    "center_xz_m": best["center_xz_m"], "yaw_deg": best["yaw_deg"], "top_y_m": best["top_y_m"],

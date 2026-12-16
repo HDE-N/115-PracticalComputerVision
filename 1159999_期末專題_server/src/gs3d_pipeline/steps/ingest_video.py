@@ -18,7 +18,8 @@
   ② core/video.py（索引、掉幀、重疊）、core/jpeg_gpu.py（GPU 解碼）、
      core/capture.py（JPEG 結構、SHA-256、SHA256SUMS）、core/plots.py（draw_contact_sheets）、
      steps/_import.py（來源、匯入、標定設定檔與比對）；照片模式也有的檢查與 stats 鍵用相同名稱（steps/ingest.py）
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 1 項）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 1 項）；
+     M6e（2026-12-16）：有錄影片段、影像檔案完整、SHA-256、SHA256SUMS 四項標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -316,24 +317,25 @@ def run_video(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
     non_inc = sum(v["non_increasing"] for v in per_cam.values())
     high_drop = {k: v["drop_ratio"] for k, v in per_cam.items() if v["drop_ratio"] > V.max_drop_ratio}
     n_beyond = sum(i.n_beyond + i.n_bad_rows for i in indexes.values())
-    ctx.check("有錄影片段", bool(segs) and bool(manifest), f"{len(segs)} 個片段、{len(manifest)} 張影格")
+    ctx.check("有錄影片段", bool(segs) and bool(manifest), f"{len(segs)} 個片段、{len(manifest)} 張影格", required=True)
     files_ok = not bad_frames and not structure_bad and not count_mismatch
     ctx.check("影像檔案完整（索引、JPEG 結構、可解碼、解析度）", files_ok,
               f"有問題的影格 {len(bad_frames)} 張、索引問題 {len(structure_bad)}、張數不符 {len(count_mismatch)}"
               + (f"，例：{bad_frames[0]['segment']}/cam{bad_frames[0]['cam']} 影格 {bad_frames[0]['frame']}："
                  f"{bad_frames[0]['reason']}" if bad_frames else "")
-              + (f"，例：{(structure_bad + count_mismatch)[0]}" if structure_bad or count_mismatch else ""))
+              + (f"，例：{(structure_bad + count_mismatch)[0]}" if structure_bad or count_mismatch else ""),
+              required=True)
     ctx.check("每個片段都有所有相機的檔案", not missing_files or not P.require_all_cams,
               f"缺少 {len(missing_files)}" + (f"：{missing_files[:5]}" if missing_files else ""),
               warn_only=not P.require_all_cams)
     if not same_place:
-        ctx.check("匯入後 SHA-256 / 硬連結驗證", not verify_fail, f"不符 {len(verify_fail)}")
+        ctx.check("匯入後 SHA-256 / 硬連結驗證", not verify_fail, f"不符 {len(verify_fail)}", required=True)
     ctx.check(f"與 Pi 端 {SUMS_NAME} 比對（各片段）",
               not sr["mismatch"] and not sr["missing"] and not sr["finished_without_sums"],
               f"{sr['segments_with_sums']} 個片段、列出 {sr['listed']}、不符 {len(sr['mismatch'])}、"
               f"缺少 {len(sr['missing'])}、有 segment.json 但沒有 {SUMS_NAME} {len(sr['finished_without_sums'])}"
               + (f"，例：{(sr['mismatch'] + sr['missing'] + sr['finished_without_sums'])[0]}"
-                 if sr["mismatch"] or sr["missing"] or sr["finished_without_sums"] else ""))
+                 if sr["mismatch"] or sr["missing"] or sr["finished_without_sums"] else ""), required=True)
     ctx.check("時間戳遞增", non_inc == 0, f"不遞增 {non_inc} 次")
     ctx.check(f"每台每個片段 fps ≥ {V.min_fps:g}", not low_fps,
               f"不足 {len(low_fps)}" + (f"：{low_fps[:5]}" if low_fps else "")

@@ -60,6 +60,9 @@ workspace/runs/<NN_步驟>/<scene>/
 }
 ```
 
+- M6e：流程自動採用未達品質門檻的 run 時，`adopted` 另有 `"by": "pipeline"`、`"failed_checks": ["…"]`
+  （使用者以 `gs3d runs adopt` 採用時沒有這兩個鍵，同 M6e 之前）。
+
 - `pid`、`adopted` 是 M4 新增的欄位（第 1 版內新增，不改版本號）；M3 之前的 run 沒有這兩個欄位，照樣能讀。
 - preprocess 合併多段錄影（M6d）時 `upstream.ingest` 的 `run` 是逗號連接的各段 run、`path` 是第一個，
   另有 `runs: [{run, path, imported}, …]`；`options.input_run` 也是逗號連接。
@@ -95,7 +98,7 @@ workspace/runs/<NN_步驟>/<scene>/
 | `progress` | `fraction`（0–1 或 null）、`message`、`stage` |
 | `command_start` | `log_name`、`cmd`（字串陣列） |
 | `command_end` | `log_name`、`code`、`seconds`（找不到指令而沒有啟動時兩者為 null） |
-| `check` | `name`、`ok`、`warn_only`、`detail` |
+| `check` | `name`、`ok`、`warn_only`、`detail`；必要條件另有 `required: true`（M6e） |
 | `warning` | `message` |
 | `error` | `message`、`error_type` |
 | `run_end` | `status`、`exit_code`、`seconds`、`latest_updated` |
@@ -114,6 +117,8 @@ workspace/runs/<NN_步驟>/<scene>/
 ```
 
 - `passed`：所有「非 warn_only」的檢查都通過。
+- `required`（M6e）：必要條件的檢查另有 `"required": true`（沒過時下一步的輸入是壞的，流程停止；
+  清單見 docs/pipeline.md 第 2 節）。其他檢查沒有這個鍵（= 品質門檻），所以 checks.json 與原版相同。
 - `stats.json` 由各步驟定義。慣例：`input_run` 是主要上游 run 的名稱。
 - M6c 的新功能只在使用時才加鍵（`crop: auto` 的 `crop_auto`、多物體的 `objects`、export 裁減的 `trim`），
   沒有使用時 stats.json、metrics.json、components.csv 與原版相同（parity 比對鍵名）。說明在各步驟的 docs/steps/。
@@ -190,8 +195,8 @@ workspace/pipelines/<scene>/
               "overrides": ["params.ingest.link_mode=copy"], "verbose": 0},
   "steps": ["ingest", "preprocess", "sfm", "align", "train", "cleanup", "evaluate", "export"],
   "config_hash": "<sha256>",
-  "state": "failed",                 // running | passed | failed | error | interrupted
-  "exit_code": 2,                    // 0 全部通過、2 停在未達門檻、1 錯誤、130 中斷；執行中為 null
+  "state": "failed",                 // running | passed | passed_with_warnings | failed | error | interrupted
+  "exit_code": 2,                    // 0 全部完成、2 停在必要條件未過、1 錯誤、130 中斷；執行中為 null
   "stopped_at": "train",             // 停在哪一步；全部通過時為 null
   "pid": 12345, "hostname": "immichaipc",   // 最近一次執行（或接續）的行程
   "results": {                       // 每一步最近一次的結果；還沒執行到的步驟沒有這個鍵
@@ -207,8 +212,12 @@ workspace/pipelines/<scene>/
 }
 ```
 
-- `results.<步驟>.status`：`running | passed | failed | error | interrupted`。
+- `results.<步驟>.status`：`running | passed | warned | failed | error | interrupted`。
   - `input_run`：流程以 `--input-run` 指定的主要上游（本次流程產生的 run）；null = 讀 latest。
+  - M6e：`warned` = 只有品質門檻未過，流程已自動採用並繼續（`exit_code` 是步驟的 2，`failed_checks` 列出未過的檢查）；
+    `failed` = 必要條件未過，流程停止（`failed_checks` 列出全部未過的檢查）。
+  - `state: passed_with_warnings`：全部步驟都執行完，至少一步是 `warned`（流程結束碼 0）。
+  - 多段錄影的 ingest 有一段 `warned` 時，`failed_checks` 的每一項前面加該段的 run 名稱（`"run_…：檢查名稱"`）。
 - 讀取時的 interrupted 判斷同 manifest（第 2 節）：`state` 是 running、同一台主機、`pid` 已不存在。
 - **接續**時一步「已完成」的條件：`results.<步驟>.run` 目前是該步驟的 latest。第一個不符合的步驟從頭重跑，之後的步驟照常執行。
 - 多段錄影（M6d）：`--source` 給多個時 `request` 另有 `"sources": [第 1 段, 第 2 段, …]`（`source` 是第一個；

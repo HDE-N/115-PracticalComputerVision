@@ -61,6 +61,10 @@ render_compare, web_assets, web_config, site, rasterize_mode, gpu_used{render}`�
 | 渲染比較 | 沒有 GPU 時登記為未執行 | 是 |
 | site/ 輸出 | 四個檔案都在、.splat 大小相同、預設場景已改 | |
 
+必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，docs/pipeline.md 第 2 節）：
+三項讀回。「.splat 大小」「site/ 輸出」是品質門檻：流程中未過只警告並採用，但 export 照舊不更新 `web/assets/` 與 `site/`
+（「.splat 大小」未過時）。
+
 ## 程式來源
 
 - 移植自原資料夾 `S14/export.py`。

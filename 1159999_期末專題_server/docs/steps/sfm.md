@@ -97,6 +97,10 @@ stats.json 的鍵：
 | 平均重投影誤差 | < `max_mean_reproj_px` | |
 | 模型數 | 1（`require_single_model: true` 時） | |
 
+必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
+docs/pipeline.md 第 2 節）：mapper 沒有產生任何模型時的「註冊比例」。有模型時的註冊比例、重投影誤差、模型數是品質門檻。
+COLMAP 參數名稱不符時本來就是執行錯誤（結束碼 1）。
+
 ## 程式來源
 
 - 移植自原資料夾 `S8/sfm.py` 與 `common/core/colmap_cli.py`。

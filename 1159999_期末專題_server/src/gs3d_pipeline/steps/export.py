@@ -22,7 +22,8 @@ GPU：渲染比較用 GPU（gsplat）；沒有 GPU 時跳過比較並警告。.s
      core/gs_ply.py、core/render.py（RENDER_MODES、GaussianRenderer、psnr）、core/views.py（pick_evenly）、
      core/gpu.py、core/plots.py（draw_render_compare）、steps/_runs.py（views_of_train：M6b、render_mode_of）、runtime
   ③ 自行撰寫（原資料夾撰寫）：.splat 讀回驗證、渲染比較、網頁設定 json、site/ 打包與檢查；
-     M6c（2026-12-13）：超過大小上限時依重要度裁減（core/splat.py 的 trim_count）
+     M6c（2026-12-13）：超過大小上限時依重要度裁減（core/splat.py 的 trim_count）；
+     M6e（2026-12-16）：三項讀回檢查標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -145,7 +146,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     with ctx.stage("讀回驗證"):
         back = np.fromfile(out, SPLAT_DTYPE)
         ok_len = ctx.check("讀回：檔案長度", out.stat().st_size == n_out * 32 and len(back) == n_out,
-                           f"{out.stat().st_size} bytes = {len(back)} 顆 × 32（應為 {n_out} 顆）")
+                           f"{out.stat().st_size} bytes = {len(back)} 顆 × 32（應為 {n_out} 顆）", required=True)
         pos_err = col_err = None
         rot_med = rot_max = None
         if ok_len:
@@ -156,9 +157,9 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
             rot_med, rot_max = float(np.median(ang)), float(ang.max())
         lim_p, lim_c = P.max_pos_err_m, P.max_color_err
         ok_pos = ctx.check("讀回：位置", pos_err is not None and pos_err <= lim_p,
-                           f"最大差 {fmt_e(pos_err)} m（≤ {lim_p:g} m；float32 原樣寫入應為 0）")
+                           f"最大差 {fmt_e(pos_err)} m（≤ {lim_p:g} m；float32 原樣寫入應為 0）", required=True)
         ok_col = ctx.check("讀回：顏色與不透明度", col_err is not None and col_err <= lim_c + 1e-6,
-                           f"RGBA 最大差 {fmt_e(col_err)}（0–255，≤ {lim_c}；8 bit 量化）")
+                           f"RGBA 最大差 {fmt_e(col_err)}（0–255，≤ {lim_c}；8 bit 量化）", required=True)
         if rot_med is not None:
             log.info(f"   （只列出）四元數 8 bit 量化的旋轉誤差：中位數 {rot_med:.2f}°、最大 {rot_max:.2f}°")
 

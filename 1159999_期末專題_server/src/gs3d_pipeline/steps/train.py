@@ -20,7 +20,8 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
      M6c（2026-12-13）：crop: auto 在訓練前由 align run 計算，stats.json 記 crop、crop_auto；
      M6b（2026-12-13）：測試清單 test_views.txt（兩種模式都寫）；錄影模式的整段留出（core/holdout.py：
      另建重新命名的 dataset/，--test-every 依排列）；步數依訓練影像數放大；訓練時間可設為只警告；
-     M6d（2026-12-15）：多段錄影每段各自整段留出（session_windows；位移來自 align stats 的 sessions）
+     M6d（2026-12-15）：多段錄影每段各自整段留出（session_windows；位移來自 align stats 的 sessions）；
+     M6e（2026-12-16）：「gsplat 結束碼與 PLY」「座標未正規化」標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -310,11 +311,13 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"刪除較早的 checkpoint {len(ckpts) - 1} 個（trainer.keep_last_ckpt_only）")
 
     ctx.check("gsplat 結束碼與 PLY", code == 0,
-              f"結束碼 {code}，PLY 來源 {ply_from}" + ("" if code == 0 else "（非 0：見 logs/gsplat_train.log）"))
+              f"結束碼 {code}，PLY 來源 {ply_from}" + ("" if code == 0 else "（非 0：見 logs/gsplat_train.log）"),
+              required=True)
     cfg_txt = out.cfg_text()
     not_norm = world_not_normalized(cfg_txt)
     ctx.check("座標未正規化", not_norm, "gsplat cfg.yml：normalize_world_space = false（高斯在 align 的公尺座標）"
-              if not_norm else "cfg.yml 不是 normalize_world_space: false（或沒有 cfg.yml），PLY 不在公尺座標")
+              if not_norm else "cfg.yml 不是 normalize_world_space: false（或沒有 cfg.yml），PLY 不在公尺座標",
+              required=True)
     rmode = render_mode_from(None, cfg_txt)          # 光柵化模式：cleanup / export / 網頁都用同樣的模式渲染
     log.info(f"光柵化模式：{rmode}（gsplat cfg.yml 的 antialiased；cleanup / export / 網頁依此渲染）")
     if info.not_pinhole:

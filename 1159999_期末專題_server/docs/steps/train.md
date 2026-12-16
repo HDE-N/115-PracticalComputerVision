@@ -104,6 +104,10 @@ stats.json 的鍵（同原版）：
 | 訓練時間 | gsplat 記錄的訓練秒數 ≤ `max_minutes` | `max_minutes_warn_only: true` 時（M6b） |
 | 高斯在 S9 座標範圍內 | 中心落在 align 稀疏點 1–99 百分位外擴 25% 內的比例 ≥ `coord_check_min_ratio`（檢查名稱沿用原版） | 是 |
 
+必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
+docs/pipeline.md 第 2 節）：gsplat 結束碼與 PLY、座標未正規化。PSNR / SSIM / LPIPS、訓練時間是品質門檻
+（錄影場景照舊用 25 dB / 0.85 / 0.25，2026-12-16 使用者決定；流程中未過只警告）。
+
 ## 程式來源
 
 - 移植自原資料夾 `S10/train.py`。

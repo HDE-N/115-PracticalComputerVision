@@ -15,6 +15,7 @@
     gs3d pipeline run --scene S --resume [RUN] [--dry-run]
     gs3d pipeline status --scene S [--run RUN] [--json]
     gs3d catalog [--scene S] [--json] [--output FILE]
+    gs3d serve [--port 8090] [--host 127.0.0.1]                       （網頁介面，唯讀，M8a）
 
 結束碼：0 通過、2 未達門檻（gs3d run、gs3d pipeline run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
@@ -22,7 +23,9 @@ argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本�
 程式來源：
   ① Python 標準函式庫 argparse、json
   ② --input-run / --force-latest / --no-latest / --set 的意義沿用原資料夾 common/core/step.py
-  ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）
+  ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）；
+     M6e（2026-12-16）：pipeline status 列出未過的品質門檻（狀態 warned 的步驟）；
+     M8a（2026-12-16）：gs3d serve（webui/app.py）
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import adopt_run, import_runs, list_runs
 from gs3d_pipeline.steps import REGISTRY, get_step
 from gs3d_pipeline.steps.base import execute_step
+from gs3d_pipeline.webui.app import DEFAULT_HOST, DEFAULT_PORT, serve
 
 STEP_NAMES = [s.name for s in STEPS]
 
@@ -240,6 +244,10 @@ def _status_lines(st: dict[str, Any]) -> list[str]:
         code = "" if r.get("exit_code") is None else str(r["exit_code"])
         sec = "" if r.get("seconds") is None else f"{r['seconds']:.0f}"
         out.append(f"  {s:<11}{r.get('run') or '—':<26}{r.get('status', ''):<13}{code:>3}  {sec}")
+    for s in d["steps"]:                         # M6e：未過品質門檻、已自動採用的步驟
+        r = d["results"].get(s)
+        if isinstance(r, dict) and r.get("status") == "warned":
+            out.append(f"  未過的品質門檻 {s}：{'、'.join(r.get('failed_checks') or [])}（已自動採用）")
     cur, status = st.get("current"), st.get("status") or {}
     if d["state"] == "running" and status.get("current_step"):
         line = f"  目前：{status['current_step']} {status.get('current_run') or ''}"
@@ -274,6 +282,12 @@ def cmd_catalog(args: argparse.Namespace) -> int:
         _print_json(cat)
     else:
         print("\n".join(catalog_lines(cat)).rstrip())
+    return int(ExitCode.OK)
+
+
+# ---------------------------------------------------------------- serve（M8a）
+def cmd_serve(args: argparse.Namespace) -> int:
+    serve(_paths(args), host=args.host, port=args.port)
     return int(ExitCode.OK)
 
 
@@ -346,7 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pp = sub.add_parser("pipeline", help="依序執行流程（M4）").add_subparsers(dest="pipeline_command", required=True,
                                                                        metavar="子指令")
-    p = pp.add_parser("run", help="依序執行 " + " → ".join(PIPELINE_ORDER) + "，未達門檻即停止")
+    p = pp.add_parser("run", help="依序執行 " + " → ".join(PIPELINE_ORDER)
+                      + "；品質門檻未過只警告，必要條件未過才停止")
     p.add_argument("--scene", required=True)
     p.add_argument("--source", action="append",
                    help="ingest 的來源：Pi 下載的 session 資料夾（範圍包含 ingest 時必填）；"
@@ -369,6 +384,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="輸出 JSON（docs/data_contracts.md 第 11 節）")
     p.add_argument("--output", type=Path, help="把 JSON 寫到這個檔案（原子寫入）")
     p.set_defaults(func=cmd_catalog)
+
+    p = sub.add_parser("serve", help="網頁介面（M8a，唯讀；只聽本機，從自己的電腦用 ssh -L 連線）")
+    p.add_argument("--host", default=DEFAULT_HOST, help=f"只接受 127.0.0.1、localhost、::1（預設 {DEFAULT_HOST}）")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"埠（預設 {DEFAULT_PORT}）")
+    p.set_defaults(func=cmd_serve)
     return ap
 
 

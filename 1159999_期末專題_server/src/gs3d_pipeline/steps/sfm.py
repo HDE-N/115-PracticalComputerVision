@@ -18,7 +18,8 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
      沒有清單時依檔名重建，結果同原版）；
      M6b（2026-12-13）：錄影模式（依時間的配對清單 core/rig.py time_pairs、詞彙樹迴路偵測、不使用 rig、
      外參一致性檢查改用 image_table.view_pairs 的影像對）、matcher: auto 依影像數；
-     M6d（2026-12-15）：多段錄影時依時間配對只在同一段內、各段註冊張數（session_registration）
+     M6d（2026-12-15）：多段錄影時依時間配對只在同一段內、各段註冊張數（session_registration）；
+     M6e（2026-12-16）：沒有產生任何模型時的「註冊比例」標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -304,7 +305,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     models += sorted((d for d in sparse.iterdir() if d.is_dir() and d.name.isdigit() and (d / "images.bin").exists()),
                      key=lambda d: int(d.name))
     if not models:
-        ctx.check("註冊比例", False, f"{s.mapper_cmd} 沒有產生任何模型（看 logs/{log_name}.log：初始像對、匹配數）")
+        ctx.check("註冊比例", False, f"{s.mapper_cmd} 沒有產生任何模型（看 logs/{log_name}.log：初始像對、匹配數）",
+                  required=True)
         return {"input_run": up.name, "n_input_images": n_input, "n_models": 0, "features": feat,
                 "rig_check": {"two_view": rig_check}, "use_rig": use_rig, "calibrated": calibrated}
     sizes = {d.name: num_registered_images(d) for d in models}

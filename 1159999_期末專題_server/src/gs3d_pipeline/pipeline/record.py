@@ -13,7 +13,8 @@ workspace/pipelines/<scene>/
 程式來源：
   ① Python 標準函式庫 os、socket、json、time、logging、pathlib（Path.hardlink_to）
   ② run 資料夾的命名沿用 runtime/run.py 的 create_run_dir；事件 / 狀態沿用 runtime/events.py
-  ③ 自行撰寫（原資料夾沒有流程執行）；M6d（2026-12-15）：一步多個 run 時 results 的 run 以逗號連接
+  ③ 自行撰寫（原資料夾沒有流程執行）；M6d（2026-12-15）：一步多個 run 時 results 的 run 以逗號連接；
+     M6e（2026-12-16）：步驟狀態 warned（品質門檻未過、自動採用）也算完成
 """
 
 from __future__ import annotations
@@ -286,7 +287,7 @@ class PipelineRecord:
         self.save()
         self.events.emit("step_end", step=step, run=r.get("run"), status=status, exit_code=exit_code,
                          seconds=round(seconds, 2))
-        if status == "passed":
+        if status in ("passed", "warned"):              # warned（M6e）：品質門檻未過、已自動採用，也算完成
             self._done += 1
         self.events.update_status(steps_done=self._done, progress=self._progress(), current_step=None,
                                   current_run=None, current_path=None, message=f"{step}：{status}")

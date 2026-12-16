@@ -1,6 +1,6 @@
 """分層檢查：依賴方向只能往下（docs/architecture.md 第 1 節、CONTRIBUTING.md 第 2 節）。
 
-    core → runtime → config → adapters → steps → pipeline → diagnostics → cli / api → __main__
+    core → runtime → config → adapters → steps → pipeline → diagnostics / webui → cli / api → __main__
 
 - 每個模組只能 import 層級比自己低的子套件，或同一個子套件。
 - 套件最上層（gs3d_pipeline/__init__.py：版本號）任何層都可以 import。
@@ -28,6 +28,7 @@ RANK: dict[str, int] = {
     "steps": 4,
     "pipeline": 5,
     "diagnostics": 6,
+    "webui": 6,          # M8a：gs3d serve 的網頁介面（與 diagnostics 同層，彼此不 import；cli 可以 import）
     "cli": 7,
     "api": 7,
     "__main__": 8,

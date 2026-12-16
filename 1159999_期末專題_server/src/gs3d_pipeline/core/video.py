@@ -14,17 +14,18 @@
      相鄰間隔 > 1.5 T 時，掉幀數 = round(間隔 / T) − 1；比例 = 掉幀數 /（影格數 + 掉幀數）
   ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）：索引檢查、兩台重疊比例、
      挑影格（小窗、局部清晰度、去重複、上限）、時間覆蓋；
-     M6d（2026-12-15）：select_frames_parts（多段錄影各段各自挑、上限合計、小窗一起加大）
+     M6d（2026-12-15）：select_frames_parts（多段錄影各段各自挑、上限合計、小窗一起加大）；
+     M6e（2026-12-16）：grow_window（超過上限後在最後兩個小窗長度之間二分搜尋，最多 8 次）
 """
 
 from __future__ import annotations
 
 import csv
 import itertools
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -181,7 +182,7 @@ class Selection:
     window: np.ndarray                     # int，每張影格所在的小窗編號（以最後的小窗長度計）
     window_s: float                        # 最後的小窗長度（超過上限時會加大）
     local_median: np.ndarray               # float，局部清晰度中位數（只算候選，其他為 nan）
-    n_rounds: int                          # 小窗加大的次數 + 1
+    n_rounds: int                          # 計算的次數（1 = 沒有超過上限；M6e 起含二分搜尋的次數）
 
 
 def local_medians(t_s: np.ndarray, lap: np.ndarray, idx: Sequence[int], half_window_s: float) -> dict[int, float]:
@@ -194,17 +195,57 @@ def local_medians(t_s: np.ndarray, lap: np.ndarray, idx: Sequence[int], half_win
     return out
 
 
+R = TypeVar("R")
+
+
+def grow_window(run: Callable[[float], R], count: Callable[[R], int], *, window_s: float, max_keep: int,
+                grow: float, max_rounds: int, bisect_rounds: int) -> tuple[R, int]:
+    """小窗長度的搜尋：回傳（結果, 計算次數）。
+
+    1. 從 window_s 開始，保留張數 > max_keep 時小窗乘 grow 倍重算（最多 max_rounds 次；到了仍超過時回傳最後一次）。
+    2. M6e：曾經超過上限時，在最後兩個小窗長度（超過的、沒超過的）之間二分搜尋 bisect_rounds 次，
+       取「保留張數 ≤ max_keep」中最多的那個（一樣多時取小窗較短的）。第一次就沒超過時不搜尋（結果同 M6e 之前）。
+    """
+    w = float(window_s)
+    prev: float | None = None
+    rounds = 0
+    while True:
+        rounds += 1
+        r = run(w)
+        if count(r) <= max_keep:
+            break
+        if rounds >= max_rounds:
+            return r, rounds
+        prev, w = w, w * grow
+    if prev is None:
+        return r, rounds
+    lo, hi, best, n_best, w_best = prev, w, r, count(r), w
+    for _ in range(bisect_rounds):
+        mid = (lo + hi) / 2
+        rounds += 1
+        rm = run(mid)
+        n_mid = count(rm)
+        if n_mid <= max_keep:
+            hi = mid
+            if n_mid > n_best or (n_mid == n_best and mid < w_best):
+                best, n_best, w_best = rm, n_mid, mid
+        else:
+            lo = mid
+    return best, rounds
+
+
 def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.ndarray,
                   small: Sequence[np.ndarray] | None, *, window_s: float, abs_min: float, local_window_s: float,
                   local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
-                  max_rounds: int = 60, med_cache: dict[int, float] | None = None) -> Selection:
+                  max_rounds: int = 60, med_cache: dict[int, float] | None = None,
+                  bisect_rounds: int = 8) -> Selection:
     """一台相機的挑影格（PLAN.md 第 5.8 節第 2 項的第 2–5 步）。輸入依時間排序。
 
     1. 小窗：依 t_s 切成 window_s 的小窗，每窗取清晰度（lap）最高的一張當候選。
     2. 局部清晰度：候選的 lap < abs_min，或 < 前後 local_window_s 秒內所有影格的中位數 × local_ratio → 模糊，不要。
     3. 去重複：和上一張保留的影格比，小圖（small）的平均灰階絕對差 < dedupe_min_diff → 畫面沒變；
        兩張只留較清晰的（新的較清晰就換掉舊的）。small 為 None 或 dedupe_min_diff ≤ 0 時不做。
-    4. 保留張數 > max_keep 時，小窗乘 grow 倍，從第 1 步重算。
+    4. 保留張數 > max_keep 時，小窗乘 grow 倍，從第 1 步重算；之後在最後兩個長度之間二分搜尋（grow_window，M6e）。
     med_cache：局部中位數的快取（同一組輸入重複呼叫時傳同一個 dict，M6d 的 select_frames_parts 用）；
     省略時每次呼叫各自一個（同 M6d 之前）。
     """
@@ -213,60 +254,69 @@ def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.n
     n = len(t)
     if n and np.any(np.diff(t) < 0):
         raise ValueError("t_s 必須依時間排序")
-    if med_cache is None:
-        med_cache = {}
-    w = float(window_s)
-    rounds = 0
-    while True:
-        rounds += 1
-        win = np.floor(t / w).astype(np.int64) if n else np.zeros(0, np.int64)
-        reason = ["同一小窗有更清晰的影格"] * n
-        keep = np.zeros(n, bool)
-        # 1. 每窗最清晰的一張（同分取較早的）
-        cand: list[int] = []
-        start = 0
-        while start < n:
-            end = start
-            while end < n and win[end] == win[start]:
-                end += 1
-            cand.append(start + int(np.argmax(v[start:end])))
-            start = end
-        # 2. 局部清晰度
-        need = [i for i in cand if i not in med_cache]
-        med_cache.update(local_medians(t, v, need, local_window_s))
-        sharp: list[int] = []
-        for i in cand:
-            m = med_cache[i]
-            if v[i] < abs_min:
-                reason[i] = f"模糊（清晰度 {v[i]:.1f} < 絕對下限 {abs_min:g}）"
-            elif v[i] < m * local_ratio:
-                reason[i] = f"模糊（清晰度 {v[i]:.1f} < 前後 {local_window_s:g} 秒中位數 {m:.1f} × {local_ratio:g}）"
-            else:
-                sharp.append(i)
-        # 3. 去重複（相機停著時只留最清晰的一張）
-        kept: list[int] = []
-        for i in sharp:
-            if kept and small is not None and dedupe_min_diff > 0:
-                j = kept[-1]
-                diff = float(np.abs(small[i].astype(np.float32) - small[j].astype(np.float32)).mean())
-                if diff < dedupe_min_diff:
-                    if v[i] > v[j]:
-                        reason[j] = f"畫面與 t={t[i]:.3f}s 幾乎相同（差異 {diff:.2f}），留較清晰的那張"
-                        kept[-1] = i
-                    else:
-                        reason[i] = f"畫面與 t={t[j]:.3f}s 幾乎相同（差異 {diff:.2f}），留較清晰的那張"
-                    continue
-            kept.append(i)
-        for i in kept:
-            keep[i] = True
-            reason[i] = ""
-        # 4. 上限
-        if len(kept) <= max_keep or rounds >= max_rounds:
-            med = np.full(n, np.nan)
-            for i, m in med_cache.items():
-                med[i] = m
-            return Selection(keep=keep, reason=reason, window=win, window_s=w, local_median=med, n_rounds=rounds)
-        w *= grow
+    cache: dict[int, float] = {} if med_cache is None else med_cache
+
+    def run(w: float) -> Selection:
+        return _select_once(t, v, small, w, abs_min=abs_min, local_window_s=local_window_s, local_ratio=local_ratio,
+                            dedupe_min_diff=dedupe_min_diff, med_cache=cache)
+
+    sel, rounds = grow_window(run, lambda s: int(s.keep.sum()), window_s=window_s, max_keep=max_keep, grow=grow,
+                              max_rounds=max_rounds, bisect_rounds=bisect_rounds)
+    sel.n_rounds = rounds
+    med = np.full(n, np.nan)                     # 局部中位數：所有計算過的候選（含其他小窗長度時的）
+    for i, m in cache.items():
+        med[i] = m
+    sel.local_median = med
+    return sel
+
+
+def _select_once(t: np.ndarray, v: np.ndarray, small: Sequence[np.ndarray] | None, w: float, *, abs_min: float,
+                 local_window_s: float, local_ratio: float, dedupe_min_diff: float,
+                 med_cache: dict[int, float]) -> Selection:
+    """select_frames 的第 1–3 步（一個小窗長度算一次）；local_median、n_rounds 由呼叫端填。"""
+    n = len(t)
+    win = np.floor(t / w).astype(np.int64) if n else np.zeros(0, np.int64)
+    reason = ["同一小窗有更清晰的影格"] * n
+    keep = np.zeros(n, bool)
+    # 1. 每窗最清晰的一張（同分取較早的）
+    cand: list[int] = []
+    start = 0
+    while start < n:
+        end = start
+        while end < n and win[end] == win[start]:
+            end += 1
+        cand.append(start + int(np.argmax(v[start:end])))
+        start = end
+    # 2. 局部清晰度
+    need = [i for i in cand if i not in med_cache]
+    med_cache.update(local_medians(t, v, need, local_window_s))
+    sharp: list[int] = []
+    for i in cand:
+        m = med_cache[i]
+        if v[i] < abs_min:
+            reason[i] = f"模糊（清晰度 {v[i]:.1f} < 絕對下限 {abs_min:g}）"
+        elif v[i] < m * local_ratio:
+            reason[i] = f"模糊（清晰度 {v[i]:.1f} < 前後 {local_window_s:g} 秒中位數 {m:.1f} × {local_ratio:g}）"
+        else:
+            sharp.append(i)
+    # 3. 去重複（相機停著時只留最清晰的一張）
+    kept: list[int] = []
+    for i in sharp:
+        if kept and small is not None and dedupe_min_diff > 0:
+            j = kept[-1]
+            diff = float(np.abs(small[i].astype(np.float32) - small[j].astype(np.float32)).mean())
+            if diff < dedupe_min_diff:
+                if v[i] > v[j]:
+                    reason[j] = f"畫面與 t={t[i]:.3f}s 幾乎相同（差異 {diff:.2f}），留較清晰的那張"
+                    kept[-1] = i
+                else:
+                    reason[i] = f"畫面與 t={t[j]:.3f}s 幾乎相同（差異 {diff:.2f}），留較清晰的那張"
+                continue
+        kept.append(i)
+    for i in kept:
+        keep[i] = True
+        reason[i] = ""
+    return Selection(keep=keep, reason=reason, window=win, window_s=w, local_median=np.full(n, np.nan), n_rounds=1)
 
 
 SelectPart = tuple[Sequence[float] | np.ndarray, Sequence[float] | np.ndarray, Sequence[np.ndarray] | None]
@@ -274,27 +324,27 @@ SelectPart = tuple[Sequence[float] | np.ndarray, Sequence[float] | np.ndarray, S
 
 def select_frames_parts(parts: Sequence[SelectPart], *, window_s: float, abs_min: float, local_window_s: float,
                         local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
-                        max_rounds: int = 60) -> list[Selection]:
+                        max_rounds: int = 60, bisect_rounds: int = 8) -> list[Selection]:
     """一台相機分幾段錄影時的挑影格（M6d）：parts = 每段的 (t_s, lap, small)，各段的 t_s 各自依時間排序。
 
     第 1–3 步（小窗、局部清晰度、去重複）各段各自做、不跨段；第 4 步的上限 max_keep 以各段合計，
-    超過時各段的小窗一起乘 grow 倍重算（各段同一個小窗長度）。只有一段時 = [select_frames(...)]（完全相同）。
+    超過時各段的小窗一起乘 grow 倍重算，再二分搜尋（grow_window，M6e；各段同一個小窗長度）。
+    只有一段時 = [select_frames(...)]（完全相同）。
     """
     opts: dict[str, Any] = {"abs_min": abs_min, "local_window_s": local_window_s, "local_ratio": local_ratio,
                             "dedupe_min_diff": dedupe_min_diff}
     if len(parts) == 1:
         t, v, s = parts[0]
         return [select_frames(t, v, s, window_s=window_s, max_keep=max_keep, grow=grow, max_rounds=max_rounds,
-                              **opts)]
+                              bisect_rounds=bisect_rounds, **opts)]
     caches: list[dict[int, float]] = [{} for _ in parts]
-    w = float(window_s)
-    rounds = 0
-    while True:
-        rounds += 1
-        sels = [select_frames(t, v, s, window_s=w, max_keep=len(t), max_rounds=1, med_cache=caches[k], **opts)
+
+    def run(w: float) -> list[Selection]:
+        return [select_frames(t, v, s, window_s=w, max_keep=len(t), max_rounds=1, med_cache=caches[k], **opts)
                 for k, (t, v, s) in enumerate(parts)]
-        if sum(int(x.keep.sum()) for x in sels) <= max_keep or rounds >= max_rounds:
-            for x in sels:
-                x.n_rounds = rounds
-            return sels
-        w *= grow
+
+    sels, rounds = grow_window(run, lambda xs: sum(int(x.keep.sum()) for x in xs), window_s=window_s,
+                               max_keep=max_keep, grow=grow, max_rounds=max_rounds, bisect_rounds=bisect_rounds)
+    for x in sels:
+        x.n_rounds = rounds
+    return sels

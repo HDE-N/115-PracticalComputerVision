@@ -22,6 +22,9 @@ dev = [
     "mypy>=1.10",
     "types-PyYAML",
 ]
+web = [                        # gs3d serve（M8a；envs/gs3d.yml 固定 flask==3.1.3）
+    "flask>=3.0",
+]
 
 [project.scripts]
 gs3d = "gs3d_pipeline.cli:main"
@@ -31,6 +34,9 @@ version = { attr = "gs3d_pipeline.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+gs3d_pipeline = ["webui/static/*"]      # 網頁介面的 HTML / JS / CSS（M8a）
 
 # ---------------------------------------------------------------- ruff
 [tool.ruff]

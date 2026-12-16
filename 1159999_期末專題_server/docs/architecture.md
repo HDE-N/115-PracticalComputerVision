@@ -6,6 +6,7 @@
    cli.py                     使用者入口（api/ 保留層級，M4 決定不做 HTTP API）
         │
    diagnostics.py             gs3d doctor（環境檢查）
+   webui/                     gs3d serve 的網頁介面（M8a：Flask，唯讀；與 diagnostics 同層，彼此不 import）
         │
    pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）
         │
@@ -111,3 +112,11 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
 - `gs3d catalog --json`（`pipeline/catalog.py`）：場景、run、主要指標與產出、網頁模型、流程的總表。
 
 格式見 [data_contracts.md](data_contracts.md)。
+
+## 6. 網頁介面（M8a）
+
+`gs3d serve`（`webui/`）用 Flask 把上面這些檔案以 HTTP 提供給瀏覽器，說明見 [webui.md](webui.md)，介面見 [api.md](api.md) 第 5 節。
+- 只讀：只有 GET 路由，不寫入任何檔案；讀取在網頁伺服器的程序內進行（`pipeline/catalog.py`、`webui/readers.py`）。
+- 例外：`gs3d doctor` 會 import torch 並初始化 CUDA，所以用子程序執行，不在網頁伺服器內佔用顯示卡記憶體。
+- `webui/readers.py` 不依賴 Flask（單元測試直接測）；`webui/app.py` 只負責路由與路徑檢查。
+- 執行、採用、新建場景、部署在 M8b–M8d 加入（PLAN.md 第 5.13 節）。

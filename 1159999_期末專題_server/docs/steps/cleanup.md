@@ -19,11 +19,16 @@ train 的模型含整個房間的背景與漂浮雜點。依場景的 `crop` 只
 
 ### `crop: auto`（M6c，2026-12-13）
 
-場景檔的 `crop` 可以寫方框（`min`、`max`），或寫 `auto`（需要 `align.mode: charuco`）。`auto` 時由 align 後的稀疏點計算
-（`core/crop.py`，參數在 `params.yaml` 的 `crop_auto`）：
+場景檔的 `crop` 可以寫方框（`min`、`max`），或寫 `auto`（需要 `align.mode: charuco`）。`auto` 時由 align 後的稀疏點
+與相機位置計算（`core/crop.py`，參數在 `params.yaml` 的 `crop_auto`）：
 
 1. 桌面點：|y| ≤ `table_band_m` 的稀疏點（桌面與板子）；少於 `min_table_points` 時停止（結束碼 1），請改用手填方框。
-2. x、z：桌面點的 `xz_percentile` 百分位，各邊外擴 `xz_margin_m`。
+2. x、z（M6e，2026-12-16 使用者同意）：align 模型中所有相機中心的 x、z 範圍，各邊向內縮 `camera_inset_m`
+   （物體在相機繞的圈內）。相機少於 2 個或內縮後沒有範圍時，改用 M6c 的做法：桌面點的 `xz_percentile` 百分位，
+   各邊外擴 `xz_margin_m`。
+   - 原因：M6c 的桌面點百分位會被拍到的遠處桌面撐大（table_001 兩段合併時 x −1.082～+0.469 m），
+     同一側又切到物體（「裁切框邊界」x_max 1.46%）；相機範圍是 x −0.778～+0.837、z −0.745～+0.772 m。
+   - 相機只繞半圈時，物體可能在範圍的邊上而被切到：看「裁切框邊界」與 `cleanup_check.jpg`，必要時改手填方框。
 3. 高度上限：x、z 在範圍內、y 在 (`table_band_m`, `max_height_m`] 的點取 `height_percentile` 百分位 + `height_margin_m`；
    沒有這種點時用 `max_height_m`。高於 `max_height_m` 的點（天花板、燈）不用。
 4. 底面：`y_min_m`（−0.03 m）。
@@ -65,7 +70,8 @@ stats.json 的鍵（同原版）：
 - `psnr_full_before, psnr_object_before, psnr_object_after, psnr_opaque_before, psnr_opaque_after, n_test_views, psnr_by_step`
 - `below_crop, knn, rasterize_mode, gpu_used{knn,render}`
 - `crop_auto`（只有 `crop: auto` 時才有；M6c）：`source, align_run, n_points, n_table, n_above, n_above_max_height,
-  height_percentile_m`。`crop` 是實際使用的框。
+  height_percentile_m`；M6e 起另有 `xz_source`（`cameras` 或 `table`）、`n_cameras`、`camera_inset_m`、
+  `camera_xz_range{min,max}`（[x, z]）。`crop` 是實際使用的框。
 
 ## 檢查
 
@@ -78,6 +84,9 @@ stats.json 的鍵（同原版）：
 | 清理前後渲染比較 | 沒有 GPU 時登記為未執行 | 是 |
 | 渲染一致性 | 原始模型的測試視角 PSNR 與 train 記錄的差 < 0.1 dB | 是 |
 | 不透明區域 PSNR | 清理前後下降 ≤ `max_psnr_drop_db` | 是 |
+
+必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，docs/pipeline.md 第 2 節）：
+清理後高斯數。其他都是只警告。
 
 ## 程式來源
 

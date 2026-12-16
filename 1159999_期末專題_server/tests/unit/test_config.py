@@ -71,15 +71,19 @@ def test_real_configs_valid(tmp_path: Path) -> None:
         load_config(real, s)
 
 
-def test_template_valid_after_rename(project: ProjectPaths) -> None:
+@pytest.mark.parametrize(("template", "kind"), [("_template_tabletop", "object"),
+                                                ("_template_room", "room")])     # M7a：教室範本
+def test_template_valid_after_rename(project: ProjectPaths, template: str, kind: str) -> None:
     """範本改名、改 name 後即可使用（確認範本本身的內容合法）。"""
-    data = read_yaml(scene_path(project, "_template_tabletop"))
-    data["name"] = "table_001"
-    write_yaml(scene_path(project, "table_001"), data)
-    cfg = load_config(project, "table_001")
+    data = read_yaml(scene_path(project, template))
+    data["name"] = "new_001"
+    write_yaml(scene_path(project, "new_001"), data)
+    cfg = load_config(project, "new_001")
+    assert cfg.model.scene is not None and cfg.model.scene.type == kind
     assert cfg.model.params.evaluate.table_y_m is None          # M6a：範本不覆寫，由板子厚度推得
+    assert cfg.model.params.train.max_minutes_warn_only is True     # 兩個範本都是錄影場景的訓練設定
     with pytest.raises(ConfigError, match="必須等於檔名"):
-        load_config(project, "_template_tabletop")
+        load_config(project, template)
 
 
 def test_set_overrides(project: ProjectPaths) -> None:

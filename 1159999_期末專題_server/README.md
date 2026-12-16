@@ -20,7 +20,9 @@
 | M3 | 後段步驟：train、cleanup、evaluate、export、dense；網頁檢視器 | **驗收通過（2026-12-13）** |
 | M4 | 一行執行整個流程、前端銜接（status / events / catalog） | **驗收通過（2026-12-13）** |
 | M5 | 實驗工具（SfM / 訓練設定比較） | 驗收通過（2026-12-13） |
-| M6 | 錄影 / 大型資料集 | 計劃書已同意（2026-12-13，PLAN.md 第 5.6 節）；順序 M6c → M6a → M6b。M6c（`crop: auto`、多物體量測、export 裁減）驗收通過（第 5.7 節）；M6a（錄影匯入、挑影格）程式驗收通過，實際錄影待 Pi 能用時隨 M6b 驗收（第 5.8 節）；M6b（錄影的 sfm、align、train）程式驗收通過，實際錄影待驗（第 5.9 節） |
+| M6 | 錄影 / 大型資料集 | 計劃書已同意（2026-12-13，PLAN.md 第 5.6 節）；順序 M6c → M6a → M6b。M6c（`crop: auto`、多物體量測、export 裁減）驗收通過（第 5.7 節）；M6a（錄影匯入、挑影格）程式驗收通過，實際錄影待 Pi 能用時隨 M6b 驗收（第 5.8 節）；M6b（錄影的 sfm、align、train）程式驗收通過，實際錄影待驗（第 5.9 節）；M6d（多段錄影合併）、M6e（流程不因品質門檻停止、錄影場景整理）驗收通過（第 5.10、5.11 節） |
+| M7 | 教室場景 | 計劃書已同意（2026-12-16，PLAN.md 第 5.12 節）；M7a（拍攝準備：教室範本、拍攝要點）驗收通過（2026-12-16）；教室測試資料待拍 |
+| M8 | 伺服器網頁操作介面 | 計劃書已同意（2026-12-16，PLAN.md 第 5.13 節）；M8a（唯讀頁面，第 5.14 節）驗收通過（2026-12-16）|
 
 詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
 
@@ -40,6 +42,7 @@ conda env create -f envs/colmap.yml
 conda activate gs3d
 cd ~/115-PracticalComputerVision/1159999_期末專題_server
 pip install -e ".[dev]"       # 套件本身 + 開發工具（pytest、ruff、mypy）；numpy / torch / gsplat / OpenCV 沿用環境中已安裝的版本
+                              # 網頁介面（M8a）另需 Flask：pip install -e ".[dev,web]"（gs3d 環境已有 Flask 3.1.3）
 gs3d --version
 gs3d doctor                   # 檢查 Python 套件、GPU、COLMAP、gsplat、ffmpeg、硬碟空間
 bash scripts/check.sh         # ruff lint、mypy、單元測試（含 tests/unit/test_environment.py：已安裝版本 = envs/gs3d.yml）
@@ -66,11 +69,12 @@ gs3d runs list    --scene box_001                  # 列出工作區中的 run�
 gs3d runs import  --from ../1159999_期末專題/output --scene box_001 --latest   # 匯入原資料夾的 run（唯讀連結）
 gs3d run <步驟> --scene box_001                     # 執行一個步驟（M2 起）
 gs3d runs adopt   --scene box_001 --step train <run>   # 看過數據後採用未達門檻的 run（設為 latest；M4）
-gs3d pipeline run --scene box_001 --source <session 資料夾>   # 依序執行 ingest → export，未達門檻即停止（M4）
+gs3d pipeline run --scene box_001 --source <session 資料夾>   # 依序執行 ingest → export；品質門檻未過只警告並採用，必要條件未過才停止（M6e）
 gs3d pipeline run --scene table_001 --source <第 1 段> --source <第 2 段>   # 多段錄影：各自 ingest 後合併（M6d）
 gs3d pipeline run --scene box_001 --resume         # 接續中斷或停止的流程
 gs3d pipeline status --scene box_001               # 流程目前的狀態
 gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網頁模型的總表（給前端）
+gs3d serve [--port 8090]                           # 網頁介面（M8a，唯讀；自己的電腦 ssh -L 8090:localhost:8090 後開 http://localhost:8090）
 gs3d run sfm_sweep   --scene box_001 [--presets a,b] [--resume <sweep run>]   # SfM 設定實驗（M5；latest 不變）
 gs3d run train_sweep --scene box_001 [--presets a,b] [--resume <sweep run>] [--reuse 名稱=<train run>]   # 訓練設定實驗（M5）
 ```
@@ -101,7 +105,33 @@ scripts/check.sh  靜態檢查與測試
 workspace/        （不上傳）data/raw、runs/、pipelines/
 ```
 
-新場景：複製 `configs/scenes/_template_tabletop.yaml`，改檔名與 `name`，再修改 `crop` 與 `measured`。
+新場景：複製 `configs/scenes/_template_tabletop.yaml`（桌上物體）或 `_template_room.yaml`（教室，M7a），
+改檔名與 `name`，再修改 `crop` 與 `measured`。
+
+## 教室場景（M7，PLAN.md 第 5.12 節）
+
+教室是由內往外拍，和桌上物體（由外往內拍）不同。拍攝要點寫在 `configs/scenes/_template_room.yaml` 的 `capture_plan`。重點如下：
+- **教室內無人**，桌椅不移動；陽光直射時拉上窗簾。
+- 燈光明亮穩定，**會閃爍的燈要關掉**（Pi 串流畫面有往上浮動的暗色橫帶就是閃爍）。
+- ChArUco 板平放在地板、靠近教室中央，**板子的邊與牆平行**。錄影開始與結束時在板子附近繞一圈（align 靠它定尺度）。
+- 沿教室內側繞圈，相機朝外、朝內各一圈，高、中兩種高度；畫面不要只有白牆。
+- 反光面（窗戶、螢幕、白板）會照到拍攝者：側身經過、不要停留。
+- 可以分幾段錄（例：10 分鐘、休息、再 10 分鐘），流程以 `--source` 給多次合併（M6d）。
+  段與段之間不要自動調整或重新標定；每段開始與結束都繞板子一圈，下一段從上一段結束的位置接著拍。
+- 第一次先拍約 5 分鐘的測試資料（例：`room_001`）。
+
+**room 設定檔的標定**（rig.yaml 目前只有 object）：
+1. Pi 網頁切到 room 設定檔 →「自動調整」（目標放在約 2–3 m 外）→「儲存」→「標定」（板子距離約 1.2–2 m，30–40 組）→「寫入 rig.yaml」。
+   Pi 寫入時只取代 `profiles.room`，其他設定檔（object）保留。
+2. 取回 Pi 的 `config/rig.yaml`（同上面「安裝」一節的 scp 指令），先比對 object 設定檔沒有變：
+   ```bash
+   diff <(sed -n '/^  object:/,/^  [a-z]*:$/p' configs/rig.yaml) <(sed -n '/^  object:/,/^  [a-z]*:$/p' <暫存>/rig.yaml)
+   ```
+   沒有輸出，或只多出一行 `  room:`（下一個設定檔的開頭）是正常的；object 的數值不同時先不要換，回報給 Claude。
+3. 舊檔存到 `configs/rig_history/rig_20261214.yaml`（目前這份的標定日期），再換上新檔，執行 `gs3d config check --all`。
+
+教室專用的處理分階段加入：M7b 裁切框、M7c 訓練設定組、M7d 房間尺寸與平面圖、M7e 網頁走動與部署。
+M7b 完成前，教室的 `crop: auto` 仍是物品的做法（會把教室切掉），測試資料先跑到 align 即可。
 
 ## 文件
 
@@ -111,5 +141,6 @@ workspace/        （不上傳）data/raw、runs/、pipelines/
 - [docs/data_contracts.md](docs/data_contracts.md)：run 資料夾的檔案格式
 - [docs/migration.md](docs/migration.md)：與原資料夾的對照
 - [docs/pipeline.md](docs/pipeline.md)：`gs3d pipeline`（流程執行、接續、採用）
-- [docs/api.md](docs/api.md)：前端要讀的檔案
+- [docs/api.md](docs/api.md)：前端要讀的檔案、HTTP 介面
+- [docs/webui.md](docs/webui.md)：網頁介面 `gs3d serve`
 - [CHANGELOG.md](CHANGELOG.md)、[NOTICE.md](NOTICE.md)（第三方套件與方法）

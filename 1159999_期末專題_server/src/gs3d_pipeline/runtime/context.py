@@ -18,7 +18,8 @@
 程式來源：
   ② 上游解析、計時、檢查、finish / fail 的規則移植自原資料夾 common/core/step.py 的 Step
   ③ 自行撰寫（事件 / 狀態 / manifest、context manager、RunOptions）；
-     M6d（2026-12-15）：upstreams()、split_input_runs（preprocess 合併多段錄影時的多個 --input-run）
+     M6d（2026-12-15）：upstreams()、split_input_runs（preprocess 合併多段錄影時的多個 --input-run）；
+     M6e（2026-12-16）：check() 的 required（必要條件）
 """
 
 from __future__ import annotations
@@ -225,10 +226,12 @@ class StepContext:
                 self.events.emit("command_end", log_name=log_name, code=None, seconds=None)
 
     # ---------------------------------------------------------------- 檢查與結束
-    def check(self, name: str, ok: bool, detail: str = "", warn_only: bool = False) -> bool:
-        c = self.checks.add(name, ok, detail, warn_only)
+    def check(self, name: str, ok: bool, detail: str = "", warn_only: bool = False, required: bool = False) -> bool:
+        """登記一項檢查。required（M6e）：必要條件，gs3d pipeline run 只在必要條件未過時停止。"""
+        c = self.checks.add(name, ok, detail, warn_only, required)
         self.log.info(c.line())
-        self.events.emit("check", name=c.name, ok=c.ok, warn_only=c.warn_only, detail=c.detail)
+        self.events.emit("check", name=c.name, ok=c.ok, warn_only=c.warn_only, detail=c.detail,
+                         **({"required": True} if c.required else {}))
         return c.ok
 
     def _total(self) -> float:
