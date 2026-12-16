@@ -6,14 +6,17 @@
    cli.py                     使用者入口（api/ 保留層級，M4 決定不做 HTTP API）
         │
    diagnostics.py             gs3d doctor（環境檢查）
-   webui/                     gs3d serve 的網頁介面（M8a 唯讀、M8b 執行工作；Flask；與 diagnostics 同層，彼此不 import）
+   webui/                     gs3d serve 的網頁介面（M8a 唯讀、M8b 執行工作、M8c 資料與場景檔；Flask；
+                              與 diagnostics 同層，彼此不 import）
         │
-   pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）
+   pipeline/                  runner（依序執行、接續）、record（流程紀錄、鎖檔）、catalog（給前端的總表）（M4）、
+                              datasets（伺服器與 Pi 上的 session，M8c）
         │
    steps/                     各步驟：讀上游 → 計算 → 檢查 → 寫輸出；base.py（StepDef）、註冊表；
                               實驗步驟 sfm_sweep、train_sweep（M5：各組以子行程執行 gs3d run）
         │
-   adapters/                  外部工具：COLMAP、gsplat、ffmpeg（組指令、-h 檢查參數、解析輸出）
+   adapters/                  外部工具：COLMAP、gsplat、ffmpeg（組指令、-h 檢查參數、解析輸出）；
+                              Pi 拍攝機（pi.py：讀 Pi 網頁的清單、rsync 下載，M8c）
         │
    config/                    設定 schema（pydantic）與載入（合併場景覆寫、--set）
         │
@@ -113,14 +116,20 @@ workspace/                          （位置：--workspace、環境變數 GS3D_
 
 格式見 [data_contracts.md](data_contracts.md)。
 
-## 6. 網頁介面（M8a、M8b）
+## 6. 網頁介面（M8a–M8c）
 
-`gs3d serve`（`webui/`）用 Flask 把上面這些檔案以 HTTP 提供給瀏覽器，說明見 [webui.md](webui.md)，介面見 [api.md](api.md) 第 5、6 節。
+`gs3d serve`（`webui/`）用 Flask 把上面這些檔案以 HTTP 提供給瀏覽器，說明見 [webui.md](webui.md)，介面見 [api.md](api.md) 第 5–7 節。
 - 讀取（M8a）：GET 路由，在網頁伺服器的程序內讀檔（`pipeline/catalog.py`、`webui/readers.py`）。
   - 例外：`gs3d doctor` 會 import torch 並初始化 CUDA，所以用子程序執行，不在網頁伺服器內佔用顯示卡記憶體。
 - 執行工作（M8b）：網頁不直接呼叫步驟，只組 `gs3d` 指令，以子程序執行，結果與終端機相同。
   - `webui/jobs.py`：欄位檢查、工作紀錄（`workspace/jobs/`，data_contracts 第 17 節）、排隊、停止；
   - `webui/jobrun.py`：包裝程式，以新的 process group 啟動，執行 `gs3d` 並記下結束碼。網頁伺服器關掉不影響執行中的工作；
   - 排隊一次一個，工作區中有執行中的 run 或流程（含終端機啟動的）時等待。
-- `webui/readers.py`、`webui/jobs.py` 不依賴 Flask（單元測試直接測）；`webui/app.py` 只負責路由、路徑與 POST 的檢查。
-- 新建場景、資料集、從 Pi 下載、部署在 M8c、M8d 加入（PLAN.md 第 5.13 節）。
+- 資料與場景檔（M8c）：
+  - 從 Pi 下載也是一種工作（`gs3d pi fetch`，`adapters/pi.py`），有自己的佇列：一次一個，和 GPU 工作同時進行；
+    要下載的 session 正被 GPU 工作使用時等待，反之亦然；
+  - `pipeline/datasets.py`：伺服器與 Pi 上的 session、已匯入的 ingest run（`gs3d pi list` 與資料頁共用）；
+  - `webui/scenes.py`：場景檔的新建（由範本改行）、驗證（`load_config(scene_text=…)`）、備份與原子寫入。
+- `webui/readers.py`、`webui/jobs.py`、`webui/scenes.py` 不依賴 Flask（單元測試直接測）；
+  `webui/app.py` 只負責路由、路徑與 POST 的檢查。
+- 部署在 M8d 加入（PLAN.md 第 5.13 節）。

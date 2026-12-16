@@ -409,3 +409,38 @@ train run 輸出（兩種模式都有，`--dry-run` 也有），每行一個測�
 - `queued`：其他。
 
 試跑與採用不排隊：網頁伺服器直接執行、等它結束，一樣寫 `started.json`、`result.json`、`output.log`。
+
+M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己的佇列。
+
+## 18. 從 Pi 下載與場景檔備份（M8c）
+
+**`workspace/incoming/<場景>/`**：
+- `<session>/`：從 Pi 下載完成的 session，內容與 Pi 上 `<data_root>/<video|photo>/<場景>/<session>/` 相同（rsync，只增不刪）；
+- `.partial_<session>/`：下載中或中斷的 session（完成才改名）。`.` 開頭的資料夾 ingest、網頁、`gs3d pi list` 都不列。
+
+**`gs3d pi list --json`**：
+```json
+{
+  "pi": {"host": "…", "data_root": "/mnt/ssd/3dgs_capture", "ok": true, "error": null},
+  "remote": [
+    {"kind": "video", "scene": "table_001", "session": "20261214_140136", "created": "…", "profile": "object",
+     "groups": 0, "segments": 5, "incomplete": 0, "duration_s": 247.2, "bytes": 3358810112,
+     "ended": true, "open": false, "downloadable": true, "reason": null, "local": true, "partial": false}
+  ],
+  "local": [
+    {"scene": "table_001", "session": "20261214_140136", "mode": "video", "scene_in_json": "table_001",
+     "profile": "object", "created": "…", "cameras": 2, "duration_s": 247.2, "segments": 5, "groups": 0,
+     "bytes": 3358810112, "ended": true, "has_scene_config": true,
+     "ingested": [{"run": "run_…", "status": "passed", "is_latest": true}]}
+  ]
+}
+```
+- `remote`：Pi 網頁 `/api/files` 的 session（`kind` 為 photo / video / calib），加上：
+  - `downloadable`：photo / video、已結束、不是正在錄；不能下載時 `reason` 說明；
+  - `local`：伺服器上已有 `incoming/<場景>/<session>/`；`partial`：有 `.partial_<session>/`。
+- `local`：伺服器上的 session；`ingested` 是 ingest run 的 stats.json 中 `scene`、`session` 相同的 run。
+- 讀不到 Pi（沒設定 `pi.host`、Pi 網頁沒開、逾時）：`pi.ok` 為 false、`pi.error` 說明，`remote` 為空清單。
+
+**場景檔的備份**：網頁修改場景檔前，舊檔複製到 `workspace/config_backups/scenes/<場景>/<YYYYMMDD_HHMMSS>.yaml`
+（不進 git；全部保留）。網頁刪除場景檔（PLAN.md 第 5.17 節）時，檔案移到同一個資料夾的
+`<YYYYMMDD_HHMMSS>_deleted.yaml`。同一秒已有同名檔時加 `_2`、`_3`…。

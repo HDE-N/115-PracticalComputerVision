@@ -10,7 +10,7 @@
   ① pydantic v2（BaseModel、Field、model_validator、BeforeValidator）
   ② 鍵與其意義來自原資料夾 config/pipeline.yaml、params.yaml、board.yaml、rig.yaml、scenes/*.yaml；
      設定組的檢查（preset 必須在 presets 中）沿用 S8/sfm.py、S10/train.py 執行時的檢查
-  ③ 自行撰寫（schema、範圍與交叉檢查）
+  ③ 自行撰寫（schema、範圍與交叉檢查）；M8c（2026-12-16）：pipeline.pi（Pi 連線，PiLinkConfig）
 """
 
 from __future__ import annotations
@@ -142,11 +142,23 @@ class DenseToolConfig(Section):
     delaunay_args: Args
 
 
+class PiLinkConfig(Section):
+    """Pi 拍攝機的連線（M8c：gs3d pi list / fetch）；不存密碼，下載用 ssh 金鑰。"""
+
+    host: Annotated[str, Field(pattern=r"^[A-Za-z0-9.\-]+$")] | None   # None = 尚未設定
+    user: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_\-]*$")]
+    ssh_port: Annotated[int, Field(ge=1, le=65535)]
+    web_port: Annotated[int, Field(ge=1, le=65535)]
+    data_root: Annotated[str, Field(pattern=r"^/[^\s]*$")]   # Pi 的 storage.root（絕對路徑）
+    timeout_s: PosFloat
+
+
 class PipelineConfig(Section):
     python: str | None = None                    # None = 執行 gs3d 的同一個 Python（sys.executable）
     colmap: ColmapConfig
     trainer: TrainerConfig
     dense: DenseToolConfig
+    pi: PiLinkConfig                             # M8c
 
 
 # ================================================================ params.yaml

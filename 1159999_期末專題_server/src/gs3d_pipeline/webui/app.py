@@ -8,15 +8,18 @@
 - M8b（2026-12-16）：工作的路由（webui/jobs.py）。會改動東西的請求一律是 POST，
   且必須是 JSON、帶 `X-Gs3d: 1`、Host 是本機名稱，否則 403（防止其他網站透過瀏覽器代送請求）；
   serve() 啟動排隊的背景執行緒。
+- M8c（2026-12-16）：資料與場景檔的路由（docs/api.md 第 7 節）：伺服器與 Pi 上的 session（pipeline/datasets）、
+  場景檔的新建、讀取、檢查、存檔（webui/scenes）。從 Pi 下載走 POST /api/jobs（kind = fetch）。
+  刪除場景檔（第 5.17 節）：POST /api/scene-delete/<場景>。
 
 程式來源：
   ① Flask（路由、jsonify、send_from_directory、before_request）、Werkzeug（safe_join、開發用伺服器）；
      Python 標準函式庫 importlib.util、logging；
      自訂標頭防 CSRF 的做法：OWASP CSRF Prevention Cheat Sheet「Custom Request Headers」
   ② 本專題既有模組：pipeline/catalog（build_catalog）、config/loader（網頁資料夾 params.export.web_dir）、
-     webui/jobs（M8b）；
+     webui/jobs（M8b）、pipeline/datasets 與 webui/scenes（M8c）；
      Pi 端 1159999_期末專題_pi/pi_rig/app.py 的做法（單一 HTML 頁面、找不到 Flask 時印出安裝指令）
-  ③ 自行撰寫（M8a、M8b，2026-12-16，PLAN.md 第 5.14、5.15 節）
+  ③ 自行撰寫（M8a、M8b、M8c，2026-12-16，PLAN.md 第 5.14–5.16 節）
 """
 
 from __future__ import annotations
@@ -26,12 +29,14 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gs3d_pipeline.config.loader import load_config
+from gs3d_pipeline.config.loader import list_scenes, load_config
+from gs3d_pipeline.pipeline import datasets as DS
 from gs3d_pipeline.pipeline.catalog import DEFAULT_WEB_DIR, build_catalog, get_path
 from gs3d_pipeline.runtime.errors import ConfigError, InputError
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.webui import jobs as JB
 from gs3d_pipeline.webui import readers as RD
+from gs3d_pipeline.webui import scenes as SC
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -210,6 +215,56 @@ def create_app(paths: ProjectPaths, web_root: Path | None = None, queue: JB.JobQ
         except JB.JobError as e:
             return as_json({"ok": False, "error": str(e)})
         return as_json({"ok": True, "error": None})
+
+    # ---------------------------------------------------------------- 資料與場景檔（M8c）
+    @app.errorhandler(SC.SceneFileError)
+    def bad_scene_file(e: SC.SceneFileError) -> ResponseReturnValue:
+        return jsonify({"error": str(e)}), 400
+
+    def text_of(data: dict[str, Any], key: str) -> str:
+        v = data.get(key)
+        if not isinstance(v, str):
+            raise SC.SceneFileError(f"{key} 要是字串")
+        return v
+
+    @app.get("/api/data")
+    def api_data() -> ResponseReturnValue:
+        return as_json({"sessions": DS.local_sessions(paths), "scenes": list_scenes(paths),
+                        "templates": list(SC.TEMPLATES), "profiles": SC.rig_profiles(paths)})
+
+    @app.get("/api/pi/sessions")
+    def api_pi_sessions() -> ResponseReturnValue:
+        """連不上 Pi 或設定不全時照樣回 200，pi.ok = false、pi.error 說明（網頁照樣列出伺服器上的 session）。"""
+        try:
+            pi = load_config(paths).model.pipeline.pi
+        except ConfigError as e:
+            return as_json({"pi": {"host": None, "data_root": None, "ok": False, "error": f"設定檔有錯：{e}"},
+                            "remote": [], "local": DS.local_sessions(paths)})
+        return as_json(DS.pi_overview(paths, pi))
+
+    @app.get("/api/scene-file/<scene>")
+    def api_scene_file(scene: str) -> ResponseReturnValue:
+        RD.check_scene(paths, scene)
+        return as_json(SC.read_scene_file(paths, scene, jq.alive))
+
+    @app.post("/api/scene-check")
+    def api_scene_check() -> ResponseReturnValue:
+        data = body()
+        return as_json(SC.check_text(paths, text_of(data, "scene"), text_of(data, "text")))
+
+    @app.post("/api/scene-file/<scene>")
+    def api_scene_save(scene: str) -> ResponseReturnValue:
+        data = body()
+        return as_json(SC.save_text(paths, scene, text_of(data, "text"), text_of(data, "sha256"), alive=jq.alive))
+
+    @app.post("/api/scene-new")
+    def api_scene_new() -> ResponseReturnValue:
+        return as_json(SC.new_scene(paths, body()))
+
+    @app.post("/api/scene-delete/<scene>")
+    def api_scene_delete(scene: str) -> ResponseReturnValue:
+        """PLAN.md 第 5.17 節：只限還沒有 run 的場景檔，移到備份資料夾。"""
+        return as_json(SC.delete_scene(paths, scene, text_of(body(), "confirm"), alive=jq.alive))
 
     return app
 

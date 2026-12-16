@@ -5,10 +5,12 @@
   結束碼、輸出、停止（SIGINT → 130；不理 SIGINT 的程序 30 秒後 SIGTERM → 143，時間用假的時鐘）、取消、
   工作程序消失、重新啟動後繼續、等待終端機啟動的 run 或流程。
 - 路由：POST 的防護（403）、預覽、試跑、排隊、停止、表單選項、設定檢查、採用。
+- M8c：從 Pi 下載（kind = fetch）的欄位檢查與自己的佇列：和 GPU 工作同時執行；
+  要下載的 session 正被 GPU 工作使用時等待，GPU 工作要用的 session 正在下載時也等待。
 
 程式來源：
   ① pytest（monkeypatch、fixture）；Flask test_client；Python 標準函式庫 os、signal、socket、subprocess、time
-  ③ 自行撰寫（M8b，2026-12-16）
+  ③ 自行撰寫（M8b、M8c，2026-12-16）
 """
 
 from __future__ import annotations
@@ -406,3 +408,81 @@ def test_adopt_route(project: ProjectPaths, client: Any) -> None:
     d = r.get_json()
     assert d["kind"] == "adopt" and d["state"] == "finished" and d["exit_code"] == 0
     assert d["command"] == f"gs3d runs adopt --scene {SCENE} --step train {RUN}"
+
+
+# ---------------------------------------------------------------- 從 Pi 下載（M8c）
+SESSION = "20261216_090000"
+
+
+def fetch_spec(session: str = SESSION, scene: str = SCENE) -> JB.JobSpec:
+    return JB.build_fetch({"kind": "fetch", "scene": scene, "session": session})
+
+
+def ingest_spec(project: ProjectPaths, session: str = SESSION) -> JB.JobSpec:
+    src = (JB.incoming_dir(project, SCENE) / session).as_posix()
+    return JB.JobSpec("step", SCENE, ("run", "ingest", "--scene", SCENE, "--source", src), "ingest")
+
+
+def test_build_fetch_spec(project: ProjectPaths) -> None:
+    spec = JB.build_spec(project, {"kind": "fetch", "scene": "new_room", "session": SESSION})   # 場景可以還沒有設定檔
+    assert spec.args == ("pi", "fetch", "--scene", "new_room", "--session", SESSION, "--kind", "video")
+    assert spec.kind == "fetch" and spec.queued and spec.step is None and JB.lane_of({"kind": "fetch"}) == "fetch"
+    spec = JB.build_spec(project, {"kind": "fetch", "scene": SCENE, "session": SESSION, "kind_on_pi": "photo"})
+    assert spec.command == f"gs3d pi fetch --scene {SCENE} --session {SESSION} --kind photo"
+    for body, msg in (({"dry_run": True}, "試跑"), ({"sets": ["a=1"]}, "--set"), ({"session": "../x"}, "session"),
+                      ({"scene": "a/b"}, "場景"), ({"kind_on_pi": "calib"}, "--kind")):
+        with pytest.raises(JB.JobError, match=msg):
+            JB.build_spec(project, {"kind": "fetch", "scene": SCENE, "session": SESSION, **body})
+    assert JB.lane_of({"kind": "step"}) == "gpu"
+
+
+def test_fetch_lane_waits_for_gpu_job_using_session(project: ProjectPaths) -> None:
+    incoming(project, SESSION)
+    q = JB.JobQueue(project, command_for=FakeCommands(SLEEPER, OK, OK))
+    gpu = q.submit(ingest_spec(project))["job"]
+    f1 = q.submit(fetch_spec())["job"]                                      # 同一個 session：等 gpu 結束
+    f2 = q.submit(fetch_spec("20261216_100000"))["job"]                     # 依送出順序，排在 f1 後面
+    q.tick()
+    assert [state(project, n)["state"] for n in (gpu, f1, f2)] == ["running", "queued", "queued"]
+    assert q.busy and "下載等待工作" in q.busy and gpu in q.busy
+    log = JB.jobs_dir(project) / gpu / "output.log"
+    wait_for(lambda: log.exists() and "ready" in log.read_text(encoding="utf-8"))
+    q.stop_job(gpu)
+    wait_for(lambda: state(project, gpu)["state"] == "finished")
+    q.tick()
+    wait_for(lambda: state(project, f1)["state"] == "finished")
+    q.tick()
+    wait_for(lambda: state(project, f2)["state"] == "finished")
+    assert state(project, f1)["exit_code"] == 0 and state(project, f1)["args"][:2] == ["pi", "fetch"]
+    assert JB.job_detail(project, f1)["related"] == []                       # 下載不建立 run
+    q.tick()
+    assert q.busy is None
+
+
+def test_gpu_lane_runs_beside_fetch_but_waits_for_its_session(project: ProjectPaths) -> None:
+    incoming(project, SESSION)
+    q = JB.JobQueue(project, command_for=FakeCommands(SLEEPER, OK, OK))
+    f = q.submit(fetch_spec())["job"]
+    q.tick()
+    other = q.submit(step_spec())["job"]                                    # 不用這個 session：同時執行
+    q.tick()
+    wait_for(lambda: state(project, other)["state"] == "finished")
+    assert state(project, f)["state"] == "running"
+    g = q.submit(ingest_spec(project))["job"]                               # 用正在下載的 session：等待
+    q.tick()
+    assert state(project, g)["state"] == "queued" and q.busy and "等待下載" in q.busy and f in q.busy
+    log = JB.jobs_dir(project) / f / "output.log"
+    wait_for(lambda: log.exists() and "ready" in log.read_text(encoding="utf-8"))
+    q.stop_job(f)
+    wait_for(lambda: state(project, f)["state"] == "finished")
+    assert state(project, f)["exit_code"] == 130
+    q.tick()
+    wait_for(lambda: state(project, g)["state"] == "finished")
+
+
+def test_fetch_preview_route(client: Any) -> None:
+    r = client.post("/api/jobs", json={"kind": "fetch", "scene": SCENE, "session": SESSION, "preview": True}, headers=H)
+    assert r.get_json() == {"command": f"gs3d pi fetch --scene {SCENE} --session {SESSION} --kind video",
+                            "queued": True, "dry_run": False}
+    r = client.post("/api/jobs", json={"kind": "fetch", "scene": SCENE, "session": "x", "preview": True}, headers=H)
+    assert r.status_code == 400
