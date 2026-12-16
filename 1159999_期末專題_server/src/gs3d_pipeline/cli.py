@@ -15,7 +15,7 @@
     gs3d pipeline run --scene S --resume [RUN] [--dry-run]
     gs3d pipeline status --scene S [--run RUN] [--json]
     gs3d catalog [--scene S] [--json] [--output FILE]
-    gs3d serve [--port 8090] [--host 127.0.0.1]                       （網頁介面，唯讀，M8a）
+    gs3d serve [--port 8090] [--host 127.0.0.1]                       （網頁介面，M8a；執行工作，M8b）
 
 結束碼：0 通過、2 未達門檻（gs3d run、gs3d pipeline run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
@@ -25,7 +25,7 @@ argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本�
   ② --input-run / --force-latest / --no-latest / --set 的意義沿用原資料夾 common/core/step.py
   ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）；
      M6e（2026-12-16）：pipeline status 列出未過的品質門檻（狀態 warned 的步驟）；
-     M8a（2026-12-16）：gs3d serve（webui/app.py）
+     M8a（2026-12-16）：gs3d serve（webui/app.py）；M8b（2026-12-16）：serve 的說明（可執行工作）
 """
 
 from __future__ import annotations
@@ -385,7 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, help="把 JSON 寫到這個檔案（原子寫入）")
     p.set_defaults(func=cmd_catalog)
 
-    p = sub.add_parser("serve", help="網頁介面（M8a，唯讀；只聽本機，從自己的電腦用 ssh -L 連線）")
+    p = sub.add_parser("serve", help="網頁介面（看結果、執行工作；只聽本機，從自己的電腦用 ssh -L 連線）")
     p.add_argument("--host", default=DEFAULT_HOST, help=f"只接受 127.0.0.1、localhost、::1（預設 {DEFAULT_HOST}）")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"埠（預設 {DEFAULT_PORT}）")
     p.set_defaults(func=cmd_serve)

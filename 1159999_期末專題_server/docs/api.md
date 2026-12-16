@@ -41,7 +41,7 @@ catalog 每次執行時重新掃描工作區，不快取；除了 `--output` 指
 
 ## 4. 送出工作
 
-M4、M8a 都沒有送出工作的 API（M8b 加入）；由使用者在終端機執行：
+M8b 起可以在網頁上送出（第 6 節）；網頁送出的就是下面這些指令。在終端機執行：
 
 ```bash
 gs3d pipeline run --scene <scene> --source <session 資料夾>
@@ -52,7 +52,7 @@ gs3d runs adopt --scene <scene> --step <步驟> <run>
 ## 5. HTTP 介面（M8a：`gs3d serve`，唯讀）
 
 `gs3d serve` 只聽本機（127.0.0.1），從自己的電腦用 `ssh -L` 連線（[webui.md](webui.md)）。
-全部是 GET，回傳 JSON（`/`、`/files/`、`/viewer/` 除外）；不寫入任何檔案。
+本節的路徑全部是 GET，回傳 JSON（`/`、`/files/`、`/viewer/` 除外），不寫入任何檔案。送出工作見第 6 節（M8b）。
 
 | 路徑 | 內容 |
 |---|---|
@@ -81,3 +81,44 @@ gs3d runs adopt --scene <scene> --step <步驟> <run>
 - `<步驟>` 必須是已註冊的步驟，`<場景>` 必須是 catalog 列得出的場景，`<run>` 必須是該資料夾中已存在的 run。
 - `/files/`、`/viewer/` 的路徑不能含 `..`、不能是絕對路徑，必須接在工作區或 `web/` 之下。
 - 由原資料夾匯入的 run（`gs3d runs import`）是工作區內指向原資料夾的符號連結，照常可以讀取。
+
+## 6. HTTP 介面：工作（M8b）
+
+網頁只組 `gs3d` 指令，以子程序執行；工作紀錄的格式見 data_contracts 第 17 節。
+
+**讀取**（GET）：
+
+| 路徑 | 內容 |
+|---|---|
+| `/api/jobs` | `{"jobs": [...], "busy": 說明或 null}`：所有工作（新的在前；每個含 `state`、`exit_code`），`busy` 說明排隊的工作為什麼還沒開始 |
+| `/api/jobs/<job>` | 一個工作：上面的欄位 + `log`（output.log 最後 300 行）+ `related`（該場景在工作期間建立的 run 與流程） |
+| `/api/incoming/<場景>` | `{"sessions": [...]}`：`workspace/incoming/<場景>/` 底下的資料夾（流程與 ingest 的 `--source` 只能從這裡選） |
+| `/api/form/<場景>` | 表單用的選項：`steps`（`name`、`title`、`upstream`、`experimental`、`dry_run` 是否支援試跑）、`pipeline_order`、`runs`（各步驟的 run，新的在前，給 `--input-run`）、`latest`（各步驟的 latest）、`pipelines`（流程 run，給接續）、`sessions` |
+
+**送出**（POST，內容為 JSON，必須帶標頭 `X-Gs3d: 1`；`Host` 必須是 localhost / 127.0.0.1 / [::1]，否則 403）：
+
+| 路徑 | 內容 |
+|---|---|
+| `/api/jobs` | 送出工作，見下方「工作的欄位」。`preview: true` 時只檢查欄位並回傳 `{"command", "queued", "dry_run"}`，不建立工作；`dry_run: true` 時直接執行並回傳結果（含 `log`）；否則排隊，回傳工作 |
+| `/api/jobs/<job>/stop` | 執行中：送 SIGINT 給整個 process group（同 Ctrl+C），30 秒後還沒結束送 SIGTERM；排隊中：取消 |
+| `/api/adopt` | `{"scene", "step", "run"}`：執行 `gs3d runs adopt`（不排隊），回傳工作與結果 |
+| `/api/config-check` | `{"scene", "sets": [...]}`：`--set` 是否合法（`{"ok": bool, "error": 訊息}`） |
+
+**工作的欄位**（`POST /api/jobs`；不合規定時回 400 與 `{"error": 說明}`）：
+- `kind`：`pipeline`（流程）、`resume`（流程接續）、`step`（單一步驟）；`scene`：場景（要有設定檔）；`dry_run`：試跑。
+- `pipeline`：
+  - `sources`：`incoming/<場景>/` 底下的資料夾名稱（可多個，範圍包含 ingest 時必填）；
+  - `from`、`to`：步驟（`PIPELINE_ORDER`）；
+  - `sets`：`KEY=VALUE` 的清單。
+- `resume`：`run`（流程 run 名稱，省略 = 最新的）。
+- `step`：
+  - `step`：步驟；
+  - `input_runs`：上游步驟的 run 名稱（只有 preprocess 可以多個）；
+  - `source`：ingest 的資料夾名稱；
+  - `latest`：`default` / `no`（`--no-latest`）/ `force`（`--force-latest`）；
+  - `sets`；
+  - `presets`：sfm_sweep / train_sweep 的設定組（逗號分隔）。
+  - 試跑只有支援的步驟（sfm、train、dense）可以。
+- `--set` 以 `gs3d config check --set` 同樣的方式驗證（不寫入設定檔）；路徑類的欄位只接受名稱，不接受路徑。
+- 回傳的工作：`job`、`kind`、`scene`、`step`、`dry_run`、`queued`、`command`、`created`、`state`、`exit_code`、`exit_text`、
+  `pid`、`started`、`finished`、`seconds`、`stop_requested`（狀態見 data_contracts 第 17 節）。

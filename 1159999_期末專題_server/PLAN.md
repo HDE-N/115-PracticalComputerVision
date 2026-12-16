@@ -20,7 +20,10 @@
 > 使用者目前暫時無法拍攝（2026-12-16），room 標定與 room_001 之後再做。
 > **M8a 細節（網頁介面唯讀，第 5.14 節）：使用者同意（2026-12-16：「同意，四項都照建議，開始寫 M8a」）；
 > 驗收通過（2026-12-16：「目前看起來都正常」；`workspace/m8a_check.log` ruff、mypy（71 個檔案）、524 個單元測試全過；
-> 網頁各頁由使用者確認）**。驗收第 3 項（執行中的步驟在網頁上的進度）工作區沒有新的 run，尚未實際看過，M8b 驗收時一起確認。
+> 網頁各頁由使用者確認）**。驗收第 3 項（執行中的步驟在網頁上的進度）工作區沒有新的 run，當時未實際看過；M8b 驗收時確認通過（2026-12-16）。
+> M6e、M7a、M8a 已 commit（0ed768d，2026-12-16，使用者授權：「請先 commit」）。
+> **M8b 細節（從網頁執行工作，第 5.15 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M8b」）；
+> 驗收通過（2026-12-16：「有」——執行中的 run 頁進度條每 2 秒更新，M8a 第 3 項一併確認）**（實作說明、驗收數據見第 5.15 節末）。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -1984,6 +1987,149 @@ README、CHANGELOG；先改文件再寫程式。
   再確認資料夾存在；不會含 `/` 或 `..`。
 - 系統頁另列「使用 GPU 的程式」（`nvidia-smi --query-compute-apps`），並且每 2 秒更新。
 - 相依套件：`pyproject.toml` 加 `[web]` 與 package-data（`webui/static/*`）；`envs/gs3d.yml` 加 `flask==3.1.3`。
+- 驗收第 3 項（執行中的進度）這次沒有新的 run，留到 M8b 驗收時一起看（從網頁執行的 cleanup 就會經過）。
+
+### 5.15 M8b 細節：從網頁執行工作（2026-12-16；**使用者同意：「同意，六項都照建議，開始寫 M8b」；驗收通過（2026-12-16）**）
+
+**範圍**
+- 在網頁上執行流程（含接續）、單一步驟、試跑（dry-run）、採用 run，看工作的排隊、進度、結果，停止工作。
+- 不在 M8b：
+  - 資料集頁與從 Pi 下載、新建 / 修改場景檔（M8c）；
+  - 部署（M8d）；
+  - 教室專用的處理（M7b–M7e）。
+
+**原則**
+- **網頁只組 `gs3d` 指令**，不直接呼叫步驟（M8 決定 3）。
+  - 每個工作都是一行 CLI 指令，網頁上顯示這行指令，也可以複製到終端機自己跑；
+  - 結果、run、門檻、結束碼與在終端機執行完全相同。
+- 只能執行固定的幾種工作；參數由表單欄位組成，後端逐項檢查，不接受任意指令或任意路徑。
+- 依規則（CLAUDE.md 第 1 節）這些指令仍由使用者觸發：網頁按鈕 = 使用者執行；Claude 不會透過網頁執行任何東西。
+
+**1. 工作種類**（後端白名單；`<…>` 都要通過檢查）
+
+| 種類 | 指令 | 排隊 |
+|---|---|---|
+| 流程 | `gs3d pipeline run --scene S [--source D …] [--from A] [--to B] [--set K=V …]` | 是 |
+| 流程接續 | `gs3d pipeline run --scene S --resume [RUN]` | 是 |
+| 單一步驟 | `gs3d run STEP --scene S [--input-run R …] [--source D] [--no-latest / --force-latest] [--set K=V …]` | 是 |
+| 試跑 | 上面三種加 `--dry-run`（流程都支援；單一步驟只有 sfm、train、dense 支援） | 否，馬上執行 |
+| 採用 | `gs3d runs adopt --scene S --step STEP RUN` | 否，馬上執行 |
+
+- 檢查：
+  - 場景要在場景清單中；步驟要已註冊；`--input-run` 要是該步驟上游已存在的 run；
+  - `--source` 只能是 `workspace/incoming/<場景>/` 底下的資料夾（M8c 再加資料集頁）；
+  - `--set` 的鍵要在設定中存在（送出前以 `gs3d config check --scene S --set …` 驗證，失敗就不送出）。
+- 步驟專用參數（sfm_sweep / train_sweep 的 `--presets`、`--resume`、`--reuse`）：M8b 只開放 `--presets`；其他用終端機。
+
+**2. 執行方式**（`webui/jobs.py`）
+- 工作紀錄在 `workspace/jobs/<job_YYYYMMDD_HHMMSS>/`：
+  - `job.json`：種類、指令、場景、狀態、建立 / 開始 / 結束時間、pid、結束碼；
+  - `output.log`：指令的終端機輸出。
+- 每個工作由一個很小的包裝程式執行（`python -m gs3d_pipeline.webui.jobrun <job 資料夾>`）：
+  - 用新的 process group 啟動，與網頁伺服器分開。**重新啟動網頁伺服器不會中斷工作**；
+  - 包裝程式等 `gs3d` 結束後自己把結束碼寫進 job.json。網頁伺服器重開過也不會遺失結果。
+- 狀態：`queued`（排隊）→ `running` → `finished`（結束碼：0 通過、2 未達門檻、1 錯誤、130 中斷）；
+  另有 `cancelled`（排隊中取消）、`lost`（程序已不存在但沒有結束碼，例：伺服器關機）。
+- **排隊**（決定 1）：
+  - 會用到 GPU / 長時間的工作一次只跑一個，其他排隊，依送出順序開始；
+  - 終端機啟動的 `gs3d` 工作也算：工作區中有 `running` 的 run 或流程時，排隊的工作等它結束才開始。
+- 網頁伺服器關著的時候，排隊的工作不會開始；重新開啟後繼續（決定 5）。
+- **停止**（決定 2）：
+  - 對執行中的工作送 SIGINT 給整個 process group（同在終端機按 Ctrl+C）：
+    `gs3d` 先結束 COLMAP / gsplat 子程序，run 與流程記為中斷，之後可以接續；
+  - 30 秒後還沒結束才送 SIGTERM；
+  - 排隊中的工作直接取消。
+
+**3. 頁面**
+- **工作**（新頁 `#/jobs`，頁首加連結）：
+  - 排隊中、執行中、已結束的工作；每個工作顯示指令、狀態、耗時、結束碼的意思；
+  - 「相關的 run」：該場景在工作期間建立的 run / 流程，點進去就是 M8a 的 run 頁或流程頁；
+  - `output.log` 末段；「停止」「取消」按鈕（二次確認）。
+- **場景頁**加「執行」區：
+  - 流程：勾選 `incoming/<場景>/` 的 session（可多段）、起訖步驟、`--set`（每行一個）；
+  - 單一步驟：步驟、輸入 run（預設 latest；preprocess 可多選）、`--no-latest` / `--force-latest`、`--set`；
+  - 送出流程（決定 3）：
+    - 支援試跑的（流程、sfm、train、dense）先自動試跑並顯示計劃，再按「確認執行」；
+    - 其他步驟顯示將執行的指令，按「確認執行」；
+    - 送出後跳到工作頁。
+- **流程頁**：中斷、停止、錯誤的流程加「接續」按鈕（先試跑顯示計劃，再確認）。
+- **run 頁**：已結束、不是 latest 的 run 把 M8a 的「採用指令」改成「採用此 run」按鈕（二次確認，顯示結果）。
+
+**4. HTTP 介面**（新增；寫進 docs/api.md 第 5 節）
+- `GET /api/jobs`、`GET /api/jobs/<job>`（含 output.log 末段）、`GET /api/incoming/<場景>`（session 資料夾清單）。
+- `POST /api/jobs`：送出工作，或試跑時直接回傳結果。
+- `POST /api/jobs/<job>/stop`、`POST /api/adopt`、`POST /api/config-check`。
+- **防止其他網站代送請求**：
+  - 會改動東西的請求一律 POST，內容必須是 JSON，並帶自訂標頭 `X-Gs3d: 1`。
+    瀏覽器不允許別的網站自行加這種標頭，所以別的網頁沒辦法透過你的瀏覽器送出這些請求；
+  - `Host` 必須是 localhost / 127.0.0.1 / [::1]（擋 DNS rebinding）；
+  - 伺服器仍只聽本機（M8a）。
+
+**5. 文件**：docs/webui.md（執行、排隊、停止、工作紀錄）、docs/api.md、docs/data_contracts.md（新的一節：jobs/ 的格式）、
+README、CHANGELOG。先改文件再寫程式。
+
+**6. 測試**（單元測試，不需要 GPU；用合成工作區）
+- 指令組合與檢查：
+  - 不合法的場景、步驟、run、路徑（`..`、incoming 以外）、`--set` 都拒絕；
+  - 合法的組出與 CLI 相同的參數。
+- 執行：
+  - 用假的指令（立刻結束、結束碼 0 / 2 / 1、睡幾秒）測排隊順序；
+  - 一次只跑一個；
+  - 偵測到 running 的 run 時等待；
+  - 包裝程式寫入結束碼；
+  - 停止 → 130、取消、`lost` 的判斷；
+  - 伺服器重開後讀回工作。
+- POST：沒有 `X-Gs3d` 標頭、不是 JSON、Host 不對都回 403。
+- 採用：結果同 `gs3d runs adopt`。
+
+**需要使用者決定**（建議值寫在前面）
+1. 排隊：
+   - (a) 一次一個，終端機啟動的工作也算（建議；COLMAP 的 BA 吃滿 CPU、gsplat 吃 GPU，兩個同時跑都會變慢）
+   - (b) 一次一個，但不管終端機的工作
+   - (c) 可以同時兩個
+2. 停止：(a) 先 SIGINT（同 Ctrl+C，可接續），30 秒後 SIGTERM（建議） (b) 直接 SIGTERM
+3. 執行前確認：(a) 能試跑的先試跑顯示計劃，再確認執行；不能試跑的顯示指令後確認（建議） (b) 按下就執行
+4. `--set`：(a) 表單可以填，送出前用 config check 驗證（建議；同終端機的 `--set`，不寫入設定檔） (b) 不開放
+5. 網頁伺服器關掉又開啟時，排隊中的工作：(a) 自動繼續（建議） (b) 改成暫停，要按「繼續」
+6. 工作紀錄：(a) 全部保留（建議；只增不刪，每個工作只有幾 KB 到幾 MB 的 log） (b) 只保留最近 100 個
+
+**驗收**（使用者執行；不含手動停止工作，停止只用單元測試驗證）
+1. `bash scripts/check.sh` 全部通過。
+2. `gs3d serve`，在網頁上：
+   - 場景 table_001 → 流程試跑（`--from cleanup --to export`）：顯示計劃，不建立 run；
+   - 單一步驟 `cleanup`（勾 `--no-latest`）→ 確認執行：
+     - 工作頁看到排隊 → 執行 → 結束（結束碼 0）；
+     - run 頁看到進度條與每 2 秒更新（M8a 第 3 項）；
+     - latest 不變。
+3. 同時在終端機看 `gs3d runs list --scene table_001 --step cleanup`：多一個 run，與網頁一致。
+
+**實作說明**（2026-12-16，與上面計劃不同或補充的地方）
+- 表單放在獨立的**執行頁** `#/exec/<場景>`（場景頁只放連結），不放在場景頁裡：
+  場景頁在有東西執行時每 2 秒重畫，會清掉填到一半的表單；執行頁不自動更新。
+- `POST /api/jobs` 加 `preview: true`：只檢查欄位、回傳指令，不建立工作（給不能試跑的步驟「預覽指令」用）。
+  加 `GET /api/form/<場景>`：表單的選項（步驟、各步驟的 run 與 latest、流程 run、session）。
+- 試跑成功（結束碼 0）才能按「確認執行」；試跑或預覽後改了表單要重做。
+- `--set` 的驗證在網頁伺服器內呼叫 `config/loader.load_config`（與 `gs3d config check --set` 同一個函式），不另開子程序。
+- 工作紀錄的狀態分成幾個檔（job.json、started.json、result.json、stop.json、cancelled.json），各由一方寫入，
+  不會出現網頁伺服器和包裝程式同時改 job.json 的情況（data_contracts 第 17 節）。
+  job.json 記下實際執行的指令 `cmd`（`<python> -m gs3d_pipeline --root … --workspace …`，同網頁伺服器的環境與工作區）。
+- 包裝程式對 SIGINT、SIGTERM 裝空的處理函式（自己不結束，等 `gs3d` 結束後寫結束碼）；被訊號結束的程序記為 128 + 訊號編號。
+- 程序還在不在：`/proc/<pid>/cmdline` 含工作資料夾名稱（避免 pid 被重複使用時誤判）。
+- 試跑、採用在送出的請求內執行，最多等 10 分鐘（逾時送 SIGTERM）；不能停止。
+- 「採用此 run」：通過或未通過（`runs adopt` 接受的狀態）、不是 latest 的 run 都顯示。
+- 新檔：`webui/jobs.py`、`webui/jobrun.py`、`tests/unit/test_webui_jobs.py`；排隊的背景執行緒只在 `gs3d serve` 啟動，
+  單元測試直接呼叫 `tick()`，停止的 30 秒用假的時鐘。
+
+**驗收結果**（2026-12-16，使用者執行）
+1. `bash scripts/check.sh`：第一次 mypy 2 項未過（jobs.py `related_runs` 的清單型別推斷，只改型別註記），
+   修正後全過（`workspace/m8b_check2.log`：ruff、mypy 73 個檔案、566 個單元測試）。
+2. 網頁：
+   - 流程試跑 `--from cleanup --to export`（job_20261216_060742、job_20261216_060935）：結束碼 0、約 0.2 秒，列出計劃，
+     「沒有建立任何 run」，`pipelines/table_001/` 沒有新增；
+   - 單一步驟 cleanup `--no-latest`（job_20261216_061035）：排隊 → 執行 → 完成，結束碼 0、89 秒，
+     建立 run_20261216_061036（清理後 1,440,493 顆、不透明區域 PSNR 19.64 → 19.64 dB，全部通過，與 M6e 的 cleanup 一致）；
+   - run 頁的進度條每 2 秒更新（使用者確認：「有」；M8a 第 3 項一併通過）。
+3. `gs3d runs list --scene table_001 --step cleanup`（`workspace/m8b_runs.log`）：多一個 run，latest 仍是 run_20261215_224753。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 
