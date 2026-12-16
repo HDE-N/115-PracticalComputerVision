@@ -22,7 +22,7 @@
 | M5 | 實驗工具（SfM / 訓練設定比較） | 驗收通過（2026-12-13） |
 | M6 | 錄影 / 大型資料集 | 計劃書已同意（2026-12-13，PLAN.md 第 5.6 節）；順序 M6c → M6a → M6b。M6c（`crop: auto`、多物體量測、export 裁減）驗收通過（第 5.7 節）；M6a（錄影匯入、挑影格）程式驗收通過，實際錄影待 Pi 能用時隨 M6b 驗收（第 5.8 節）；M6b（錄影的 sfm、align、train）程式驗收通過，實際錄影待驗（第 5.9 節）；M6d（多段錄影合併）、M6e（流程不因品質門檻停止、錄影場景整理）驗收通過（第 5.10、5.11 節） |
 | M7 | 教室場景 | 計劃書已同意（2026-12-16，PLAN.md 第 5.12 節）；M7a（拍攝準備：教室範本、拍攝要點）驗收通過（2026-12-16）；教室測試資料待拍 |
-| M8 | 伺服器網頁操作介面 | 計劃書已同意（2026-12-16，PLAN.md 第 5.13 節）；M8a（唯讀頁面，第 5.14 節）驗收通過（2026-12-16）|
+| M8 | 伺服器網頁操作介面 | 計劃書已同意（2026-12-16，PLAN.md 第 5.13 節）；M8a（唯讀頁面，第 5.14 節）驗收通過（2026-12-16）；M8b（網頁執行工作：流程、步驟、試跑、接續、採用、排隊、停止，第 5.15 節）驗收通過（2026-12-16） |
 
 詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
 
@@ -74,7 +74,7 @@ gs3d pipeline run --scene table_001 --source <第 1 段> --source <第 2 段>   
 gs3d pipeline run --scene box_001 --resume         # 接續中斷或停止的流程
 gs3d pipeline status --scene box_001               # 流程目前的狀態
 gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網頁模型的總表（給前端）
-gs3d serve [--port 8090]                           # 網頁介面（M8a，唯讀；自己的電腦 ssh -L 8090:localhost:8090 後開 http://localhost:8090）
+gs3d serve [--port 8090]                           # 網頁介面（看結果、執行工作；自己的電腦 ssh -L 8090:localhost:8090 後開 http://localhost:8090）
 gs3d run sfm_sweep   --scene box_001 [--presets a,b] [--resume <sweep run>]   # SfM 設定實驗（M5；latest 不變）
 gs3d run train_sweep --scene box_001 [--presets a,b] [--resume <sweep run>] [--reuse 名稱=<train run>]   # 訓練設定實驗（M5）
 ```

@@ -386,3 +386,26 @@ train run 輸出（兩種模式都有，`--dry-run` 也有），每行一個測�
   `<序號 6 位>__<攤平的原名>`，清單仍寫原名。
 - cleanup、export、train_sweep、dense 經 `steps/_runs.views_of_train` 讀取；名稱不在 align 模型中時結束碼 1。
   沒有這個檔的 train run（匯入的原版 run、M6b 之前的 run）依 stats.json 的 `test_every` 重算。
+
+## 17. 網頁的工作紀錄（M8b：`workspace/jobs/`）
+
+網頁介面（`gs3d serve`）送出的每個工作一個資料夾 `workspace/jobs/job_YYYYMMDD_HHMMSS[_n]/`，只增不刪（M8b 決定 6）。
+狀態分成幾個檔案，各由一方寫入（原子寫入），不會互相覆蓋：
+
+| 檔案 | 寫入者 | 內容 |
+|---|---|---|
+| `job.json` | 網頁伺服器，建立時 | `schema_version`、`job`、`kind`（`pipeline` / `resume` / `step` / `adopt`）、`scene`、`step`、`dry_run`、`queued`（是否排隊）、`args`（`gs3d` 之後的參數）、`command`（給人看的一行指令）、`cmd`（實際執行的指令：`<python> -m gs3d_pipeline --root … --workspace … <args>`）、`cwd`（專案根目錄）、`created` |
+| `started.json` | 網頁伺服器，開始執行時 | `pid`（包裝程式，也是 process group 的編號）、`started`、`hostname` |
+| `result.json` | 包裝程式（`webui/jobrun.py`），`gs3d` 結束時 | `exit_code`（被訊號結束時為 128 + 訊號編號）、`finished`、`seconds` |
+| `stop.json` | 網頁伺服器，按「停止」時；送 SIGTERM 時再更新一次 | `requested`、`requested_ts`（epoch 秒）、`sigterm`（30 秒後送出 SIGTERM 的時間；沒送為 null） |
+| `cancelled.json` | 網頁伺服器，排隊中取消時 | `cancelled` |
+| `output.log` | 包裝程式 | `gs3d` 的終端機輸出（stdout + stderr） |
+
+**狀態**（讀取時由檔案推得）：
+- `cancelled`：有 `cancelled.json`；
+- `finished`：有 `result.json`（結束碼 0 通過、2 未達門檻、1 錯誤、130 中斷、143 被 SIGTERM 結束）；
+- `running`：有 `started.json`，程序還在（`/proc/<pid>/cmdline` 含工作資料夾名稱，避免 pid 被重複使用時誤判）；
+- `lost`：有 `started.json`，但程序已不存在、沒有 `result.json`（例：伺服器關機）；
+- `queued`：其他。
+
+試跑與採用不排隊：網頁伺服器直接執行、等它結束，一樣寫 `started.json`、`result.json`、`output.log`。

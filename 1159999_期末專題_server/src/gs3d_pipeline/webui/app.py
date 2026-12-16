@@ -1,17 +1,22 @@
-"""網頁介面（M8a）：`gs3d serve` 的 Flask 應用程式，只有 GET 路由、不寫入任何檔案。
+"""網頁介面（M8a、M8b）：`gs3d serve` 的 Flask 應用程式。
 
-路由與回傳內容見 docs/api.md 第 5 節，頁面見 docs/webui.md。
+路由與回傳內容見 docs/api.md 第 5、6 節，頁面見 docs/webui.md。
 - 只聽本機（127.0.0.1、localhost、::1；M8 決定 2），從自己的電腦以 `ssh -L` 連線。
 - /files/ 只送 FILE_SUFFIXES 的檔案（M8a 決定 3）；/files/、/viewer/ 的路徑由 Werkzeug safe_join 擋下 `..` 與絕對路徑
   （不解析符號連結：由原資料夾匯入的 run 是工作區內指向原資料夾的連結，照常可以讀）。
 - Flask 只在 create_app / serve 內 import：沒有安裝 Flask 時 CLI 的其他指令不受影響。
+- M8b（2026-12-16）：工作的路由（webui/jobs.py）。會改動東西的請求一律是 POST，
+  且必須是 JSON、帶 `X-Gs3d: 1`、Host 是本機名稱，否則 403（防止其他網站透過瀏覽器代送請求）；
+  serve() 啟動排隊的背景執行緒。
 
 程式來源：
-  ① Flask（路由、jsonify、send_from_directory）、Werkzeug（safe_join、開發用伺服器）；
-     Python 標準函式庫 importlib.util、logging
-  ② 本專題既有模組：pipeline/catalog（build_catalog）、config/loader（網頁資料夾 params.export.web_dir）；
+  ① Flask（路由、jsonify、send_from_directory、before_request）、Werkzeug（safe_join、開發用伺服器）；
+     Python 標準函式庫 importlib.util、logging；
+     自訂標頭防 CSRF 的做法：OWASP CSRF Prevention Cheat Sheet「Custom Request Headers」
+  ② 本專題既有模組：pipeline/catalog（build_catalog）、config/loader（網頁資料夾 params.export.web_dir）、
+     webui/jobs（M8b）；
      Pi 端 1159999_期末專題_pi/pi_rig/app.py 的做法（單一 HTML 頁面、找不到 Flask 時印出安裝指令）
-  ③ 自行撰寫（M8a，2026-12-16，PLAN.md 第 5.14 節）
+  ③ 自行撰寫（M8a、M8b，2026-12-16，PLAN.md 第 5.14、5.15 節）
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from gs3d_pipeline.config.loader import load_config
 from gs3d_pipeline.pipeline.catalog import DEFAULT_WEB_DIR, build_catalog, get_path
 from gs3d_pipeline.runtime.errors import ConfigError, InputError
 from gs3d_pipeline.runtime.paths import ProjectPaths
+from gs3d_pipeline.webui import jobs as JB
 from gs3d_pipeline.webui import readers as RD
 
 if TYPE_CHECKING:
@@ -35,6 +41,14 @@ LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8090             # M8a 決定 2（Pi 網頁 8000、http.server 常用 8080）
 STATIC_DIR = Path(__file__).resolve().with_name("static")
+CSRF_HEADER = "X-Gs3d"
+
+
+def host_name(host: str) -> str:
+    """HTTP Host 標頭去掉埠：localhost:8090 → localhost；[::1]:8090 → ::1。"""
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
 def check_host(host: str) -> None:
@@ -53,18 +67,41 @@ def web_dir_of(paths: ProjectPaths) -> Path:
     return paths.in_root(web)
 
 
-def create_app(paths: ProjectPaths, web_root: Path | None = None) -> Flask:
+def create_app(paths: ProjectPaths, web_root: Path | None = None, queue: JB.JobQueue | None = None) -> Flask:
+    """queue 省略時建立一個（不啟動背景執行緒；serve() 才啟動）。"""
     from flask import Flask, jsonify, request, send_from_directory
 
     app = Flask(__name__, static_folder=None)
     web = web_root if web_root is not None else web_dir_of(paths)
+    jq = queue if queue is not None else JB.JobQueue(paths)
+    app.extensions["gs3d_jobs"] = jq
 
     def as_json(data: Any) -> ResponseReturnValue:
         return jsonify(RD.json_safe(data))
 
+    def body() -> dict[str, Any]:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise JB.JobError("內容要是 JSON 物件")
+        return data
+
     @app.errorhandler(RD.NotFound)
     def not_found(e: RD.NotFound) -> ResponseReturnValue:
         return jsonify({"error": str(e)}), 404
+
+    @app.errorhandler(JB.JobError)
+    def bad_job(e: JB.JobError) -> ResponseReturnValue:
+        return jsonify({"error": str(e)}), 400
+
+    @app.before_request
+    def guard_post() -> ResponseReturnValue | None:
+        """POST：JSON、X-Gs3d: 1、Host 是本機名稱；否則 403（docs/webui.md 第 4 節）。"""
+        if request.method != "POST":
+            return None
+        if (request.headers.get(CSRF_HEADER) != "1" or not request.is_json
+                or host_name(request.host) not in LOCAL_HOSTS):
+            return jsonify({"error": f"拒絕：送出要是 JSON、帶 {CSRF_HEADER}: 1，且從 localhost 連線"}), 403
+        return None
 
     @app.get("/")
     def index() -> ResponseReturnValue:
@@ -122,16 +159,73 @@ def create_app(paths: ProjectPaths, web_root: Path | None = None) -> Flask:
     def viewer(rel: str) -> ResponseReturnValue:
         return send_from_directory(web, rel)
 
+    # ---------------------------------------------------------------- 工作（M8b）
+    @app.get("/api/jobs")
+    def api_jobs() -> ResponseReturnValue:
+        return as_json({"jobs": list(reversed(JB.list_jobs(paths, jq.alive))), "busy": jq.busy})
+
+    @app.get("/api/jobs/<name>")
+    def api_job(name: str) -> ResponseReturnValue:
+        try:
+            return as_json(JB.job_detail(paths, name, jq.alive))
+        except JB.JobError as e:
+            raise RD.NotFound(str(e)) from None
+
+    @app.get("/api/incoming/<scene>")
+    def api_incoming(scene: str) -> ResponseReturnValue:
+        RD.check_scene(paths, scene)
+        return as_json({"scene": scene, "sessions": JB.incoming_sessions(paths, scene)})
+
+    @app.get("/api/form/<scene>")
+    def api_form(scene: str) -> ResponseReturnValue:
+        RD.check_scene(paths, scene)
+        return as_json(JB.form_options(paths, scene))
+
+    @app.post("/api/jobs")
+    def api_submit() -> ResponseReturnValue:
+        """preview: true 時只回傳指令（不建立工作）；試跑直接執行並回傳結果；其他排隊。"""
+        data = body()
+        spec = JB.build_spec(paths, data)
+        if data.get("preview") is True:
+            return as_json({"command": spec.command, "queued": spec.queued, "dry_run": spec.dry_run})
+        return as_json(jq.submit(spec))
+
+    @app.post("/api/jobs/<name>/stop")
+    def api_stop(name: str) -> ResponseReturnValue:
+        return as_json(jq.stop_job(name))
+
+    @app.post("/api/adopt")
+    def api_adopt() -> ResponseReturnValue:
+        return as_json(jq.submit(JB.build_adopt(paths, body())))
+
+    @app.post("/api/config-check")
+    def api_config_check() -> ResponseReturnValue:
+        data = body()
+        scene = JB.check_scene(paths, data.get("scene") if isinstance(data.get("scene"), str) else None)
+        sets = data.get("sets") or []
+        if not isinstance(sets, list) or not all(isinstance(s, str) for s in sets):
+            raise JB.JobError("sets 要是字串的清單")
+        try:
+            JB.check_sets(paths, scene, [s for s in sets if s.strip()])
+        except JB.JobError as e:
+            return as_json({"ok": False, "error": str(e)})
+        return as_json({"ok": True, "error": None})
+
     return app
 
 
 def serve(paths: ProjectPaths, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
-    """gs3d serve：檢查 --host、Flask，啟動 Werkzeug 的伺服器（Ctrl+C 結束）。"""
+    """gs3d serve：檢查 --host、Flask，啟動排隊的背景執行緒與 Werkzeug 的伺服器（Ctrl+C 結束）。"""
     check_host(host)
     if importlib.util.find_spec("flask") is None:
         raise InputError('找不到 Flask：請在 gs3d 環境執行 pip install -e ".[web]"（envs/gs3d.yml 固定 flask==3.1.3）')
-    app = create_app(paths)
+    jq = JB.JobQueue(paths)
+    app = create_app(paths, queue=jq)
     logging.getLogger("werkzeug").setLevel(logging.WARNING)     # 網頁每 2 秒輪詢，不逐筆印出請求
-    print(f"網頁介面（唯讀）：http://{host}:{port}　Ctrl+C 結束")
+    print(f"網頁介面：http://{host}:{port}　Ctrl+C 結束（網頁送出的工作不受影響，排隊中的工作下次開啟後繼續）")
     print(f"從自己的電腦連線：ssh -L {port}:localhost:{port} <帳號>@<伺服器>，再開 http://localhost:{port}")
-    app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
+    jq.start()
+    try:
+        app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
+    finally:
+        jq.close()
