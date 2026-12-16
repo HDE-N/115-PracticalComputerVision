@@ -8,11 +8,15 @@
    連通區域取最大一團 → 最小外接矩形求方向 → 長、寬、高取百分位範圍；有實測尺寸時檢查誤差。
 3. 多物體（M6c，場景檔 measured.objects）：所有 ≥ 100 顆的區域都量，依尺寸與列出的物體一對一配對，
    每個物體一項檢查（誤差門檻同 max_dim_err_pct）；多出來的區域只列出。單一物體時輸出與原版相同。
+4. 教室模式（M7d，場景 type: room）：不量物體，改量房間的長寬高（core/room.py），輸出 floorplan.png、
+   room_check.jpg、walkable.json；目標達成表的物體一項換成「房間尺寸誤差」（只列出）。物品場景的輸出不變。
 
-GPU：不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 工作在 train / cleanup，不重算）。
+GPU：物品場景不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 工作在 train / cleanup，不重算）；
+教室模式的平面圖格點計數用 GPU（torch.bincount），沒有 GPU 時用 NumPy（結果相同，stats 的 gpu_used 記錄）。
 
 程式來源：
-  ① OpenCV（經 core/measure.py）；NumPy；scipy linear_sum_assignment（經 core/measure.py 的 match_objects）
+  ① OpenCV（經 core/measure.py、core/room.py）；NumPy；PyTorch（經 core/room.py）；
+     scipy linear_sum_assignment（經 core/measure.py 的 match_objects）
   ② 移植自原資料夾 S11/evaluate.py（2026-12-12，追溯、彙整、量測、目標達成表、summary.md 的內容不變）：
      CHAIN、fmt、trace_runs、step_metrics、adopted_note、write_summary（拆成純函式 summary_text）、main()；
      core/gs_ply.py（read_ply）、core/measure.py（segment_objects、box_distance、draw_check、match_objects）、
@@ -20,7 +24,9 @@ GPU：不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 工作在 tr
   ③ 自行撰寫：M6c（2026-12-13）多物體的配對、逐一檢查、各物體表；crop: auto 時檢查圖用 cleanup 記錄的框；
      M6a（2026-12-13）桌面高度改由 steps/_runs.table_y_of 取得（table_y_m: null 時由板子厚度推得），
      來源寫進 summary.md；
-     M6e（2026-12-16）錄影模式的 S6 / S7 摘要、多段錄影列出每一段的 ingest run、「流程自動採用」的狀態文字
+     M6e（2026-12-16）錄影模式的 S6 / S7 摘要、多段錄影列出每一段的 ingest run、「流程自動採用」的狀態文字；
+     M7d（2026-12-16）教室模式 run_room（房間量測、平面圖、可走範圍、三項檢查）、build_targets 的 room、
+     summary.md 的房間一節（物品場景的 summary 由 object_section 產生，內容不變）
      （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
@@ -36,15 +42,26 @@ from typing import Any
 import numpy as np
 
 from gs3d_pipeline.config.schema import Gs3dConfig
-from gs3d_pipeline.core.gs_ply import read_ply
+from gs3d_pipeline.core.colmap_model import read_model
+from gs3d_pipeline.core.gs_ply import Gaussians, read_ply
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.measure import box_distance, draw_check, match_objects, segment_objects
+from gs3d_pipeline.core.room import (
+    cells_of,
+    draw_floorplan,
+    draw_room_check,
+    floor_grid,
+    measure_room,
+    room_dims_err,
+    walkable_cells,
+    walkable_json,
+)
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv, write_json_atomic, write_text_atomic
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.run import adopted_by, read_latest, resolve_run
-from gs3d_pipeline.steps._runs import table_y_of
+from gs3d_pipeline.steps._runs import board_outline_of_run, camera_centers, table_y_of
 from gs3d_pipeline.steps.base import StepDef
 
 # cleanup 往回追溯的順序：(步驟名, 顯示名稱)；顯示名稱沿用原版（metrics.json 的 runs、summary.md 用）
@@ -160,16 +177,19 @@ def adopted_note(by_tag: Mapping[str, Mapping[str, Any]], tag: str) -> str:
 def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str, Any], s10: Mapping[str, Any],
                   s12st: Mapping[str, Any], by_tag: Mapping[str, Mapping[str, Any]], dims: Sequence[float] | None,
                   dim_err: Sequence[float] | None, lim: float,
-                  objects: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+                  objects: Sequence[Mapping[str, Any]] | None = None,
+                  room: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     """目標達成表（pr = 設定的 params 區段）。
 
     objects（M6c 多物體）：各物體的配對結果；None = 單一物體（同原版）。
+    room（M7d 教室模式）：metrics 的 room（量不到房間時傳空 dict）；None = 物品場景。
+    教室模式時「物體尺寸誤差」換成「房間尺寸誤差」，判定「只列出」（M7 決定 7 (a)）。
     """
     targets: list[dict[str, Any]] = []
 
-    def target(name: str, value: str, ok: bool | None, goal: str, note: str = "") -> None:
+    def target(name: str, value: str, ok: bool | None, goal: str, note: str = "", result: str | None = None) -> None:
         targets.append({"item": name, "value": value, "goal": goal,
-                        "result": "未量測" if ok is None else ("達成" if ok else "未達"), "note": note})
+                        "result": result or ("未量測" if ok is None else ("達成" if ok else "未達")), "note": note})
 
     v = s8.get("registered_ratio")
     target("SfM 註冊率", fmt(v, ".1%"), None if v is None else v >= pr["sfm"]["min_registered_ratio"],
@@ -194,7 +214,12 @@ def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str,
     v = s10.get("lpips")
     target("測試視角 LPIPS", fmt(v, ".3f"), None if v is None else v <= pr["train"]["lpips_max"],
            f"≤ {pr['train']['lpips_max']}")
-    if objects is None:
+    if room is not None:                                 # 教室模式（M7d）
+        err = room.get("err_pct")
+        target("房間尺寸誤差", f"最大 {max(err):.2f}%" if err else "—", None, "只列出（不當門檻）",
+               "長寬依大小配對，高另外比" if err else ("沒有實測值" if room else "沒有量到房間"),
+               result="只列出" if err else None)
+    elif objects is None:
         target("物體尺寸誤差", "—" if dim_err is None else f"最大 {max(dim_err):.2f}%",
                None if dim_err is None else max(dim_err) <= lim, f"< {lim}%",
                "" if dim_err is not None else ("沒有實測值" if dims else "沒有量到物體"))
@@ -223,7 +248,18 @@ def summary_text(m: Mapping[str, Any], table_y_source: str = "params evaluate.ta
          "- 使用的 run：" + "、".join(f"{k} {v}" for k, v in m["runs"].items()), "",
          "## 目標達成", "", "| 項目 | 結果 | 目標 | 判定 | 備註 |", "|------|------|------|------|------|"]
     L += [f"| {t['item']} | {t['value']} | {t['goal']} | {t['result']} | {t['note']} |" for t in m["targets"]]
-    L += ["", "## 物體尺寸", ""]
+    L += room_section(m["room"], table_y_source) if "room" in m else object_section(m, table_y_source)
+    L += ["", "## 各步驟", "", "| 步驟 | run | 狀態 | 主要指標 | 耗時 |", "|------|-----|------|---------|------|"]
+    L += [f"| {s['tag']} | {s['run']} | {s['status']} | {s['metrics_line']} | {fmt(s['total_s'], '.0f', ' s')} |"
+          for s in reversed(m["steps"])]
+    L += ["", f"S6–S12 合計 {m['pipeline_total_s'] / 60:.1f} 分鐘"
+              "（各步 timing.json 的 total_s 相加，不含人工操作與拍攝）。", ""]
+    return "\n".join(L)
+
+
+def object_section(m: Mapping[str, Any], table_y_source: str) -> list[str]:
+    """summary.md 的物體尺寸一節（多物體時另有「各物體」表；M7d 從 summary_text 拆出，內容不變）。"""
+    L = ["", "## 物體尺寸", ""]
     o = m["object"]
     if o:
         ref = o["measured_mm"]
@@ -255,12 +291,46 @@ def summary_text(m: Mapping[str, Any], table_y_source: str = "params evaluate.ta
             L.append(f"| {x['name']} | #{x['component']} | {got} | {ref} | {err} | {'達成' if x['ok'] else '未達'} |")
         L += ["", "配對：量到的區域（≥ 100 顆高斯）與場景檔列出的物體，"
               "以「排序後三邊誤差的最大值」為成本求一對一配對；編號同 measure_check.jpg 與 components.csv。"]
-    L += ["", "## 各步驟", "", "| 步驟 | run | 狀態 | 主要指標 | 耗時 |", "|------|-----|------|---------|------|"]
-    L += [f"| {s['tag']} | {s['run']} | {s['status']} | {s['metrics_line']} | {fmt(s['total_s'], '.0f', ' s')} |"
-          for s in reversed(m["steps"])]
-    L += ["", f"S6–S12 合計 {m['pipeline_total_s'] / 60:.1f} 分鐘"
-              "（各步 timing.json 的 total_s 相加，不含人工操作與拍攝）。", ""]
-    return "\n".join(L)
+    return L
+
+
+def room_section(r: Mapping[str, Any] | None, floor_y_source: str) -> list[str]:
+    """summary.md 的房間一節（教室模式，M7d）：長寬高、與實測比較、做法、可走範圍。"""
+    L = ["", "## 房間尺寸", ""]
+    if not r:
+        return [*L, "沒有量到房間（地板以上牆的高度範圍內的不透明高斯不足）。"]
+    L += ["| | 長 | 寬 | 高 |", "|---|---|---|---|",
+          f"| 量測（m） | {r['length_m']:.2f} | {r['width_m']:.2f} | {r['height_m']:.2f} |"]
+    ref = r.get("measured_m")
+    if ref:
+        lw = sorted((float(ref[0]), float(ref[1])), reverse=True)
+        L += [f"| 實測（m，長寬由大到小） | {lw[0]:.2f} | {lw[1]:.2f} | {float(ref[2]):.2f} |",
+              "| 誤差（只列出） | " + " | ".join(f"{e:.2f}%" for e in r["err_pct"]) + " |"]
+    else:
+        L += ["| 實測（m） | 未提供 | 未提供 | 未提供 |"]
+    p = r["percentile"]
+    L += ["", f"方法：不透明高斯（{r['n_gaussians']:,} 顆）中，地板以上牆的高度範圍內的 {r['n_wall']:,} 顆找牆的方向"
+          f"（{r['yaw_deg']:+.1f}°：旋轉後百分位方框面積最小）→ 轉正後長、寬取 {p[0]:g}–{p[1]:g} 百分位；"
+          f"高 = y 的 {p[1]:g} 百分位（天花板 y = {r['ceiling_y_m']:.3f} m）− 地板"
+          f"（y = {r['floor_y_m'] * 1000:.1f} mm，{floor_y_source}）。"
+          "窗外或牆外的點會把尺寸拉大，請對照 room_check.jpg；房間尺寸只列出，不當門檻。"]
+    w = r.get("walkable")
+    if w:
+        ratio = w.get("camera_free_ratio")
+        L += ["", "## 可走範圍", "",
+              f"- 平面圖格點 {w['nx']} × {w['nz']}（每格 {w['cell_m'] * 100:g} cm），障礙 {w['n_obstacle']:,} 格；"
+              f"可走 {w['n_cells']:,} 格（{w['area_m2']:.1f} m²；離障礙 ≥ {w['clearance_m']:g} m、和相機路線連通）",
+              f"- 相機位置在空地上：{fmt(ratio, '.1%')}（格點內的相機位置 {w['n_cameras']} 個）",
+              "- 平面圖：floorplan.png；可走範圍：walkable.json（M7e 網頁走動時擋牆用）"]
+    return L
+
+
+def runs_of(steps_out: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """metrics.json 的 runs：{tag: run}；多段錄影的 S6（M6e）各段 run 以逗號連接，依時間排序。"""
+    runs: dict[str, str] = {}
+    for s in steps_out:
+        runs[s["tag"]] = f"{s['run']},{runs[s['tag']]}" if s["tag"] in runs else s["run"]
+    return runs
 
 
 # ---------------------------------------------------------------- 主程式
@@ -298,6 +368,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     with ctx.stage("讀取 PLY"):
         g = read_ply(ply)
     log.info(f"輸入：{ctx.paths.rel(ply)}，{len(g)} 顆高斯")
+    if str(scene_cfg.get("type", "object")) == "room":     # 教室模式（M7d）：量房間，不量物體
+        return run_room(ctx, cfg, g, s12, by_tag, steps_out)
     min_a, min_h = P.object_min_alpha, P.object_min_height_m
     (table_y, table_y_src), cell = table_y_of(cfg), P.grid_cell_m
     log.info(f"桌面高度 y = {table_y * 1000:.1f} mm（{table_y_src}）")
@@ -416,9 +488,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"   目標 {t['item']}：{t['value']}（{t['goal']}）→ {t['result']}{note}")
 
     total_s = sum(s["total_s"] or 0 for s in steps_out)
-    runs: dict[str, str] = {}
-    for s in steps_out:                      # 多段錄影的 S6（M6e）：各段 run 以逗號連接，依時間排序
-        runs[s["tag"]] = f"{s['run']},{runs[s['tag']]}" if s["tag"] in runs else s["run"]
+    runs = runs_of(steps_out)
     metrics = {"scene": ctx.scene, "generated": datetime.now().isoformat(timespec="seconds"), "s11_run": run_dir.name,
                "runs": runs, "steps": steps_out, "targets": targets,
                "object": None if not dims or best is None else {
@@ -436,6 +506,145 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     if objects_out is not None:
         out["objects"] = objects_out
     return out
+
+
+# ---------------------------------------------------------------- 教室模式（M7d）
+ROOM_KEYS = ("length_m", "width_m", "height_m", "yaw_deg", "floor_y_m", "ceiling_y_m", "center_xz_m", "corners_xz_m",
+             "percentile", "n_gaussians", "n_wall")       # metrics 的 room 鍵（docs/data_contracts.md 第 20 節）
+
+
+def run_room(ctx: StepContext, cfg: Gs3dConfig, g: Gaussians, s12: Path, by_tag: Mapping[str, Mapping[str, Any]],
+             steps_out: list[dict[str, Any]]) -> dict[str, Any]:
+    """教室模式（場景 type: room）：量房間的長寬高、平面圖與可走範圍（docs/steps/evaluate.md 教室模式一節）。"""
+    P = cfg.params.evaluate
+    log, run_dir, scene_cfg = ctx.log, ctx.run_dir, ctx.config["scene"]
+    s12st = by_tag["S12"]["stats"]
+    floor_y, floor_src = table_y_of(cfg)
+    log.info(f"教室模式（場景 type: room）：量房間，不量物體；地板高度 y = {floor_y * 1000:.1f} mm（{floor_src}）")
+    min_a = P.object_min_alpha
+    alpha = g.alpha()
+    opaque = alpha >= min_a
+    n_op = int(opaque.sum())
+    pct = (float(P.room_dim_percentile[0]), float(P.room_dim_percentile[1]))
+    ref = (scene_cfg.get("measured") or {}).get("room_dims_m")
+    ref_m = None if ref is None else [float(x) for x in ref]
+
+    # ---- 房間的長寬高（決定 1、2）
+    room: dict[str, Any] | None = None
+    why = ""
+    with ctx.stage("量測房間"):
+        try:
+            room = measure_room(g.means, alpha, floor_y, min_alpha=min_a, wall_y=P.room_wall_y_m, pct=pct,
+                                yaw_step_deg=P.room_yaw_step_deg, sample=P.room_sample)
+        except ValueError as e:
+            why = str(e)
+    if room is not None:
+        ok_room = (n_op >= P.room_min_gaussians and room["width_m"] >= P.room_min_side_m
+                   and room["height_m"] >= P.room_min_height_m)
+        ctx.check("找到房間", ok_room,
+                  f"不透明高斯 {n_op:,} 顆（≥ {P.room_min_gaussians:,}）；長 {room['length_m']:.2f}、"
+                  f"寬 {room['width_m']:.2f} m（≥ {P.room_min_side_m:g}）、高 {room['height_m']:.2f} m"
+                  f"（≥ {P.room_min_height_m:g}）")
+        log.info(f"房間尺寸（量測）：長 {room['length_m']:.3f}、寬 {room['width_m']:.3f}、高 {room['height_m']:.3f} m"
+                 f"（{pct[0]:g}–{pct[1]:g} 百分位；牆的方向 {room['yaw_deg']:+.1f}°；"
+                 f"天花板 y {room['ceiling_y_m']:.3f} m；牆的高度範圍的高斯 {room['n_wall']:,} 顆）")
+    else:
+        ctx.check("找到房間", False, f"不透明高斯 {n_op:,} 顆；{why}")
+
+    dim_err: list[float] | None = None
+    if room is None:
+        ctx.check("房間尺寸", False, "沒有量到房間", warn_only=True)
+    elif ref_m is not None:
+        dim_err = room_dims_err(ref_m, room)
+        lw = sorted(ref_m[:2], reverse=True)
+        ctx.check("房間尺寸", True,
+                  f"量測 {room['length_m']:.2f} / {room['width_m']:.2f} / 高 {room['height_m']:.2f} m vs 實測 "
+                  f"{lw[0]:.2f} / {lw[1]:.2f} / 高 {ref_m[2]:.2f} m，誤差 "
+                  + " / ".join(f"{e:.2f}%" for e in dim_err) + "（只列出，不當門檻）", warn_only=True)
+    else:
+        ctx.check("房間尺寸", False, "沒有實測值（場景檔 measured.room_dims_m: null），只列出量測值；"
+                  f"量測 {room['length_m']:.2f} × {room['width_m']:.2f} × 高 {room['height_m']:.2f} m。"
+                  "量好後填入再執行 evaluate", warn_only=True)
+
+    # ---- 平面圖格點與可走範圍（決定 3）：格點範圍 = 裁切框（crop: auto 時用 cleanup 記錄的框）
+    crop = scene_cfg.get("crop")
+    if not isinstance(crop, Mapping):
+        crop = s12st.get("crop") if isinstance(s12st.get("crop"), Mapping) else None
+    if crop is not None:
+        box_lo = [float(crop["min"][0]), float(crop["min"][2])]
+        box_hi = [float(crop["max"][0]), float(crop["max"][2])]
+        box_src = "裁切框"
+    else:
+        src = g.means[opaque] if n_op else g.means
+        xz = src[:, [0, 2]] if len(src) else np.zeros((1, 2))
+        box_lo, box_hi = xz.min(0).tolist(), xz.max(0).tolist()
+        box_src = "沒有裁切框，用不透明高斯的範圍"
+    cams = np.zeros((0, 3))
+    board_xz: np.ndarray | None = None
+    s9 = by_tag.get("S9")
+    if s9 is not None:
+        model_dir = s9["run_dir"] / s9["stats"].get("sparse_aligned", "sparse_aligned")
+        if model_dir.exists():
+            cams = camera_centers(read_model(model_dir))
+        else:
+            log.warning(f"找不到 align 的模型 {ctx.paths.rel(model_dir)}：沒有相機位置，可走範圍會是空的")
+        outline = board_outline_of_run(ctx.config["board"], s9["run_dir"])
+        board_xz = None if outline is None else outline[:, [0, 2]]
+    else:
+        log.warning("追溯不到 align run：沒有相機位置，可走範圍會是空的")
+
+    with ctx.stage("平面圖與可走範圍"):
+        counts, info = floor_grid(g.means, alpha, floor_y, box_lo, box_hi, cell=P.floor_cell_m,
+                                  obstacle_y=P.obstacle_y_m, min_alpha=min_a)
+        obstacle = counts >= P.obstacle_min_count
+        ij, inside = cells_of(cams[:, [0, 2]], info)
+        walk = walkable_cells(obstacle, info["cell_m"], P.walk_clearance_m, ij[inside])
+        n_in = int(inside.sum())
+        n_free = int((~obstacle[ij[inside, 0], ij[inside, 1]]).sum())
+    ratio = n_free / n_in if n_in else None
+    n_walk, n_obs = int(walk.sum()), int(obstacle.sum())
+    area = n_walk * info["cell_m"] ** 2
+    log.info(f"平面圖格點 {info['nx']} × {info['nz']}（每格 {info['cell_m'] * 100:g} cm；{box_src}；"
+             f"計數用 {'GPU' if info['gpu'] else 'CPU（NumPy）'}）：障礙 {n_obs:,} 格，"
+             f"可走 {n_walk:,} 格（{area:.1f} m²）")
+    if n_in < len(cams):
+        log.info(f"   （只列出）格點範圍外的相機位置 {len(cams) - n_in} 個")
+    ctx.check("相機位置在空地上", ratio is not None and ratio >= P.camera_free_min_ratio,
+              f"{n_free}/{n_in} 個相機位置（{ratio:.1%}）所在的格子不是障礙（≥ {P.camera_free_min_ratio:.0%}）"
+              if ratio is not None else "格點範圍內沒有相機位置", warn_only=True)
+
+    walk_info: dict[str, Any] = {
+        "cell_m": info["cell_m"], "nx": info["nx"], "nz": info["nz"], "n_cells": n_walk, "area_m2": area,
+        "n_obstacle": n_obs, "n_cameras": n_in, "camera_free_ratio": ratio, "clearance_m": P.walk_clearance_m}
+    room_out = None if room is None else {
+        **{k: room[k] for k in ROOM_KEYS}, "measured_m": ref_m, "err_pct": dim_err, "walkable": walk_info}
+
+    # ---- 輸出
+    imwrite(run_dir / "floorplan.png", draw_floorplan(obstacle, walk, info, room, cams[:, [0, 2]], board_xz))
+    outputs = ["floorplan.png", "walkable.json"]
+    if room is not None:
+        imwrite(run_dir / "room_check.jpg", draw_room_check(g.means, alpha, room, min_alpha=min_a))
+        outputs.insert(1, "room_check.jpg")
+    write_json_atomic(run_dir / "walkable.json",
+                      walkable_json(walk, info, floor_y=floor_y, clearance_m=P.walk_clearance_m, scene=ctx.scene,
+                                    evaluate_run=run_dir.name, cleanup_run=s12.name))
+
+    # ---- 目標達成表、metrics.json、summary.md（追溯各步照舊）
+    s8, s9st, s10 = (by_tag.get(t, {}).get("stats", {}) for t in ("S8", "S9", "S10"))
+    targets = build_targets(ctx.config["params"], s8, s9st, s10, s12st, by_tag, None, None, P.max_dim_err_pct,
+                            room=room_out or {})
+    for t in targets:
+        note = f"（{t['note']}）" if t["note"] else ""
+        log.info(f"   目標 {t['item']}：{t['value']}（{t['goal']}）→ {t['result']}{note}")
+    total_s = sum(s["total_s"] or 0 for s in steps_out)
+    metrics = {"scene": ctx.scene, "generated": datetime.now().isoformat(timespec="seconds"), "s11_run": run_dir.name,
+               "runs": runs_of(steps_out), "steps": steps_out, "targets": targets, "object": None, "room": room_out,
+               "components": [], "pipeline_total_s": total_s}
+    write_json_atomic(run_dir / "metrics.json", metrics)
+    write_text_atomic(run_dir / "summary.md", summary_text(metrics, floor_src))
+    log.info(f"S6–S12 合計 {total_s / 60:.1f} 分鐘；輸出：metrics.json、summary.md、" + "、".join(outputs))
+    return {"input_run": s12.name, "runs": metrics["runs"], "object": None, "room": room_out, "targets": targets,
+            "pipeline_total_s": total_s, "gpu_used": {"floor_grid": bool(info["gpu"])}}
 
 
 STEP = StepDef("evaluate", run, description="評估與物體量測（原 S11 evaluate）")

@@ -51,6 +51,14 @@
 >     只有框不同（舊圖是 M6e 之前的框）。
 >   - `gs3d run train --scene table_001 --set scene.train_preset=room --dry-run`：指令是 `mcmc … --strategy.cap-max 3000000
 >     --use-bilateral-grid --antialiased --steps-scaler 9.6334`，log「設定組 room 來自場景檔的 train_preset」。
+> M7b、M7c 已 commit 並 push（6bf9fb6，2026-12-16，使用者授權：「請先 commit並且push」；
+> 同時 push 了之前未 push 的 9fb8418、0ed768d、47f2d62、b5e594c、fff969a）。
+> - M7c 驗收第 4 項（table_001 的 room 比較，使用者執行，2026-12-16 12:36–20:54，`workspace/m7c_sweep.log`，
+>   sweep run_20261216_123653；只當觀察，不據此調參）：bilagrid_aa（沿用 run_20261215_141252）與 room 的整張 PSNR
+>   19.82 / 19.86、SSIM 0.8546 / 0.8553、LPIPS 0.2568 / 0.2562，物體區域（校正）23.40 / 23.27、×0.25（校正）22.69 / 23.02，
+>   覆蓋率 58.1% / 53.2%，高斯 3,188,393 / 3,000,000，訓練 364 / 495 分，GPU 5.3 / 6.1 GB。
+> **M7d 細節（房間量測與平面圖，第 5.21 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M7d」）；
+> 驗收通過（2026-12-16，第 1–4 項；第 5 項 room_001 拍好後補做）**（實作說明、驗收數據見第 5.21 節末）。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -2724,6 +2732,161 @@ box_001、範本、有工作 / run / 流程、名稱不符、不存在時拒絕�
   - `test_sweeps.py`：`test_train_sweep_overrides_scene_train_preset`。
 - 驗收第 4 項的指令加 `--set params.sweep.ref_preset=bilagrid_aa`：
   `params.sweep.ref_preset` 預設是 `baseline`，不在這次的兩組中，會出現「基準組沒有完成，改用第一組」的警告。
+
+### 5.21 M7d 細節：房間量測與平面圖（evaluate 的教室模式）（2026-12-16；**使用者同意：「同意，六項都照建議，開始寫 M7d」**）
+
+**背景**：使用者 2026-12-16：「現在正在執行中，請先撰寫 M7d 計劃」（table_001 的 room 比較執行中）。
+M7 決定 7 (a)（房間尺寸只列出，不當門檻）、決定 8 (a)（由清理後的高斯做 5 cm 體素格）已同意。
+
+**範圍**（第 5.12 節 M7d）
+- `type: room` 時，evaluate 不量物體，改量房間（長、寬、高），並輸出平面圖與可走範圍。
+- 物品場景（`object`、`outdoor`）的 evaluate 完全不變（box_001 的 parity、table_001 的結果相同）。
+- 不在 M7d：
+  - 網頁走動、把 `walkable.json` 與房間尺寸放進網站（M7e；export 不改）；
+  - dense 的教室量測（dense 照舊量「物體」，教室時只會有警告）。
+
+**現況（2026-12-16 查過程式）**
+- evaluate 只有物品的做法（`steps/evaluate.py`、`core/measure.py`）：
+  - 高於桌面 1 cm 的不透明高斯 → 5 mm 俯視格點 → 最大的連通區域 = 物體。
+  - 「找到物體」是品質門檻：教室會被當成一個超大的物體，或者不通過。
+- 追溯各步、目標達成表、metrics.json、summary.md 與場景類型無關，可以沿用。
+- 地板高度：`table_y_of`（M6a）= −板厚；教室的板子平放在地板上，所以就是地板（不用新的鍵）。
+- 相機位置：`steps/_runs.py` 的 `camera_centers`（M6e）可以從 align run 取得，用來找「人走過的地方」。
+- export 讀 evaluate 的 `metrics.json` 的 `object`：教室時是 null，網頁就不顯示物體尺寸，不會出錯。
+- evaluate 目前不用 GPU。
+
+**做法**
+1. 新模組 `core/room.py`（純函式，沒有隨機；抽樣用固定種子），evaluate 在 `type: room` 時改走房間的流程：
+   - 輸入：cleanup 的 `cleaned.ply`，只用不透明度 ≥ `object_min_alpha`（0.5）的高斯。
+   - **牆的方向**（決定 1）：在牆的高度（地板以上 0.3–2.0 m）的高斯中抽樣 20 萬顆，
+     旋轉角 −45°～+45°、每 0.5° 算一次 x、z 百分位範圍的面積，取面積最小的角度 = 牆的方向。
+     長、寬在這個方向上量；平面圖與可走範圍仍用 align 的座標軸（網頁直接用）。
+   - **長、寬、高**（決定 2）：轉正後 x、z 的 `room_dim_percentile`（1、99）百分位範圍 = 長、寬；
+     y 的 99 百分位 − 地板 = 高。長邊叫「長」。
+   - **與實測比較**：場景檔新增 `measured.room_dims_m: [長, 寬, 高]`（公尺，可為 null）；
+     長寬依大小配對、高另外比。只列出誤差，不當門檻（M7 決定 7 (a)）。
+2. **平面圖與可走範圍**（決定 3）：
+   - 裁切框範圍內、5 cm 的俯視格點（align 座標的 x、z）。
+   - 每格計算地板以上 `obstacle_y_m`（0.1–1.8 m）之間的不透明高斯數；≥ `obstacle_min_count`（5）= 障礙。
+     用 GPU（torch 的 bincount）計數；沒有 GPU 時用 NumPy，記錄在 stats 的 `gpu_used`（同 cleanup 的做法）。
+   - 可走範圍 = 不是障礙、離障礙 ≥ `walk_clearance_m`（0.25 m，人的半徑）的格子，
+     而且要和相機位置（人走過的地方）連通；其他和相機路線不連通的空地（例：櫃子後面）不算。
+   - 輸出：
+     - `floorplan.png`：俯視平面圖，畫出障礙、可走範圍、相機路線、板子、量到的房間方框（含牆的方向）、
+       1 m 比例尺、長寬高文字（英文與數字；OpenCV 不能畫中文，同 measure_check.jpg）；
+     - `walkable.json`（決定 5）：`{schema_version, cell_m, origin_xz, nx, nz, floor_y, rows}`，
+       `rows` 每列一個 `0` / `1` 字串（10 × 8 m 的教室約 200 × 160 = 3.2 萬字元）；M7e 的網頁碰撞用；
+     - `room_check.jpg`：側視圖（x–y、z–y 兩個方向），畫出地板、天花板、牆的位置，檢查百分位有沒有被窗外的點拉偏。
+3. **檢查**（決定 4；教室模式取代「找到物體」「物體尺寸」）：
+
+   | 檢查 | 門檻 | 只警告 |
+   |---|---|---|
+   | 找到房間 | 不透明高斯 ≥ 10,000 顆，長、寬 ≥ 1.0 m，高 ≥ 1.5 m | |
+   | 房間尺寸 | 有實測值時列出誤差；沒有實測值時提醒填入 | 是（M7 決定 7 (a)） |
+   | 相機位置在空地上 | ≥ 90% 的相機位置所在的格子不是障礙（人走過的地方不該有東西；不通過代表障礙門檻太低或有漂浮物） | 是 |
+
+   「上游各步通過門檻」照舊。
+4. **metrics.json、summary.md、stats.json**：
+   - 教室模式時 `object` 為 null，另加 `room`：
+     `length_m, width_m, height_m, yaw_deg, floor_y_m, ceiling_y_m, percentile, measured_m, err_pct, n_gaussians,
+     walkable{cell_m, n_cells, area_m2, n_obstacle, camera_free_ratio}`。
+   - 目標達成表的「物體尺寸誤差」換成「房間尺寸誤差（只列出）」。
+   - summary.md 的物體一節換成房間一節。
+   - 不寫 `components.csv`、`measure_check.jpg`（物品才有）。
+   - 物品場景：鍵與檔案都和原本相同。
+5. 參數：`params.yaml` 的 `evaluate:` 加
+   `room_dim_percentile: [1, 99]`、`room_wall_y_m: [0.3, 2.0]`、`room_yaw_step_deg: 0.5`、`room_sample: 200000`、
+   `floor_cell_m: 0.05`、`obstacle_y_m: [0.1, 1.8]`、`obstacle_min_count: 5`、`walk_clearance_m: 0.25`。
+   數值是依教室尺度估計的初始值，room_001 的結果出來後，要改需經使用者同意。
+6. 文件：
+   - `docs/steps/evaluate.md`：教室模式一節（做法、輸出、檢查）；
+   - `docs/data_contracts.md`：`walkable.json`、`metrics.json` 的 `room`；
+   - `_template_room.yaml`：`measured.room_dims_m`；
+   - README「教室場景」。
+   - 先改文件再寫程式。
+
+**需要使用者決定**（建議值寫在前面）
+1. 牆的方向：
+   - (a) 由資料估計（旋轉找面積最小的方框），板子沒有擺正也量得準；log 列出角度（建議）
+   - (b) 假設板子與牆平行（拍攝要點有寫），不估計
+2. 牆、天花板的位置：
+   - (a) 不透明高斯的 1–99 百分位（建議；同 M7 決定 7 的說法，簡單；窗外的點可能把尺寸拉大，所以只列出，並畫在 room_check.jpg）
+   - (b) 找牆面的密度峰值（直方圖最高處；對玻璃牆外的點較不敏感，但做法較複雜、參數較多）
+3. 障礙與可走範圍：
+   - (a) 地板以上 0.1–1.8 m、每 5 cm 格 ≥ 5 顆不透明高斯 = 障礙；離障礙 0.25 m 內不可走；
+     只保留和相機路線連通的空地（建議）
+   - (b) 同 (a) 但不留離牆距離（網頁的人可以貼著牆走）
+4. 新檢查：
+   - (a) 「找到房間」是品質門檻（流程中只警告，M6e），另外兩項只警告（建議）
+   - (b) 三項都只警告
+5. `walkable.json` 的格式：
+   - (a) JSON：每列一個 0 / 1 字串，人看得懂、網頁讀取簡單（建議）
+   - (b) 黑白 PNG 遮罩 + 一個小 JSON 記原點與格大小（檔案較小，但多一個檔案）
+6. 驗收：
+   - (a) 現在用合成的教室（單元測試）驗收；table_001、box_001 的 evaluate 結果要和原本相同；
+     另外以 `--set scene.type=room` 對 table_001 跑一次，當作真實資料的冒煙測試（只看能跑完、圖畫得出來，數值沒有意義）；
+     room_001 拍好後再補「量到的長寬高與實測相符、平面圖合理」（建議）
+   - (b) 等 room_001 拍好再一起驗收
+
+**測試**（單元測試；合成的教室高斯）
+- 合成教室：
+  - 8 × 6 × 3 m 的四面牆、地板、天花板，整個房間旋轉 10°；
+  - 兩排桌子（障礙）、一圈相機路線、一些窗外的點。
+- `core/room.py`：
+  - 方向 ≈ 10°（誤差 ≤ 0.5°）；長、寬、高與合成值相差 ≤ 2 cm；
+  - 桌子的格子是障礙、走道可走、離牆 0.25 m 內不可走；
+  - 和相機路線不連通的空地不算可走；
+  - 沒有 GPU 時與 GPU 結果相同（有 GPU 時比較兩者）；點不足時報錯。
+- evaluate 端對端（合成的 cleanup run，`--set scene.type=room`）：
+  - 輸出 `floorplan.png`、`room_check.jpg`、`walkable.json`；
+  - metrics.json 的 `room`、`object: null`，沒有 `components.csv`；
+  - 有 / 沒有 `measured.room_dims_m` 時「房間尺寸」的訊息。
+- 物品場景的既有 evaluate 測試不改，全部照樣通過。
+- schema：`room_dims_m` 必須是 3 個正數；新參數的範圍檢查。
+
+**驗收**（使用者執行；不含手動停止）
+1. `bash scripts/check.sh` 全部通過。
+2. `pytest -m parity`、`pytest -m gpu` 全部通過（box_001 的 evaluate 不變）。
+3. `gs3d run evaluate --scene table_001 --no-latest`：metrics.json 的物體與目標達成表與目前 latest 的 evaluate 相同。
+4. （決定 6 選 (a) 時）`gs3d run evaluate --scene table_001 --no-latest --set scene.type=room`：能跑完並輸出三個檔案（只看是否正常）。
+5. （room_001 拍好後補做）房間長寬高與實測比較、平面圖與可走範圍合理。
+
+**時間估計**：程式與文件約 1 天；驗收第 3、4 項各約 1–2 分鐘（table_001 清理後約 140 萬顆高斯）。
+
+**實作說明**（2026-12-16；寫的時候 table_001 的比較還在執行，沒有執行任何程式，沒有改 train、train_sweep、比較與 plots 的模組）
+- 新模組 `core/room.py`（純函式，抽樣用固定種子 0）：`rotate_xz` / `unrotate_uv`、`wall_yaw`、`measure_room`、
+  `room_dims_err`、`floor_grid`（GPU `torch.bincount`，沒有 GPU 或失敗時 `np.bincount`）、`cells_of`、`walkable_cells`、
+  `walkable_json`、`draw_floorplan`、`draw_room_check`。
+- `steps/evaluate.py`：讀完 cleaned.ply 後，`type: room` 改走 `run_room`；追溯各步、「上游各步通過門檻」照舊。
+  - 物品場景的程式只做了不改變結果的整理：summary.md 的物體一節拆成 `object_section`、metrics 的 runs 拆成 `runs_of`；
+    `build_targets` 多一個參數 `room`（物品場景不傳，結果相同）。
+  - 牆的方向、長寬只用地板以上 `room_wall_y_m` 的不透明高斯；高用全部不透明高斯 y 的上百分位。
+  - 「找到房間」的長寬條件檢查短邊（寬）≥ `room_min_side_m`，長邊一定也符合。
+  - 「房間尺寸」：有實測值時通過並列出誤差（只列出）；沒有實測值時不通過、只警告；量不到房間時不通過、只警告。
+  - 格點範圍：場景的方框；`crop: auto` 時用 cleanup stats 記錄的框；都沒有時用不透明高斯的範圍（log 寫出來源）。
+  - 相機位置：S9（align run）的 `sparse_aligned` 模型；找不到時只警告，可走範圍為空，「相機位置在空地上」不通過（只警告）。
+  - 量不到房間時仍輸出 `floorplan.png`、`walkable.json`（沒有房間方框），不輸出 `room_check.jpg`；metrics 的 `room` 為 null。
+  - metrics.json 的 `components` 為空清單（鍵保留，讀取的程式不用分辨場景類型）。
+- `runtime/layout.py`：evaluate 的產出加 `floorplan.png`、`room_check.jpg`、`walkable.json`，指標加 `room.*`
+  （網頁與 catalog 只列存在的檔案與鍵，物品場景不變）。
+- 測試：
+  - `tests/unit/test_core_room.py`：合成教室 8 × 6 × 3 m（旋轉 0°、10°、−30°；兩排桌子、窗外的點、幾乎透明的點）的
+    方向（≤ 0.5°）、長寬高（≤ 2 cm）；抽樣結果固定；點不足時報錯；格點、障礙、離牆距離、和相機不連通的空地；
+    手做的格點連通性；沒有 GPU 時的備案；walkable.json 格式；兩張圖畫得出來。
+  - `tests/gpu/test_gpu_room.py`：GPU 與 CPU 的格點計數相同（200 萬點）。
+  - `tests/unit/test_steps_back.py` 的 `test_evaluate_room`：端對端（有 / 沒有實測值、量不到房間時結束碼 2）。
+  - `tests/unit/test_config.py`：`room_dims_m` 與新參數的範圍檢查、預設值。
+
+**驗收**（2026-12-16，比較跑完後；使用者授權 Claude 執行：「現在給你權限執行驗收指令，僅限這次」；輸出在 `workspace/m7d_*.log`）
+- 第 1 項 `bash scripts/check.sh`：第一次 ruff 1 項未過（RUF059：`test_core_room.py` 解包的 `info` 沒用到），
+  改成檢查 `info` 的格點大小後全過（ruff、mypy 78 個檔案、663 passed）。
+- 第 2 項：`pytest -m parity` 20 passed、`pytest -m gpu` 16 passed（含 `test_gpu_room.py`）。
+- 第 3 項 table_001 evaluate（run_20261216_223057，`--no-latest`，結束碼 0）：物體量測、components.csv、目標達成表與
+  latest（run_20261215_224915）相同；不同的只有錄影摘要與 S6 run 清單（latest 是 M6e 之前產生的）。
+- 第 4 項 `--set scene.type=room`（結束碼 2，符合預期：桌子場景「找到房間」未過）：寫出 `floorplan.png`、
+  `room_check.jpg`、`walkable.json`；1554 個相機位置中 727 個在格點範圍內，95.3% 在空地上。
+  - 修正（驗收時發現）：格點範圍外的相機也畫在平面圖上，蓋到標題與比例尺；`draw_floorplan` 改為只畫格點範圍內的相機
+    （範圍外的數量照舊寫在 log），`test_drawings` 加對應的檢查。修正後重跑第 1、4 項（run_20261216_223229）全過，圖正常。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

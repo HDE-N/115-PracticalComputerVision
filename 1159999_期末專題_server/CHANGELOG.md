@@ -4,7 +4,23 @@
 
 ## [未發布]
 
-### 新增（M7c：教室的訓練設定組，2026-12-16，驗收通過 2026-12-16：639 單元測試、parity 20、gpu 15、table_001 試跑；table_001 的比較待執行）
+### 新增（M7d：房間量測與平面圖，2026-12-16，驗收通過 2026-12-16：663 單元測試、parity 20、gpu 16、table_001 物體模式不變、教室模式試跑；room_001 待拍）
+- 細節計劃 PLAN.md 第 5.21 節（使用者：「同意，六項都照建議，開始寫 M7d」）。物品場景的 evaluate 結果不變；
+  其他步驟的做法、檢查與門檻不變；export 不改（M7e）。
+- 場景 `type: room` 時 evaluate 不量物體，改量房間（新模組 `core/room.py`）：
+  - 牆的方向：地板以上 0.3–2.0 m 的不透明高斯（抽樣 20 萬顆，固定種子）旋轉找百分位方框面積最小的角度；
+  - 長、寬：轉正後 1–99 百分位；高：y 的 99 百分位 − 地板；與場景檔 `measured.room_dims_m` 比較，只列出。
+  - 平面圖：裁切框內 5 cm 格點，地板以上 0.1–1.8 m 有 ≥ 5 顆不透明高斯 = 障礙（GPU 計數，沒有 GPU 時 NumPy）；
+    可走 = 離障礙 ≥ 0.25 m 且和相機位置連通。
+  - 輸出 `floorplan.png`、`room_check.jpg`、`walkable.json`；metrics / stats 的 `object` 為 null，另加 `room`；
+    目標達成表的物體一項換成「房間尺寸誤差」（只列出）。
+  - 檢查：找到房間（品質門檻）、房間尺寸（只警告）、相機位置在空地上（只警告）。
+- `params.yaml` 的 `evaluate` 新增 12 個教室模式的鍵；場景檔新增 `measured.room_dims_m`（`_template_room.yaml` 預設 null）。
+- 網頁與 catalog：evaluate 的產出與指標加上教室模式的檔案與鍵（只列存在的）。
+- 文件：docs/steps/evaluate.md 教室模式一節、docs/data_contracts.md 第 20 節、README「教室場景」。
+- 修正（驗收時發現）：平面圖只畫格點範圍內的相機（範圍外的會蓋到標題與比例尺）；測試的 ruff RUF059。
+
+### 新增（M7c：教室的訓練設定組，2026-12-16，驗收通過 2026-12-16：639 單元測試、parity 20、gpu 15、table_001 試跑；table_001 的比較已執行，只當觀察，見 PLAN.md 開頭）
 - 細節計劃 PLAN.md 第 5.20 節（使用者：「同意，三項都照建議，開始寫 M7c」）。門檻不變；sfm 不改。
 - 場景檔新增選填鍵 `train_preset`：優先順序 `--set pipeline.trainer.preset` > 場景檔（含 `--set scene.train_preset`）
   > `pipeline.yaml`；在載入設定時決定，名稱錯誤時訊息指出場景檔。train_sweep 的各組照樣用各自的設定組。

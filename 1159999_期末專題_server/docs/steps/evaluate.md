@@ -27,7 +27,49 @@ gs3d run evaluate --scene box_001 --no-latest --set scene.measured.object_dims_m
   --set 'scene.measured.objects=[{name: box, dims_mm: [210, 140, 105]}]'
 ```
 
-GPU：不使用（數萬顆高斯的 NumPy / OpenCV 運算；彙整只讀 json）。
+GPU：物品場景不使用（數萬顆高斯的 NumPy / OpenCV 運算；彙整只讀 json）；教室模式的格點計數用 GPU（見下面「教室模式」）。
+
+## 教室模式（場景 `type: room`，M7d，PLAN.md 第 5.21 節）
+
+```bash
+gs3d run evaluate --scene room_001
+gs3d run evaluate --scene table_001 --no-latest --set scene.type=room     # 冒煙測試（數值沒有意義）
+```
+
+教室不量物體，改量房間，並輸出平面圖與可走範圍（`core/room.py`）。追溯各步、目標達成表照舊。
+
+1. 地板高度：同桌面高度（`table_y_of`；板子平放在地板上，= −板厚）。
+2. 只用不透明度 ≥ `object_min_alpha` 的高斯。
+3. 牆的方向：地板以上 `room_wall_y_m`（0.3–2.0 m）的高斯抽樣 `room_sample`（20 萬，固定種子）顆，
+   旋轉角 −45°～+45° 每 `room_yaw_step_deg`（0.5°）算一次 x、z 的 `room_dim_percentile`（1–99）百分位方框面積，
+   取面積最小的角度。板子沒有和牆平行也量得準。
+4. 長、寬：轉正後 x、z 的百分位範圍（長邊叫長）；高：所有不透明高斯 y 的上百分位 − 地板。
+5. 與場景檔的 `measured.room_dims_m: [長, 寬, 高]`（公尺）比較：長寬依大小配對，高另外比。**只列出，不當門檻**。
+6. 平面圖格點：場景的裁切框範圍（`crop: auto` 時用 cleanup 記錄的框）內、`floor_cell_m`（5 cm）的俯視格子，
+   align 的座標軸（x 向右、z 向下）。
+   - 每格數地板以上 `obstacle_y_m`（0.1–1.8 m）的不透明高斯；≥ `obstacle_min_count`（5）= 障礙。
+     計數用 GPU（PyTorch bincount），沒有 GPU 時用 NumPy（結果相同），stats 的 `gpu_used.floor_grid` 記錄。
+   - 可走 = 不是障礙、離障礙 ≥ `walk_clearance_m`（0.25 m），而且和相機位置（align run 的相機中心，人走過的地方）連通。
+     相機旁邊就是桌椅時，以相機周圍 `walk_clearance_m` 內的可走格子為準。
+
+輸出（教室模式；不寫 `components.csv`、`measure_check.jpg`）：
+
+| 檔案 | 內容 |
+|------|------|
+| `floorplan.png` | 俯視平面圖：障礙（深灰）、可走（淺綠）、相機路線（橘點）、板子（綠框）、量到的房間方框（藍）、1 m 比例尺、長寬高 |
+| `room_check.jpg` | 轉正後的兩個側視圖（長–高、寬–高）：不透明高斯（抽樣）、地板（綠）、天花板（紅）、牆（藍） |
+| `walkable.json` | 可走範圍（[data_contracts.md](../data_contracts.md) 第 20 節）；M7e 網頁走動時擋牆用 |
+
+metrics.json：`object` 為 null，另加 `room`（data_contracts.md 第 20 節）；目標達成表的「物體尺寸誤差」換成
+「房間尺寸誤差」（判定「只列出」）；summary.md 的物體一節換成房間一節。stats.json 另加 `room`、`gpu_used`。
+
+| 檢查（教室模式） | 門檻 | 只警告 |
+|------|------|--------|
+| 找到房間 | 不透明高斯 ≥ `room_min_gaussians`（10,000）、長寬 ≥ `room_min_side_m`（1.0 m）、高 ≥ `room_min_height_m`（1.5 m） | |
+| 房間尺寸 | 有實測值時列出誤差；沒有時提醒填入 | 是 |
+| 相機位置在空地上 | 相機中心所在的格子不是障礙的比例 ≥ `camera_free_min_ratio`（0.9）；不通過代表障礙門檻太低或有漂浮物 | 是 |
+
+參數是依教室尺度估計的初始值；room_001 的結果出來後，要改需經使用者同意。
 
 ## 輸出
 

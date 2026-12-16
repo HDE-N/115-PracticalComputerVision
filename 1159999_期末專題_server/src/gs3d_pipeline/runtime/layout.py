@@ -6,7 +6,8 @@ metrics / outputs 給 `gs3d catalog`（M4，docs/data_contracts.md 第 11 節）
 
 程式來源：
   ② STEP_DIRS 的名稱與編號沿用原資料夾 common/core/io_utils.py
-  ③ 自行撰寫（StepInfo、上游關係、主要指標與產出；對應原 REFACTOR_PLAN P3-1 的步驟清單）
+  ③ 自行撰寫（StepInfo、上游關係、主要指標與產出；對應原 REFACTOR_PLAN P3-1 的步驟清單）；
+     M7d（2026-12-16）：evaluate 的教室模式指標（room.*）與產出（floorplan.png、room_check.jpg、walkable.json）
 """
 
 from __future__ import annotations
@@ -70,10 +71,13 @@ STEPS: tuple[StepInfo, ...] = (
                       ("mesh_delaunay_crop.ply", "mesh"), ("dense_measure.jpg", "image"),
                       ("dense_compare.jpg", "image"), ("components.csv", "table"))),
     StepInfo("evaluate", "11_eval", "cleanup", "評估",
+             # 教室模式（M7d）：object 為 null，改列 room 的鍵與三個檔案（沒有的鍵、檔案不列）
              metrics=("object.length_mm", "object.width_mm", "object.height_mm", "object.err_pct",
-                      "object.n_gaussians"),
+                      "object.n_gaussians", "room.length_m", "room.width_m", "room.height_m", "room.err_pct",
+                      "room.walkable.area_m2"),
              outputs=(("summary.md", "text"), ("measure_check.jpg", "image"), ("metrics.json", "data"),
-                      ("components.csv", "table"))),
+                      ("components.csv", "table"), ("floorplan.png", "image"), ("room_check.jpg", "image"),
+                      ("walkable.json", "data"))),
     StepInfo("cleanup", "12_cleanup", "train", "清理",
              metrics=("n_input", "n_cleaned", "keep_ratio"),
              outputs=(("cleaned.ply", "gaussians"), ("cleanup_check.jpg", "image"), ("render_compare.jpg", "image"),
