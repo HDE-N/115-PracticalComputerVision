@@ -1,5 +1,5 @@
 /*
-  gs3d 網頁介面（M8a–M8c）：讀 /api/… 的 JSON 組成頁面（docs/webui.md、docs/api.md 第 5–7 節）。
+  gs3d 網頁介面（M8a–M8d）：讀 /api/… 的 JSON 組成頁面（docs/webui.md、docs/api.md 第 5–8 節）。
   - 網址用 #/… 切換；畫面上有東西在執行時每 2 秒自動更新（保留捲動位置與展開的區塊）。
   - 所有文字都先跳脫再放進 HTML；summary.md 自己轉換標題、表格、清單（M8a 決定 4，不用外部套件）。
   - M8b：工作頁、執行頁（流程、單一步驟：先試跑或預覽指令，再確認執行）、流程接續、採用 run；
@@ -7,7 +7,8 @@
   - M8c：資料頁（伺服器與 Pi 上的 session、從 Pi 下載）、新建場景、修改場景檔（先檢查看差異再存檔）、
     刪除還沒有 run 的場景檔（輸入名稱確認，PLAN.md 第 5.17 節）；
     執行頁可由資料頁帶入 session（#/exec/<場景>/<session>）。這些頁面也不自動更新。
-  程式來源：③ 自行撰寫（M8a、M8b、M8c，2026-12-16，PLAN.md 第 5.14–5.16 節）
+  - M8d：部署頁（#/deploy：試跑檢查 → 確認部署 → 顯示網址與要由使用者執行的 git 指令；不自動更新）。
+  程式來源：③ 自行撰寫（M8a–M8d，2026-12-16，PLAN.md 第 5.14–5.18 節）
 */
 "use strict";
 
@@ -91,7 +92,7 @@ function jobChip(j) {
   const [cls, text] = JOB_STATE[j.state] || ["off", j.state || "未知"];
   return chip(cls, j.state === "running" && j.stop_requested ? "停止中" : text);
 }
-const KIND_TEXT = { pipeline: "流程", resume: "流程接續", step: "單一步驟", adopt: "採用", fetch: "從 Pi 下載" };
+const KIND_TEXT = { pipeline: "流程", resume: "流程接續", step: "單一步驟", adopt: "採用", fetch: "從 Pi 下載", deploy: "部署" };
 function jobKind(j) { return esc(KIND_TEXT[j.kind] || j.kind) + (j.dry_run ? "（試跑）" : ""); }
 function jobResult(d) {
   return `<p>${jobChip(d)} <a href="#/job/${enc(d.job)}">${esc(d.job)}</a>　<code>${esc(d.command)}</code></p>`
@@ -205,7 +206,8 @@ async function pageScene(name) {
     + `<h1>${esc(sc.name)} <span class="muted">${esc(TYPE_TEXT[sc.type] || sc.type || "")}</span></h1>`
     + `<p>${esc(sc.description)}${model}</p>`
     + (sc.has_config ? "<p>" + (sc.config_error ? "" : `<a href="#/exec/${enc(sc.name)}">▶ 執行流程或步驟</a>　`)
-      + `<a href="#/scene-edit/${enc(sc.name)}">編輯設定檔</a></p>` : "")
+      + `<a href="#/scene-edit/${enc(sc.name)}">編輯設定檔</a>`
+      + (sc.web_model ? '　<a href="#/deploy">部署到 GitHub Pages</a>' : "") + "</p>" : "")
     + (sc.config_error ? `<p class="error">設定錯誤：${esc(sc.config_error)}</p>` : "")
     + (warns.length ? `<h2>latest 中未過的品質門檻</h2><ul>${warns.join("")}</ul>` : "")
     + `<h2>步驟</h2><table><tr><th>步驟</th><th>latest</th><th>狀態</th><th>建立</th><th>主要指標</th><th>歷史 run</th></tr>${stepRows}</table>`
@@ -816,6 +818,82 @@ async function sceneSave(btn) {
   }
 }
 
+// ---------------------------------------------------------------- 部署（M8d）
+let deployPending = null;   // 試跑通過、等待確認的部署（{kind, scene, run}）
+let deployOut = null;       // 最近一次部署的結果（{scene, html}；重新整理後顯示在該場景下）
+
+async function pageDeploy() {
+  const d = await api("/api/deploy");
+  const t = d.target;
+  const head = '<table class="kv">'
+    + `<tr><td>目標資料夾（deploy.target_dir）</td><td>${t.target_dir ? `<code>${esc(t.target_dir)}</code>` : '<span class="muted">未設定</span>'}</td></tr>`
+    + `<tr><td>網址（deploy.base_url）</td><td>${t.base_url ? `<a href="${esc(t.base_url)}" target="_blank">${esc(t.base_url)}</a>` : '<span class="muted">未設定（不影響部署）</span>'}</td></tr>`
+    + (t.ok ? `<tr><td>目前大小</td><td>網站 ${size(t.site_bytes)}（上限 1 GB）　.git ${size(t.git_bytes)}`
+      + `${t.is_git ? "" : ' <span class="error">不是 git 儲存庫</span>'}</td></tr>` : "")
+    + "</table>"
+    + (t.ok ? "" : `<p class="error">不能部署：${esc(t.error)}</p>`
+      + '<p class="muted">設定方法見 README「部署到 GitHub Pages」（configs/pipeline.yaml 的 deploy:）。</p>');
+  const forms = d.scenes.map((s) => {
+    const ok = s.runs.filter((r) => r.status === "passed" && !r.imported);
+    const dep = s.deployed;
+    const cur = dep
+      ? `目前部署：${esc(dep.run)}（${when(dep.deployed)}，${size(dep.bytes)}）`
+        + (dep.url ? `　<a href="${esc(dep.url)}" target="_blank">${esc(dep.url)}</a>` : "")
+      : '<span class="muted">還沒有部署</span>';
+    const pick = ok.length
+      ? `<select name="run">${ok.map((r) => `<option value="${esc(r.run)}"${r.is_latest ? " selected" : ""}>`
+        + `${esc(r.run)}${r.is_latest ? "（latest）" : ""}　${size(r.bytes)}</option>`).join("")}</select>`
+        + ` <button type="button" data-action="deploy-dry"${t.ok ? "" : " disabled"}>試跑（檢查）</button>`
+      : '<span class="muted">沒有可部署的 export run（要 passed、有 site/，且不是從原資料夾匯入的）</span>';
+    const res = deployOut && deployOut.scene === s.scene ? deployOut.html : "";
+    return `<form data-form="deploy" data-scene="${esc(s.scene)}"><div><b>${esc(s.scene)}</b>　${cur}</div>`
+      + `<div>${pick}</div><div class="result">${res}</div></form>`;
+  }).join("");
+  const html = "<h1>部署到 GitHub Pages</h1>" + head
+    + '<p class="muted">「試跑」只檢查並列出將複製的檔案；「確認部署」把 export 的網頁複製到目標資料夾的 &lt;場景&gt;/，'
+    + "最後列出 git 指令，push 由你在終端機執行（docs/deploy.md）。</p>"
+    + (forms || '<p class="muted">還沒有 export 產生的網頁</p>');
+  return { html, live: false };
+}
+
+async function deployDry(btn) {
+  const form = btn.closest("form");
+  const out = form.querySelector(".result");
+  const b = { kind: "deploy", scene: form.dataset.scene, run: form.elements.run.value };
+  deployPending = null;
+  btn.disabled = true;
+  out.innerHTML = '<p class="muted">檢查中…</p>';
+  try {
+    const d = await post("/api/jobs", { ...b, dry_run: true });
+    out.innerHTML = jobResult(d);
+    if (d.exit_code === 0) {
+      deployPending = b;
+      out.innerHTML += '<p><button type="button" data-action="deploy-go">確認部署</button>'
+        + ' <span class="muted">複製到目標資料夾（不會 push）</span></p>';
+    }
+  } catch (e) {
+    out.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+  }
+  btn.disabled = false;
+}
+
+async function deployGo(btn) {
+  const form = btn.closest("form");
+  if (!deployPending || deployPending.scene !== form.dataset.scene) return;
+  const out = form.querySelector(".result");
+  btn.disabled = true;
+  try {
+    const d = await post("/api/jobs", deployPending);
+    deployPending = null;
+    deployOut = { scene: form.dataset.scene, html: jobResult(d) + (d.exit_code === 0
+      ? '<p>已複製。把上面「接下來由你執行」的指令貼到伺服器的終端機執行，push 後約 1 分鐘網站更新。</p>' : "") };
+    render();
+  } catch (e) {
+    out.innerHTML += `<p class="error">${esc(e.message)}</p>`;
+    btn.disabled = false;
+  }
+}
+
 // ---------------------------------------------------------------- 模型
 async function pageModel(scene) {
   const cat = await api("/api/catalog");
@@ -897,6 +975,7 @@ async function render(auto = false) {
     else if (page === "data" && !args.length) res = await pageData();
     else if (page === "scene-new" && args.length <= 3) res = await pageSceneNew(...args);
     else if (page === "scene-edit" && args.length === 1) res = await pageSceneEdit(args[0]);
+    else if (page === "deploy" && !args.length) res = await pageDeploy();
     else res = { html: '<p class="error">沒有這個頁面</p>', live: false };
     if (my !== token) return;
     const open = new Set([...app.querySelectorAll("details[open]")].map((d) => d.dataset.key));
@@ -934,6 +1013,8 @@ app.addEventListener("click", (e) => {
   else if (action === "scene-check") sceneCheck(t);
   else if (action === "scene-save") sceneSave(t);
   else if (action === "scene-delete") sceneDelete(t);
+  else if (action === "deploy-dry") deployDry(t);
+  else if (action === "deploy-go") deployGo(t);
 });
 app.addEventListener("change", (e) => {
   const t = e.target;
@@ -941,6 +1022,11 @@ app.addEventListener("change", (e) => {
   const form = t.closest("form");
   if (form && form.dataset.form === "scene-new" && t.name === "crop") {
     form.querySelector(".crop-box").disabled = t.value === "auto";
+    return;
+  }
+  if (form && form.dataset.form === "deploy") {          // 換了 run：要重新試跑
+    deployPending = null;
+    form.querySelector(".result").innerHTML = "";
     return;
   }
   if (!form || !execForm || !form.dataset.kind) return;           // 以下只用於執行頁的表單

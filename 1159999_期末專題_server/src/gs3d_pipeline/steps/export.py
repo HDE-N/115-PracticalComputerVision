@@ -23,7 +23,8 @@ GPU：渲染比較用 GPU（gsplat）；沒有 GPU 時跳過比較並警告。.s
      core/gpu.py、core/plots.py（draw_render_compare）、steps/_runs.py（views_of_train：M6b、render_mode_of）、runtime
   ③ 自行撰寫（原資料夾撰寫）：.splat 讀回驗證、渲染比較、網頁設定 json、site/ 打包與檢查；
      M6c（2026-12-13）：超過大小上限時依重要度裁減（core/splat.py 的 trim_count）；
-     M6e（2026-12-16）：三項讀回檢查標為必要條件（required）
+     M6e（2026-12-16）：三項讀回檢查標為必要條件（required）；
+     M8d（2026-12-16）：site/ 完成後的提示改成 gs3d deploy
 """
 
 from __future__ import annotations
@@ -244,8 +245,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         ok_site, detail = check_site(site_dir, key, out)
         ctx.check("site/ 輸出", ok_site, detail)
         if ok_site:
-            log.info(f"靜態網站：{ctx.paths.rel(site_dir)}/（{size_mb:.1f} MB）。部署：cp -r {ctx.paths.rel(site_dir)} "
-                     f"~/{key}-site，再放到 GitHub Pages 等靜態主機（不要放進課程 repo）")
+            log.info(f"靜態網站：{ctx.paths.rel(site_dir)}/（{size_mb:.1f} MB）。"
+                     f"部署到 GitHub Pages：gs3d deploy --scene {key}（docs/deploy.md）")
 
     stats: dict[str, Any] = {
         "input_run": s12.name, "n_gaussians": len(arr), "splat": out.name, "splat_mb": size_mb,

@@ -22,7 +22,7 @@
 | M5 | 實驗工具（SfM / 訓練設定比較） | 驗收通過（2026-12-13） |
 | M6 | 錄影 / 大型資料集 | 計劃書已同意（2026-12-13，PLAN.md 第 5.6 節）；順序 M6c → M6a → M6b。M6c（`crop: auto`、多物體量測、export 裁減）驗收通過（第 5.7 節）；M6a（錄影匯入、挑影格）程式驗收通過，實際錄影待 Pi 能用時隨 M6b 驗收（第 5.8 節）；M6b（錄影的 sfm、align、train）程式驗收通過，實際錄影待驗（第 5.9 節）；M6d（多段錄影合併）、M6e（流程不因品質門檻停止、錄影場景整理）驗收通過（第 5.10、5.11 節） |
 | M7 | 教室場景 | 計劃書已同意（2026-12-16，PLAN.md 第 5.12 節）；M7a（拍攝準備：教室範本、拍攝要點）驗收通過（2026-12-16）；教室測試資料待拍 |
-| M8 | 伺服器網頁操作介面 | 計劃書已同意（2026-12-16，PLAN.md 第 5.13 節）；M8a（唯讀頁面，第 5.14 節）驗收通過（2026-12-16）；M8b（網頁執行工作：流程、步驟、試跑、接續、採用、排隊、停止，第 5.15 節）驗收通過（2026-12-16）；M8c（資料集、從 Pi 下載、新建 / 修改場景，第 5.16 節）驗收通過（2026-12-16；Pi 下載待 Pi 能用時驗收）；網頁刪除場景檔（第 5.17 節）驗收通過（2026-12-16） |
+| M8 | 伺服器網頁操作介面 | 計劃書已同意（2026-12-16，PLAN.md 第 5.13 節）；M8a（唯讀頁面，第 5.14 節）驗收通過（2026-12-16）；M8b（網頁執行工作：流程、步驟、試跑、接續、採用、排隊、停止，第 5.15 節）驗收通過（2026-12-16）；M8c（資料集、從 Pi 下載、新建 / 修改場景，第 5.16 節）驗收通過（2026-12-16；Pi 下載待 Pi 能用時驗收）；網頁刪除場景檔（第 5.17 節）驗收通過（2026-12-16）；M8d（部署到 GitHub Pages，第 5.18 節）驗收通過（2026-12-16；push 到 GitHub 待建立儲存庫） |
 
 詳細計劃與驗收條件見 [PLAN.md](PLAN.md)。
 
@@ -79,6 +79,7 @@ gs3d run sfm_sweep   --scene box_001 [--presets a,b] [--resume <sweep run>]   # 
 gs3d run train_sweep --scene box_001 [--presets a,b] [--resume <sweep run>] [--reuse 名稱=<train run>]   # 訓練設定實驗（M5）
 gs3d pi list [--json]                              # Pi 上與伺服器上的 session、是否已下載 / 匯入（M8c）
 gs3d pi fetch --scene table_001 --session 20261214_140136 [--kind video|photo]   # 從 Pi 下載到 workspace/incoming/（M8c）
+gs3d deploy --scene table_001 [--run <export run>] [--dry-run]   # 把 export 的網頁複製到 GitHub Pages 的 clone（M8d）
 ```
 
 **從 Pi 下載**（`gs3d pi`，網頁的資料頁也用它；M8c）：
@@ -87,6 +88,17 @@ gs3d pi fetch --scene table_001 --session 20261214_140136 [--kind video|photo]  
   - 把 Pi 的 IP 填進 `configs/pipeline.yaml` 的 `pi.host`。
 - 列出 Pi 上的 session 要開著 Pi 網頁（`python -m pi_rig`）。
 - 下載到 `workspace/incoming/<場景>/.partial_<session>/`，完成才改名成 `<session>/`；中斷後再執行會接續。
+
+**部署到 GitHub Pages**（`gs3d deploy`，網頁的部署頁也用它；M8d，細節見 [docs/deploy.md](docs/deploy.md)）：
+- 第一次使用前（只做一次）：
+  - 在 GitHub 建一個**公開**的 repo（例：`gs3d-pages`），Settings → Pages → Source 選「Deploy from a branch」、
+    branch 選 `main` / `(root)`；
+  - 伺服器要能 push 到 GitHub（ssh 金鑰加到 GitHub 帳號，`ssh -T git@github.com` 會顯示帳號名稱）；
+  - 在伺服器 clone 到專案外面，例：`git clone git@github.com:<帳號>/gs3d-pages.git ~/gs3d-pages`；
+  - 把路徑與網址填進 `configs/pipeline.yaml` 的 `deploy.target_dir`、`deploy.base_url`。
+- `gs3d deploy` 只複製檔案（`<target_dir>/<場景>/`、首頁 `index.html` 場景列表），最後印出網址與 git 指令；
+  `git add` / `commit` / `push` 由你執行。push 後約 1 分鐘網站更新。
+- 限制：單一檔案 100 MiB 以下、整個網站 1 GB 以下（GitHub 的限制；超過時 gs3d deploy 停止）。
 
 流程的細節（範圍、停止、接續、採用）見 [docs/pipeline.md](docs/pipeline.md)。
 
@@ -153,4 +165,5 @@ M7b 完成前，教室的 `crop: auto` 仍是物品的做法（會把教室切�
 - [docs/pipeline.md](docs/pipeline.md)：`gs3d pipeline`（流程執行、接續、採用）
 - [docs/api.md](docs/api.md)：前端要讀的檔案、HTTP 介面
 - [docs/webui.md](docs/webui.md)：網頁介面 `gs3d serve`
+- [docs/deploy.md](docs/deploy.md)：部署到 GitHub Pages `gs3d deploy`
 - [CHANGELOG.md](CHANGELOG.md)、[NOTICE.md](NOTICE.md)（第三方套件與方法）

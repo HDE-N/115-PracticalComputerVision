@@ -18,6 +18,7 @@
     gs3d serve [--port 8090] [--host 127.0.0.1]                       （網頁介面，M8a；執行工作，M8b）
     gs3d pi list [--json]                                              （Pi 與伺服器上的 session，M8c）
     gs3d pi fetch --scene S --session X [--kind video|photo]           （從 Pi 下載，M8c）
+    gs3d deploy --scene S [--run RUN] [--dry-run]                      （部署到 GitHub Pages，M8d）
 
 結束碼：0 通過、2 未達門檻（gs3d run、gs3d pipeline run）、1 錯誤（含指令參數錯誤）、130 使用者中斷。
 argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本程式改成 1。
@@ -28,7 +29,8 @@ argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本�
   ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）；
      M6e（2026-12-16）：pipeline status 列出未過的品質門檻（狀態 warned 的步驟）；
      M8a（2026-12-16）：gs3d serve（webui/app.py）；M8b（2026-12-16）：serve 的說明（可執行工作）；
-     M8c（2026-12-16）：gs3d pi list / fetch（adapters/pi.py、pipeline/datasets.py）
+     M8c（2026-12-16）：gs3d pi list / fetch（adapters/pi.py、pipeline/datasets.py）；
+     M8d（2026-12-16）：gs3d deploy（pipeline/deploy.py）
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
 from gs3d_pipeline.diagnostics import run_diagnostics
 from gs3d_pipeline.pipeline.catalog import build_catalog, catalog_lines
 from gs3d_pipeline.pipeline.datasets import pi_overview
+from gs3d_pipeline.pipeline.deploy import deploy
 from gs3d_pipeline.pipeline.record import active_lock, pipeline_status
 from gs3d_pipeline.pipeline.runner import PipelineOutcome, PipelineRequest, resume_pipeline, run_pipeline
 from gs3d_pipeline.runtime.context import RunOptions
@@ -326,6 +329,13 @@ def cmd_pi_fetch(args: argparse.Namespace) -> int:
     return int(ExitCode.OK)
 
 
+# ---------------------------------------------------------------- deploy（M8d）
+def cmd_deploy(args: argparse.Namespace) -> int:
+    paths = _paths(args)
+    deploy(paths, load_config(paths).model.pipeline.deploy, args.scene, args.run, dry_run=args.dry_run)
+    return int(ExitCode.OK)
+
+
 # ---------------------------------------------------------------- serve（M8a）
 def cmd_serve(args: argparse.Namespace) -> int:
     serve(_paths(args), host=args.host, port=args.port)
@@ -436,6 +446,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--session", required=True, help="session 名稱，例：20261214_140136")
     p.add_argument("--kind", choices=FETCH_KINDS, default="video", help="錄影（video，預設）或照片（photo）")
     p.set_defaults(func=cmd_pi_fetch)
+
+    p = sub.add_parser("deploy", help="把 export 的網頁複製到 GitHub Pages 儲存庫的本機資料夾（deploy.target_dir；"
+                                      "push 由你執行，M8d）")
+    p.add_argument("--scene", required=True)
+    p.add_argument("--run", help="export 的 run 名稱（預設 latest）")
+    p.add_argument("--dry-run", action="store_true", help="只檢查並列出將複製的檔案，不寫任何檔案")
+    p.set_defaults(func=cmd_deploy)
 
     p = sub.add_parser("serve", help="網頁介面（看結果、執行工作；只聽本機，從自己的電腦用 ssh -L 連線）")
     p.add_argument("--host", default=DEFAULT_HOST, help=f"只接受 127.0.0.1、localhost、::1（預設 {DEFAULT_HOST}）")

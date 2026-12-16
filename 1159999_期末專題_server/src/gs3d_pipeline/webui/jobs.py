@@ -12,6 +12,7 @@
 - M8c（2026-12-16）：從 Pi 下載（kind = fetch，`gs3d pi fetch`）有自己的佇列（M8c 決定 3）：
   下載一次一個，與 GPU 工作同時進行；要下載的 session 正被排隊或執行中的工作使用時等待，
   GPU 工作要用的 session 正在下載時也等待。
+- M8d（2026-12-16）：部署（kind = deploy，`gs3d deploy`）不排隊，同採用直接執行（M8d 決定 6）。
 
 程式來源：
   ① Python 標準函式庫 subprocess（start_new_session）、os.killpg、signal、threading、shlex；Linux /proc/<pid>/cmdline
@@ -67,6 +68,8 @@ SWEEP_STEPS = frozenset({"sfm_sweep", "train_sweep"})
 EXIT_TEXT = {0: "完成", 2: "未達門檻", 1: "錯誤", 130: "中斷", 143: "被結束（SIGTERM）"}
 FETCH = "fetch"                 # M8c：從 Pi 下載，自己一個佇列（M8c 決定 3）
 LANES = ("gpu", FETCH)
+DEPLOY = "deploy"               # M8d：部署到 GitHub Pages（不排隊）
+SYNC_KINDS = frozenset({"adopt", DEPLOY})
 
 
 def lane_of(job: Mapping[str, Any]) -> str:
@@ -79,7 +82,7 @@ class JobError(Exception):
 
 @dataclass(frozen=True)
 class JobSpec:
-    kind: str                   # pipeline | resume | step | adopt | fetch
+    kind: str                   # pipeline | resume | step | adopt | fetch | deploy
     scene: str
     args: tuple[str, ...]       # gs3d 之後的參數
     step: str | None = None
@@ -87,8 +90,8 @@ class JobSpec:
 
     @property
     def queued(self) -> bool:
-        """流程、接續、單一步驟（非試跑）排隊；試跑與採用直接執行。"""
-        return self.kind != "adopt" and not self.dry_run
+        """流程、接續、單一步驟（非試跑）、下載排隊；試跑、採用、部署直接執行（M8d 決定 6）。"""
+        return self.kind not in SYNC_KINDS and not self.dry_run
 
     @property
     def command(self) -> str:
@@ -170,11 +173,30 @@ def build_fetch(body: Mapping[str, Any]) -> JobSpec:
     return JobSpec(FETCH, scene, ("pi", "fetch", "--scene", scene, "--session", session, "--kind", kind_on_pi))
 
 
+def build_deploy(paths: ProjectPaths, body: Mapping[str, Any]) -> JobSpec:
+    """kind = deploy（M8d）：gs3d deploy --scene S [--run R] [--dry-run]。不排隊（同採用）。"""
+    scene = check_scene(paths, _str(body, "scene"))
+    dry = body.get("dry_run", False)
+    if not isinstance(dry, bool):
+        raise JobError("dry_run 要是 true / false")
+    if _str_list(body, "sets"):
+        raise JobError("部署沒有 --set")
+    args = ["deploy", "--scene", scene]
+    run = _str(body, "run")
+    if run is not None:
+        args += ["--run", check_run(paths, "export", scene, run)]
+    if dry:
+        args.append("--dry-run")
+    return JobSpec(DEPLOY, scene, tuple(args), None, dry)
+
+
 def build_spec(paths: ProjectPaths, body: Mapping[str, Any]) -> JobSpec:
     """POST /api/jobs 的內容 → JobSpec（docs/api.md 第 6 節「工作的欄位」）。"""
     kind = body.get("kind")
     if kind == FETCH:
         return build_fetch(body)
+    if kind == DEPLOY:
+        return build_deploy(paths, body)
     scene = check_scene(paths, _str(body, "scene"))
     dry = body.get("dry_run", False)
     if not isinstance(dry, bool):
@@ -207,7 +229,7 @@ def build_spec(paths: ProjectPaths, body: Mapping[str, Any]) -> JobSpec:
             ok = "、".join(n for n, s in REGISTRY.items() if s.supports_dry_run)
             raise JobError(f"{step} 不支援試跑（支援：{ok}）")
     else:
-        raise JobError("kind 要是 pipeline、resume、step 或 fetch")
+        raise JobError("kind 要是 pipeline、resume、step、fetch 或 deploy")
     for s in sets:
         args += ["--set", s]
     if dry:
@@ -375,7 +397,7 @@ def job_detail(paths: ProjectPaths, name: str, alive: Callable[[object, Path], b
 
 def related_runs(paths: ProjectPaths, job: Mapping[str, Any]) -> list[dict[str, Any]]:
     scene, t0 = job.get("scene"), job.get("started")
-    if not scene or not t0 or job.get("kind") in ("adopt", FETCH):
+    if not scene or not t0 or job.get("kind") in ("adopt", FETCH, DEPLOY):
         return []
     t1 = job.get("finished") or datetime.now().isoformat(timespec="seconds")
     lo, hi = str(t0)[:19], str(t1)[:19]
@@ -460,7 +482,7 @@ class JobQueue:
                 write_json_atomic(d / CANCELLED_FILE, {"cancelled": _now()})
             elif job["state"] == "running":
                 if not job["queued"]:
-                    raise JobError("試跑與採用不能停止（會在幾分鐘內結束）")
+                    raise JobError("試跑、採用、部署不能停止（會在幾分鐘內結束）")
                 if job["stop_requested"] is None:
                     _signal_group(job["pid"], signal.SIGINT)
                     write_json_atomic(d / STOP_FILE, {"requested": _now(), "requested_ts": self.clock(),
