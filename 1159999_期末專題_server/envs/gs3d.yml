@@ -40,6 +40,7 @@ dependencies:
       - pydantic==2.14.4
       - pyyaml==6.0.4
       - imageio-ffmpeg==0.8.2
+      - flask==3.1.3                    # gs3d serve 網頁介面（M8a；pyproject 的 [web]）
       - pytest==9.2.0
       - ruff==0.17.7
       - mypy==2.4.1

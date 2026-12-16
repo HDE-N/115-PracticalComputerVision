@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<!--
+  gs3d 網頁介面（M8a，唯讀）：單一頁面，網址用 #/… 切換（docs/webui.md）。
+  程式來源：③ 自行撰寫（M8a，2026-12-16，PLAN.md 第 5.14 節）；不使用外部套件
+-->
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gs3d</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="#/">gs3d</a>
+    <nav>
+      <a href="#/">場景</a>
+      <a href="#/system">系統</a>
+    </nav>
+    <span id="refresh-state"></span>
+    <button id="refresh" type="button">重新整理</button>
+  </header>
+  <main id="app">載入中…</main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

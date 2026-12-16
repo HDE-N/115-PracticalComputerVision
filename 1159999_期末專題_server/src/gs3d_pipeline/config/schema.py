@@ -313,6 +313,7 @@ class CropAutoParams(Section):
     min_table_points: PosInt
     xz_percentile: tuple[float, float]
     xz_margin_m: NonNegFloat
+    camera_inset_m: NonNegFloat                  # M6e：x、z 範圍 = 相機位置的範圍向內縮此值
     max_height_m: PosFloat
     height_percentile: Annotated[float, Field(ge=0.0, le=100.0)]
     height_margin_m: NonNegFloat

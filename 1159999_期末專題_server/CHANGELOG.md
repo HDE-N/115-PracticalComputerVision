@@ -4,6 +4,61 @@
 
 ## [未發布]
 
+### 新增（M8a：網頁介面（唯讀），2026-12-16，驗收通過 2026-12-16：524 單元測試，網頁由使用者確認；執行中進度待 M8b 一起確認）
+- 細節計劃 PLAN.md 第 5.14 節（使用者：「同意，四項都照建議，開始寫 M8a」）。不改任何步驟的計算、檢查與門檻。
+- `gs3d serve [--port 8090] [--host 127.0.0.1]`：Flask 網頁介面，只聽本機（`--host` 只接受 127.0.0.1、localhost、::1），
+  從自己的電腦以 `ssh -L` 連線（docs/webui.md）。
+- 新子套件 `webui/`（第 6 層，與 diagnostics 同層）：
+  - `app.py`：只有 GET 路由（docs/api.md 第 5 節）；
+  - `readers.py`：讀 run、流程、系統狀態，不依賴 Flask；
+  - `static/`：單一頁面，原生 JavaScript。
+- 頁面：
+  - 場景列表、場景（步驟表、歷史 run、流程、未過的品質門檻）；
+  - run（檢查表依必要條件 / 品質門檻 / 只提醒分色、摘要、檢查圖、數字、耗時、log、事件、執行中的進度）；
+  - 流程、模型（嵌入現有檢視器）、系統（GPU、使用 GPU 的程式、磁碟、`gs3d doctor`）。
+  - 有東西在執行時每 2 秒自動更新。
+- 安全：
+  - 不寫入任何檔案；
+  - `/files/` 只送 jpg、png、csv、md、json、txt、log；
+  - 路徑不能含 `..`、不能是絕對路徑；步驟、場景、run 要存在；
+  - 由原資料夾匯入的 run（符號連結）照常可以讀。
+- `gs3d doctor` 在網頁中以子程序執行（它會初始化 CUDA）。
+- 相依套件：`pyproject.toml` 新增 `[web]`（flask>=3.0）與 package-data；`envs/gs3d.yml` 加 `flask==3.1.3`（已安裝，不用重裝）。
+- 文件：新增 docs/webui.md；docs/api.md 第 5 節；docs/architecture.md 分層與第 6 節；README。
+- 測試：新增 `tests/unit/test_webui.py`；`test_layering.py` 加 webui。
+
+### 新增（M7a：教室場景的拍攝準備，2026-12-16，驗收通過 2026-12-16：500 單元測試、config check --all 通過）
+- 計劃書 PLAN.md 第 5.12 節（M7 教室場景）、第 5.13 節（M8 伺服器網頁操作介面）（使用者：「同意，全部照建議，開始寫 M7a」）。
+- `configs/scenes/_template_room.yaml`：教室範本（`type: room`、`profile: room`、`crop: auto`、錄影場景的訓練設定、
+  站在板子旁的初始視角）。`capture_plan` 寫了拍攝要點：room 標定（板子約 1.2–2 m）、板子放地板且邊與牆平行、繞圈路線、
+  白牆、光線、反光、先拍約 5 分鐘的測試資料。
+- README：新增「教室場景」一節（拍攝重點、room 標定後 rig.yaml 的換檔與比對方式）；狀態表補上 M6d、M6e、M7、M8。
+- 單元測試：`test_template_valid_after_rename` 兩個範本都檢查。
+- 不改程式。M7b 完成前，教室的 `crop: auto` 仍是物品的做法。
+- 驗收後補充（2026-12-16，使用者：之後會像桌子一樣分多次錄）：範本 `capture_plan` 第 12 點與 README 加上分段錄影的注意事項
+  （段間不自動調整、不重新標定；每段頭尾繞板子；下一段從上一段結束處接著拍）。只改說明文字。
+- 更正（2026-12-16）：範本、README、PLAN 的「燈全開」改成「燈光明亮穩定，會閃爍的燈要關掉」
+  （Pi 專案 CLAUDE.md 第 2 節：燈光閃爍會在捲簾快門的畫面上造成浮動的暗色橫帶）。
+
+### 變更（M6e：流程不因門檻停止、錄影場景整理，2026-12-16，驗收通過 2026-12-16：499 單元測試，parity 20、gpu 15 項通過；table_001 裁切框邊界 1.46% → 0.00%、挑影格 cam0 711 → 850）
+- 計劃書 PLAN.md 第 5.11 節（使用者：「同意，七項都照建議，開始寫 M6e」）。門檻數值與判定方式都不變。
+- **流程不因品質門檻停止**（docs/pipeline.md 第 2 節；使用者：「我期望不要因為門檻達不到就停止執行，只要輸出警告即可」）：
+  - 檢查分「必要條件」（checks.json 的 `"required": true`；只在 True 時寫這個鍵）與「品質門檻」（其他）。
+    必要條件：ingest 的有影像組 / 有錄影片段、影像檔案完整、SHA-256、SHA256SUMS；sfm 沒有模型；align 三角化角點數；
+    train 的 gsplat 結束碼與 PLY、座標未正規化；cleanup 清理後高斯數；export 三項讀回。
+  - `gs3d pipeline run`：只有品質門檻未過 → 警告、自動採用為 latest（manifest `adopted` 記 `by: pipeline`、
+    `failed_checks`）、繼續；步驟狀態 `warned`；全部跑完狀態 `passed_with_warnings`、結束碼 0，摘要列出未過的項目。
+    必要條件未過 → 照舊停止（結束碼 2）。多段錄影的 ingest 也一樣（每段各自判斷）。
+  - 單獨的 `gs3d run` 不變（未過 → 結束碼 2、不更新 latest）。CLAUDE.md 第 3 節加註流程例外。
+  - `gs3d pipeline status` 列出未過的品質門檻；`StepContext.check(required=)`、`adopt_run(by=, failed_checks=)`。
+- **自動裁切框**（`core/crop.py`）：x、z 改用相機位置的範圍向內縮 `crop_auto.camera_inset_m`（0.05 m，新參數）；
+  相機少於 2 個或內縮後沒有範圍時用原本的桌面點百分位。`crop_auto` 紀錄新增 `xz_source` 等鍵。手填框（box_001）不受影響。
+- **evaluate 摘要**：錄影模式的 S6 / S7 改列錄影的指標（不再出現「None 組」）；多段錄影時 S6 每段一列，
+  `metrics.json` 的 `runs.S6` 以逗號連接；流程自動採用的 run 顯示「未達門檻，流程自動採用」。只改文字，不改檢查。
+- **挑影格的上限**（`core/video.grow_window`）：超過 `max_per_cam` 後，在最後兩個小窗長度之間二分搜尋 8 次，
+  取 ≤ 上限中最多的。沒超過上限時結果不變。
+- 錄影場景的 train 門檻維持 25 dB / 0.85 / 0.25（使用者決定；流程中未過只警告）。
+
 ### 新增（M6d：同一場景的多段錄影合併，2026-12-15，驗收通過 2026-12-16：486 單元測試，parity 20、gpu 15 項通過，單段結果不變，table_001 兩段合併跑完全流程）
 - 計劃書 PLAN.md 第 5.10 節（使用者：決定 1–3 照建議）。照片模式與單段錄影挑出的影像不變。
 - **preprocess**（docs/steps/preprocess.md「多段錄影」）：`--input-run` 可重複給（其他步驟仍只能一個）。

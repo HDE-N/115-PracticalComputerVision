@@ -1,21 +1,26 @@
-"""依序執行正式流程的步驟、未達門檻即停止、接續（M4：gs3d pipeline run）。
+"""依序執行正式流程的步驟、必要條件未過即停止、接續（M4：gs3d pipeline run）。
 
     outcome = run_pipeline(paths, PipelineRequest("box_001", source="…/20261202_175718"))
     outcome = resume_pipeline(paths, "box_001")
 
 - 步驟順序：runtime/layout.py 的 PIPELINE_ORDER（ingest → … → export）；--from / --to 限定範圍。
-- 每一步以 steps/base.py 的 execute_step 執行（同 gs3d run）：run 資料夾、檔案、latest 規則與結束碼都相同。
+- 每一步以 steps/base.py 的 execute_step 執行（同 gs3d run）：run 資料夾、檔案、結束碼都相同。
 - 主要上游在本次流程中有執行（或接續時已完成）時，以 --input-run 指定那個 run，不讀 latest。
-- 結束碼 2（未達門檻）、1（錯誤）、130（Ctrl+C）時停止；每一步之後釋放 GPU 快取。
+- 未達門檻（M6e，docs/pipeline.md 第 2 節）：步驟結束碼 2 時讀 checks.json，
+  只有品質門檻未過 → 警告、自動採用為 latest（adopt_run by="pipeline"）並繼續，步驟狀態 warned；
+  必要條件（required）未過 → 停止（結束碼 2）。全部跑完且有 warned 時狀態 passed_with_warnings、結束碼 0。
+- 結束碼 1（錯誤）、130（Ctrl+C）時停止；每一步之後釋放 GPU 快取。
 - 開始前檢查（plan_pipeline）的錯誤一次列完，有錯誤時不建立任何 run。
 - 接續：略過紀錄中「run 目前是 latest」的步驟，從第一個不是的步驟接著執行（docs/pipeline.md 第 4 節）。
-- 多段錄影（M6d）：--source 可多個，ingest 每個各執行一次（任一未通過即停止），preprocess 一次合併全部。
+- 多段錄影（M6d）：--source 可多個，ingest 每個各執行一次（任一段必要條件未過即停止），preprocess 一次合併全部。
 
 程式來源：
   ① Python 標準函式庫 dataclasses、time
-  ② 步驟的執行沿用 steps/base.py 的 execute_step；結束碼的規則沿用原資料夾 common/core/step.py
+  ② 步驟的執行沿用 steps/base.py 的 execute_step；結束碼的規則沿用原資料夾 common/core/step.py；
+     採用沿用 runtime/run.py 的 adopt_run
   ③ 自行撰寫（原資料夾沒有 run_pipeline.py；對應原 REFACTOR_PLAN P3-2）；
-     M6d（2026-12-15）：多個 --source（每個各 ingest 一次，preprocess 以逗號連接的 --input-run 合併）
+     M6d（2026-12-15）：多個 --source（每個各 ingest 一次，preprocess 以逗號連接的 --input-run 合併）；
+     M6e（2026-12-16）：品質門檻未過時自動採用並繼續（check_failures、_auto_adopt、passed_with_warnings）
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from gs3d_pipeline.runtime.errors import ExitCode, Gs3dError, InputError
 from gs3d_pipeline.runtime.io import read_json_or
 from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, step_dir, step_info
 from gs3d_pipeline.runtime.paths import ProjectPaths
-from gs3d_pipeline.runtime.run import read_latest
+from gs3d_pipeline.runtime.run import adopt_run, read_latest
 from gs3d_pipeline.steps import REGISTRY
 from gs3d_pipeline.steps.base import StepDef, default_args, execute_step
 from gs3d_pipeline.steps.ingest import resolve_source
@@ -100,7 +105,7 @@ class PipelinePlan:
 @dataclass(frozen=True)
 class PipelineOutcome:
     code: ExitCode
-    state: str                                   # passed | failed | error | interrupted | dry_run
+    state: str              # passed | passed_with_warnings | failed | error | interrupted | dry_run
     plan: PipelinePlan
     record_dir: Path | None = None
 
@@ -187,17 +192,33 @@ def plan_pipeline(paths: ProjectPaths, request: PipelineRequest, cfg: LoadedConf
 
 
 # ---------------------------------------------------------------- 執行
-def failed_check_names(run_dir: Path) -> list[str]:
+def check_failures(run_dir: Path) -> tuple[list[str], list[str]]:
+    """（未通過的檢查, 其中的必要條件）：checks.json 中 ok 為 false 且不是 warn_only 的項目（M6e）。"""
     ck = read_json_or(Path(run_dir) / "checks.json", None)
     if not isinstance(ck, dict):
-        return []
-    return [str(c.get("name")) for c in ck.get("checks", [])
-            if isinstance(c, dict) and not c.get("ok") and not c.get("warn_only")]
+        return [], []
+    bad = [c for c in ck.get("checks", []) if isinstance(c, dict) and not c.get("ok") and not c.get("warn_only")]
+    return [str(c.get("name")) for c in bad], [str(c.get("name")) for c in bad if c.get("required")]
+
+
+def _auto_adopt(paths: ProjectPaths, rec: PipelineRecord, scene: str, step: str, run_dir: Path) -> list[str] | None:
+    """結束碼 2 的 run：只有品質門檻未過時自動採用為 latest，回傳未過的檢查；
+    有必要條件未過、或讀不到未過的檢查（不應發生）時不採用，回傳 None（流程停止）。"""
+    failed, required = check_failures(run_dir)
+    if not failed or required:
+        return None
+    adopt_run(paths, scene, step, run_dir.name, by="pipeline", failed_checks=failed)
+    rec.warn(f"{step} 未通過品質門檻：{'、'.join(failed)}；流程自動採用 {run_dir.name} 為 latest，繼續執行"
+             f"（之後要改用其他 run：gs3d runs adopt --scene {scene} --step {step} <run>）")
+    return failed
 
 
 def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, request: PipelineRequest,
              steps: Sequence[str], produced: dict[str, str], registry: Registry) -> tuple[ExitCode, str, str | None]:
-    """依序執行；回傳（結束碼, 流程狀態, 停在哪一步）。Ctrl+C 往外丟（呼叫端記錄 interrupted）。"""
+    """依序執行；回傳（結束碼, 流程狀態, 停在哪一步）。Ctrl+C 往外丟（呼叫端記錄 interrupted）。
+
+    步驟結束碼 2 且只有品質門檻未過時：自動採用、狀態 warned、繼續（M6e）。
+    """
     log = rec.log
     scene = request.scene
     for i, name in enumerate(steps, 1):
@@ -220,13 +241,21 @@ def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, reques
             rec.step_run_created(_name, p)
 
         t = time.monotonic()
+        warned: list[str] = []                   # 自動採用的 run 未過的品質門檻（M6e）
         try:
             code = ExitCode.OK
             for k, extra in enumerate(extras, 1):
                 if len(extras) > 1:
                     log.info(f"----- {name} 來源 {k}/{len(extras)}：{extra['source']} -----")
-                code = execute_step(step, paths, scene, options, cfg, default_args(step, **extra), request.verbose,
-                                    on_start=on_start)
+                c = execute_step(step, paths, scene, options, cfg, default_args(step, **extra), request.verbose,
+                                 on_start=on_start)
+                if c == ExitCode.CHECK_FAILED and created:
+                    adopted = _auto_adopt(paths, rec, scene, name, created[-1])
+                    if adopted is not None:
+                        tag = f"{created[-1].name}：" if len(extras) > 1 else ""
+                        warned += [tag + x for x in adopted]
+                        continue
+                code = c
                 if code != ExitCode.OK:
                     break
         except KeyboardInterrupt:
@@ -243,17 +272,24 @@ def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, reques
             release_cuda_cache()
         dt = time.monotonic() - t
         if code == ExitCode.OK:
-            rec.step_end(name, "passed", int(code), dt)
+            if warned:
+                rec.step_end(name, "warned", int(ExitCode.CHECK_FAILED), dt, failed_checks=warned)
+            else:
+                rec.step_end(name, "passed", int(code), dt)
             produced[name] = ",".join(p.name for p in created)     # 多個來源的 ingest：逗號連接（M6d）
             continue
-        failed = failed_check_names(created[-1]) if created else []
+        failed, required = check_failures(created[-1]) if created else ([], [])
         rec.step_end(name, "failed", int(code), dt, failed_checks=failed)
         run = created[-1].name if created else "<run>"
-        rec.warn(f"{name} 未通過門檻：{'、'.join(failed) or '（見 checks.json）'}；流程停止，後面的步驟沒有執行。")
-        log.warning(f"看過數據後要採用：gs3d runs adopt --scene {scene} --step {name} {run}")
-        log.warning(f"再接續流程：gs3d pipeline run --scene {scene} --resume（不採用時，接續會重跑 {name}）")
+        rec.warn(f"{name} 必要條件未通過：{'、'.join(required) or '（見 checks.json）'}"
+                 + (f"（全部未通過：{'、'.join(failed)}）" if len(failed) > len(required) else "")
+                 + "；流程停止，後面的步驟沒有執行。")
+        log.warning(f"修正輸入或設定後接續：gs3d pipeline run --scene {scene} --resume（會重跑 {name}）")
+        log.warning(f"確定要用這個 run 時：gs3d runs adopt --scene {scene} --step {name} {run}，再 --resume")
         return code, "failed", name
-    return ExitCode.OK, "passed", None
+    results = rec.data["results"]
+    warned_any = any(isinstance(r, dict) and r.get("status") == "warned" for r in results.values())
+    return ExitCode.OK, ("passed_with_warnings" if warned_any else "passed"), None
 
 
 def _summary_lines(rec: PipelineRecord) -> list[str]:
@@ -267,6 +303,16 @@ def _summary_lines(rec: PipelineRecord) -> list[str]:
         sec = "" if r.get("seconds") is None else f"{r['seconds']:.0f}"
         out.append(f"{s:<11}{r.get('run') or '—':<26}{r.get('status', ''):<13}{code:>3}  {sec}")
     return out
+
+
+def _warning_lines(rec: PipelineRecord) -> list[str]:
+    """未過的品質門檻（狀態 warned 的步驟，含接續前的執行；M6e）。"""
+    out = []
+    for s in rec.data["steps"]:
+        r = rec.data["results"].get(s)
+        if isinstance(r, dict) and r.get("status") == "warned":
+            out.append(f"  {s} {r.get('run')}：{'、'.join(r.get('failed_checks') or []) or '（見 checks.json）'}")
+    return ["未過的品質門檻（已自動採用；數據見各 run 的 checks.json）：", *out] if out else []
 
 
 def _run_attempt(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, request: PipelineRequest,
@@ -285,12 +331,15 @@ def _run_attempt(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, re
             rec.error(f"未預期的錯誤：{type(e).__name__}: {e}", type(e).__name__)
             rec.finish("error", int(ExitCode.ERROR), rec.last_step, f"{type(e).__name__}: {e}")
             raise
-        messages = {"passed": "全部通過", "failed": f"停在 {stopped}（未通過門檻）",
+        messages = {"passed": "全部通過", "passed_with_warnings": "全部完成，有未過的品質門檻（已自動採用）",
+                    "failed": f"停在 {stopped}（必要條件未通過）",
                     "error": f"停在 {stopped}（執行錯誤）", "interrupted": f"在 {stopped} 被中斷（Ctrl+C）"}
         rec.finish(state, int(code), stopped, messages[state])
         log.info(f"===== 流程結束：{messages[state]}，結束碼 {int(code)} =====")
         for line in _summary_lines(rec):
             log.info(line)
+        for line in _warning_lines(rec):
+            log.warning(line)
         if state in ("error", "interrupted"):
             log.info(f"修正後接續：gs3d pipeline run --scene {request.scene} --resume")
         return PipelineOutcome(code, state, plan, rec.run_dir)

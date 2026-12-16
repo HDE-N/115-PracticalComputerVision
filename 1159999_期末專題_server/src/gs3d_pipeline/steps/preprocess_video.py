@@ -8,7 +8,8 @@
 1. 量測：每台每張 ingest 判定正常的影格，GPU 批次解碼（nvJPEG；GPU 不能用時 CPU），
    算清晰度（縮到寬 thumb_width 的 Laplacian 變異數）、平均亮度、過曝比例，與寬 diff_width 的灰階小圖。
 2–5. 挑影格（core/video.py 的 select_frames）：每 window_s 秒的小窗取最清晰的一張；比前後 local_window_s 秒
-   中位數 × local_ratio 模糊的不要；畫面幾乎相同的只留較清晰的一張；每台超過 max_per_cam 張時小窗加大重算。
+   中位數 × local_ratio 模糊的不要；畫面幾乎相同的只留較清晰的一張；每台超過 max_per_cam 張時小窗加大重算，
+   再在最後兩個小窗長度之間二分搜尋（M6e）。
 6. 過曝、過暗只標記。
 
 輸出：images/cam<i>/<t_ms 補零 9 位>.jpg（從 .mjpeg 依索引切出的原始 bytes，不重新壓縮）、images.csv（影像清單）、
@@ -22,7 +23,8 @@ frames.csv（每張有效影格一列）、timeline.jpg、stats.json。
      saturated_max_ratio、dark_mean_min、thumb_width）同 steps/preprocess.py
   ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 2 項）；
      M6d（2026-12-15，PLAN.md 第 5.10 節）：多段錄影合併（order_sessions 的檢查與位移、各段各自挑影格、
-     images.csv / frames.csv 的 session 欄、stats 的 sessions）
+     images.csv / frames.csv 的 session 欄、stats 的 sessions）；
+     M6e（2026-12-16）：超過上限時的二分搜尋在 core/video.py（本檔只改 log 文字）
 """
 
 from __future__ import annotations
@@ -271,7 +273,7 @@ def run_video_sessions(ctx: StepContext, cfg: Gs3dConfig, sources: Sequence[Vide
             n_ok_c = sum(len(rows_ok[j][c]) for j in J)
             n_keep = sum(int(x.keep.sum()) for x in sels)
             log.info(f"cam{c}：有效 {n_ok_c} 張 → 保留 {n_keep} 張（小窗 {s0.window_s:.3f} 秒"
-                     + (f"，超過上限加大 {s0.n_rounds - 1} 次" if s0.n_rounds > 1 else "") + "）"
+                     + (f"，超過上限重算 {s0.n_rounds - 1} 次（加大與二分搜尋）" if s0.n_rounds > 1 else "") + "）"
                      + ("；各段 " + "、".join(f"{sources[j].name} {int(sels[j].keep.sum())}" for j in J)
                         if multi else ""))
 

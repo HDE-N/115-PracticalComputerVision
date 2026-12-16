@@ -52,6 +52,8 @@
 - **run 管理**：
   - 每次執行一個新的 run 資料夾，原始資料只增不刪。
   - 通過門檻才更新 `latest.txt`；`--force-latest` 強制更新，`--no-latest` 不更新。
+  - 例外（M6e，2026-12-16 使用者同意）：`gs3d pipeline run` 中只有品質門檻未過的 run 自動採用為 latest 並繼續，
+    必要條件（checks.json 的 `required`）未過才停止（docs/pipeline.md 第 2 節）。單獨的 `gs3d run` 照舊。
 - **結束碼**：0 通過、2 未過門檻、1 執行錯誤。
 - **S12 清理**：
   - SOR 要有尺寸保護，清理前後以「不透明區域」PSNR 比較。

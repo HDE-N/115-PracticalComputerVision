@@ -65,6 +65,9 @@ stats.json 的鍵：
 | session 設定檔 = 場景設定檔 | 相同 | `require_calib_match: false` 時 |
 | Pi 標記待重拍的組、電壓 / 降頻旗標、完全相同的影像、session_summary.json、data/raw 中有來源沒有的檔案 | — | 是 |
 
+必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
+docs/pipeline.md 第 2 節）：有影像組、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對。
+
 JPEG 結構：這批 UVC 相機的影像在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常；EOI 之後有非 0 資料才算損壞。
 
 ## 2. 錄影模式（M6a）
@@ -134,6 +137,8 @@ stats.json 的鍵：
 | 兩台錄影時間重疊（2 台以上時） | ≥ `min_overlap_ratio`（95%） | |
 | 解析度與標定相同、對焦讀回（`session.json` 的 `controls`）與標定相同、session 設定檔 = 場景設定檔 | 相同 | `require_calib_match: false` 時 |
 | 每個片段都正常結束、索引超過檔案長度而不用的影格、片段之間的空檔、時鐘是 V4L2 緩衝時間、電壓 / 降頻旗標、session_summary.json、data/raw 中有來源沒有的檔案 | — | 是 |
+
+必要條件（M6e）：有錄影片段、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對（各片段）。
 
 ## 程式來源
 

@@ -2,14 +2,15 @@
 
 - 大部分測試用假的步驟（測試注入 registry）：不執行真的步驟，但經過真的 execute_step / StepContext，
   run 資料夾、latest、manifest、結束碼都和真的步驟相同。每個假步驟讀主要上游（ctx.upstream()），
-  依 BEHAVIOR 決定通過 / 未過門檻 / 錯誤 / Ctrl+C / 程式錯誤。
+  依 BEHAVIOR 決定通過 / 未過品質門檻（fail）/ 未過必要條件（fail_required，M6e）/ 錯誤 / Ctrl+C / 程式錯誤。
 - 外部工具檢查（COLMAP、gsplat、CUDA）以 check_tools=False 關掉。
 - 最後一組以真的 ingest、preprocess（M2 的合成 session）經 CLI 執行 `pipeline run --to preprocess`。
 所有輸出都在 tmp_path。
 
 程式來源：
   ① pytest；Python 標準函式庫 json、socket、subprocess、sys
-  ③ 自行撰寫；M6d（2026-12-15）：多個 --source（每個各 ingest、preprocess 合併、接續）
+  ③ 自行撰寫；M6d（2026-12-15）：多個 --source（每個各 ingest、preprocess 合併、接續）；
+     M6e（2026-12-16）：品質門檻未過時自動採用並繼續、必要條件未過時停止、passed_with_warnings
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from gs3d_pipeline.cli import main
 from gs3d_pipeline.config.schema import Gs3dConfig
 from gs3d_pipeline.core.gpu import release_cuda_cache
 from gs3d_pipeline.pipeline import record as R
+from gs3d_pipeline.pipeline import runner as RN
 from gs3d_pipeline.pipeline.catalog import build_catalog, catalog_lines, get_path
 from gs3d_pipeline.pipeline.runner import PipelineRequest, completed_steps, resume_pipeline, run_pipeline, select_steps
 from gs3d_pipeline.runtime.context import StepContext
@@ -38,7 +40,7 @@ from gs3d_pipeline.runtime.errors import ExitCode, InputError, RunStateError
 from gs3d_pipeline.runtime.io import read_json, to_builtin, write_json_atomic
 from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, step_dir, step_info
 from gs3d_pipeline.runtime.paths import ProjectPaths
-from gs3d_pipeline.runtime.run import adopt_run, import_runs, list_runs, read_latest, run_status, set_latest
+from gs3d_pipeline.runtime.run import adopt_run, adopted_by, import_runs, list_runs, read_latest, run_status, set_latest
 from gs3d_pipeline.steps.base import StepDef, default_args
 
 STATS: dict[str, dict[str, Any]] = {
@@ -51,7 +53,8 @@ OUTPUTS = {"train": "point_cloud.ply", "export": f"{SCENE}.splat"}
 
 # ---------------------------------------------------------------- 假的步驟
 class Fake:
-    """假的步驟註冊表：behavior[步驟] 是每次呼叫的結果（pass / fail / error / interrupt / crash），用完後一律 pass。"""
+    """假的步驟註冊表：behavior[步驟] 是每次呼叫的結果（pass / fail / fail_required / error / interrupt / crash），
+    用完後一律 pass。fail = 品質門檻「測試檢查」未過；fail_required = 必要條件「必要測試」未過（M6e）。"""
 
     def __init__(self, behavior: dict[str, list[str]] | None = None) -> None:
         self.behavior = {k: list(v) for k, v in (behavior or {}).items()}
@@ -79,6 +82,7 @@ class Fake:
                 raise RuntimeError(f"{name} 測試用的程式錯誤")
             if name in OUTPUTS:
                 (ctx.run_dir / OUTPUTS[name]).write_bytes(b"x" * 10)
+            ctx.check("必要測試", act != "fail_required", act, required=True)
             ctx.check("測試檢查", act != "fail", act)
             ctx.check("只是警告", False, "warn", warn_only=True)
             return {"input_run": up, "source": getattr(args, "source", None), **STATS.get(name, {})}
@@ -198,20 +202,23 @@ def test_full_run_chains_runs_of_this_pipeline(project: ProjectPaths, session: P
 
 
 def test_check_failure_stops_then_adopt_and_resume(project: ProjectPaths, session: Path) -> None:
-    fake = Fake({"train": ["fail"]})
+    fake = Fake({"train": ["fail_required"]})                           # 必要條件未過才停止（M6e）
     out = _run(project, fake, session)
     assert (out.code, out.state) == (ExitCode.CHECK_FAILED, "failed")
     assert fake.names() == ["ingest", "preprocess", "sfm", "align", "train"]
     data = read_json(out.record_dir / R.PIPELINE_FILE)
     tr = data["results"]["train"]
     assert data["stopped_at"] == "train" and tr["status"] == "failed" and tr["exit_code"] == 2
-    assert tr["failed_checks"] == ["測試檢查"]                          # warn_only 不列
+    assert tr["failed_checks"] == ["必要測試"]                          # warn_only 不列
     assert _latest_name(project, "train") is None and "cleanup" not in data["results"]
+    checks = read_json(step_dir(project.runs_dir, "train", SCENE) / tr["run"] / "checks.json")["checks"]
+    assert [c.get("required", False) for c in checks] == [True, False, False]   # 只有必要條件有 required 鍵
 
     res = adopt_run(project, SCENE, "train", tr["run"])
     assert res.changed and res.status == "failed" and res.previous_latest is None and not res.imported
     man = read_json(step_dir(project.runs_dir, "train", SCENE) / tr["run"] / "manifest.json")
     assert man["adopted"]["previous_latest"] is None
+    assert "by" not in man["adopted"] and "failed_checks" not in man["adopted"]   # 使用者採用：同 M6e 之前
 
     fake.calls.clear()
     out2 = _resume(project, fake)
@@ -230,7 +237,7 @@ def test_check_failure_stops_then_adopt_and_resume(project: ProjectPaths, sessio
 
 
 def test_resume_without_adopt_reruns_failed_step(project: ProjectPaths, session: Path) -> None:
-    fake = Fake({"train": ["fail"]})
+    fake = Fake({"train": ["fail_required"]})
     first = _run(project, fake, session)
     old = read_json(first.record_dir / R.PIPELINE_FILE)["results"]["train"]["run"]
     fake.calls.clear()
@@ -238,6 +245,98 @@ def test_resume_without_adopt_reruns_failed_step(project: ProjectPaths, session:
     assert out.code == ExitCode.OK and fake.names() == ["train", "cleanup", "evaluate", "export"]
     new = read_json(out.record_dir / R.PIPELINE_FILE)["results"]["train"]
     assert new["run"] != old and new["attempt"] == 2 and _latest_name(project, "train") == new["run"]
+
+
+def test_quality_failure_warns_adopts_and_continues(project: ProjectPaths, session: Path,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """M6e：只有品質門檻未過 → 警告、自動採用為 latest、繼續；全部跑完 passed_with_warnings、結束碼 0。"""
+    fake = Fake({"sfm": ["fail"], "train": ["fail"]})
+    out = _run(project, fake, session)
+    assert (out.code, out.state) == (ExitCode.OK, "passed_with_warnings")
+    assert fake.names() == list(PIPELINE_ORDER)
+    data = read_json(out.record_dir / R.PIPELINE_FILE)
+    assert data["state"] == "passed_with_warnings" and data["exit_code"] == 0 and data["stopped_at"] is None
+    res = data["results"]
+    for name in ("sfm", "train"):
+        r = res[name]
+        assert (r["status"], r["exit_code"], r["failed_checks"]) == ("warned", 2, ["測試檢查"]), name
+        assert _latest_name(project, name) == r["run"]
+        sdir = step_dir(project.runs_dir, name, SCENE)
+        man = read_json(sdir / r["run"] / "manifest.json")
+        assert man["status"] == "failed" and man["exit_code"] == 2                      # run 本身照舊是未過門檻
+        assert man["adopted"]["by"] == "pipeline" and man["adopted"]["failed_checks"] == ["測試檢查"]
+        assert adopted_by(sdir / r["run"]) == "pipeline"
+    assert res["align"]["status"] == "passed" and adopted_by(
+        step_dir(project.runs_dir, "align", SCENE) / res["align"]["run"]) is None
+    assert fake.calls[PIPELINE_ORDER.index("cleanup")][1] == res["train"]["run"]      # 下一步讀採用的 run
+    assert read_json(out.record_dir / "status.json")["steps_done"] == 8
+    ev = _events(out.record_dir)
+    assert [e["status"] for e in ev if e["type"] == "step_end" and e["step"] == "sfm"] == ["warned"]
+    warns = [e["message"] for e in ev if e["type"] == "warning"]
+    assert sum("流程自動採用" in w for w in warns) == 2
+    log = (out.record_dir / R.LOG_FILE).read_text(encoding="utf-8")
+    assert "未過的品質門檻" in log and f"train {res['train']['run']}：測試檢查" in log
+
+    g = ["--root", str(project.root), "--workspace", str(project.workspace)]
+    capsys.readouterr()
+    assert main([*g, "pipeline", "status", "--scene", SCENE]) == 0
+    text = capsys.readouterr().out
+    assert "passed_with_warnings" in text and "未過的品質門檻 sfm：測試檢查（已自動採用）" in text
+
+    fake.calls.clear()
+    out2 = _resume(project, fake)                                       # 採用的 run 是 latest → 全部略過
+    assert (out2.code, out2.state) == (ExitCode.OK, "passed_with_warnings") and fake.calls == []
+
+
+def test_required_failure_after_quality_failure(project: ProjectPaths, session: Path) -> None:
+    """M6e：前面的品質門檻已採用，後面的必要條件未過時停止（結束碼 2）；修正後接續只重跑停下的步驟。"""
+    fake = Fake({"sfm": ["fail"], "train": ["fail_required"]})
+    out = _run(project, fake, session)
+    assert (out.code, out.state) == (ExitCode.CHECK_FAILED, "failed")
+    data = read_json(out.record_dir / R.PIPELINE_FILE)
+    assert data["stopped_at"] == "train" and data["results"]["sfm"]["status"] == "warned"
+    assert data["results"]["train"]["status"] == "failed" and _latest_name(project, "train") is None
+    assert any("必要條件未通過：必要測試" in e["message"] for e in _events(out.record_dir) if e["type"] == "warning")
+    fake.calls.clear()
+    out = _resume(project, fake)
+    assert (out.code, out.state) == (ExitCode.OK, "passed_with_warnings")          # sfm 的警告仍在紀錄中
+    assert fake.names() == ["train", "cleanup", "evaluate", "export"]
+
+
+def test_multi_source_quality_failure_continues(project: ProjectPaths, session: Path, session2: Path) -> None:
+    """M6e：多段錄影的第 1 段只有品質門檻未過 → 採用後繼續第 2 段；failed_checks 前面加該段的 run。"""
+    fake = Fake({"ingest": ["fail", "pass"]})
+    out = run_pipeline(project, _req(session, extra_sources=(str(session2),), to_step="preprocess"),
+                       registry=fake.registry, check_tools=False)
+    assert (out.code, out.state) == (ExitCode.OK, "passed_with_warnings")
+    assert fake.names() == ["ingest", "ingest", "preprocess"]
+    data = read_json(out.record_dir / R.PIPELINE_FILE)
+    ing = data["results"]["ingest"]
+    runs = ing["run"].split(",")
+    assert ing["status"] == "warned" and ing["failed_checks"] == [f"{runs[0]}：測試檢查"]
+    assert _latest_name(project, "ingest") == runs[1] and fake.calls[2][2] == ing["run"]
+    assert adopted_by(step_dir(project.runs_dir, "ingest", SCENE) / runs[0]) == "pipeline"
+    assert completed_steps(project, SCENE, data)[1] == []
+
+
+def test_check_failures(tmp_path: Path) -> None:
+    write_json_atomic(tmp_path / "checks.json", {"passed": False, "checks": [
+        {"name": "a", "ok": False, "detail": "", "warn_only": False, "required": True},
+        {"name": "b", "ok": False, "detail": "", "warn_only": False},
+        {"name": "c", "ok": False, "detail": "", "warn_only": True},
+        {"name": "d", "ok": True, "detail": "", "warn_only": False, "required": True}]})
+    assert RN.check_failures(tmp_path) == (["a", "b"], ["a"])
+    assert RN.check_failures(tmp_path / "沒有") == ([], [])
+
+
+def test_failed_run_without_failed_checks_stops(project: ProjectPaths, session: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """M6e：結束碼 2 但讀不到未過的檢查（不應發生）→ 不採用、停止。"""
+    monkeypatch.setattr(RN, "check_failures", lambda run_dir: ([], []))
+    fake = Fake({"sfm": ["fail"]})
+    out = _run(project, fake, session, to_step="align")
+    assert (out.code, out.state) == (ExitCode.CHECK_FAILED, "failed") and fake.names()[-1] == "sfm"
+    assert _latest_name(project, "sfm") is None
 
 
 def test_error_and_interrupt_stop(project: ProjectPaths, session: Path) -> None:
@@ -315,7 +414,7 @@ def test_partial_range_reads_latest_before_from(project: ProjectPaths, session: 
 
 
 def test_config_change_warns_on_resume(project: ProjectPaths, session: Path) -> None:
-    fake = Fake({"sfm": ["fail"]})
+    fake = Fake({"sfm": ["fail_required"]})
     first = _run(project, fake, session)
     p = project.config_dir / "scenes" / f"{SCENE}.yaml"
     text = p.read_text(encoding="utf-8")
@@ -368,12 +467,12 @@ def test_multi_source_ingests_each_then_preprocess_merges(project: ProjectPaths,
 
 
 def test_multi_source_second_ingest_fails_then_resume(project: ProjectPaths, session: Path, session2: Path) -> None:
-    fake = Fake({"ingest": ["pass", "fail"]})
+    fake = Fake({"ingest": ["pass", "fail_required"]})
     out = run_pipeline(project, _req(session, extra_sources=(str(session2),), to_step="preprocess"),
                        registry=fake.registry, check_tools=False)
     assert (out.code, out.state) == (ExitCode.CHECK_FAILED, "failed") and fake.names() == ["ingest", "ingest"]
     ing = read_json(out.record_dir / R.PIPELINE_FILE)["results"]["ingest"]
-    assert ing["status"] == "failed" and len(ing["run"].split(",")) == 2 and ing["failed_checks"] == ["測試檢查"]
+    assert ing["status"] == "failed" and len(ing["run"].split(",")) == 2 and ing["failed_checks"] == ["必要測試"]
     fake.calls.clear()
     out = _resume(project, fake)                                         # 兩個來源都重新 ingest
     assert out.code == ExitCode.OK and fake.names() == ["ingest", "ingest", "preprocess"]
@@ -433,7 +532,7 @@ def test_stale_running_record_reads_as_interrupted(project: ProjectPaths, sessio
 
 # ---------------------------------------------------------------- 採用與 interrupted 的 run
 def test_adopt_rules(project: ProjectPaths, session: Path, fake_output: Path) -> None:
-    fake = Fake({"align": ["fail"]})
+    fake = Fake({"align": ["fail_required"]})
     _run(project, fake, session, to_step="align")
     sdir = step_dir(project.runs_dir, "align", SCENE)
     failed = sorted(d.name for d in sdir.iterdir() if d.is_dir())[-1]
@@ -466,7 +565,7 @@ def test_adopt_rules(project: ProjectPaths, session: Path, fake_output: Path) ->
 
 
 def test_cli_runs_adopt(project: ProjectPaths, session: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    fake = Fake({"ingest": ["fail"]})
+    fake = Fake({"ingest": ["fail_required"]})
     _run(project, fake, session, to_step="ingest")
     run = sorted(step_dir(project.runs_dir, "ingest", SCENE).iterdir())[-1].name
     g = ["--root", str(project.root), "--workspace", str(project.workspace)]
@@ -479,7 +578,7 @@ def test_cli_runs_adopt(project: ProjectPaths, session: Path, capsys: pytest.Cap
 
 # ---------------------------------------------------------------- catalog
 def test_catalog(project: ProjectPaths, session: Path, fake_output: Path) -> None:
-    fake = Fake({"train": ["fail"]})
+    fake = Fake({"train": ["fail_required"]})
     out = _run(project, fake, session)
     train_run = read_json(out.record_dir / R.PIPELINE_FILE)["results"]["train"]["run"]
     adopt_run(project, SCENE, "train", train_run)
@@ -508,7 +607,7 @@ def test_catalog(project: ProjectPaths, session: Path, fake_output: Path) -> Non
     runs = {r["run"]: r for r in tr["runs"]}
     mine = runs[train_run]
     assert mine["status"] == "failed" and mine["adopted"] and mine["is_latest"] and not mine["imported"]
-    assert mine["failed_checks"] == ["測試檢查"] and mine["error"] is None
+    assert mine["failed_checks"] == ["必要測試"] and mine["error"] is None
     assert mine["metrics"] == {"preset": "bilagrid_aa", "psnr": 22.5, "num_gaussians": 1000}
     assert mine["outputs"] == [{"path": f"runs/10_train/{SCENE}/{train_run}/point_cloud.ply", "kind": "gaussians",
                                 "bytes": 10}]

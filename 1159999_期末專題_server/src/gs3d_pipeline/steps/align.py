@@ -20,7 +20,9 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
      M6c（2026-12-13）：crop: auto 時計算自動裁切框並畫在 align_check.jpg；
      M6b（2026-12-13）：相機間距改用 core/image_table.py 的 view_pairs（照片依組、錄影依時間差），
      影像清單存為 input_images.csv 給 train；
-     M6d（2026-12-15）：多段錄影時 stats 列出各段在模型中的張數
+     M6d（2026-12-15）：多段錄影時 stats 列出各段在模型中的張數；
+     M6e（2026-12-16）：自動裁切框的 x、z 用相機位置（steps/_runs.py 的 camera_centers）；
+     「三角化角點數」標為必要條件（required，流程中未過時停止）
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, read_json, save_csv, write_json_atomic
 from gs3d_pipeline.runtime.run import is_imported
-from gs3d_pipeline.steps._runs import auto_crop_of_points, describe_crop, image_table_of
+from gs3d_pipeline.steps._runs import auto_crop_of_points, camera_centers, describe_crop, image_table_of
 from gs3d_pipeline.steps.base import StepDef
 
 BOARD_STAT_KEYS = ("name", "dictionary", "squares_x", "squares_y", "square_length_mm", "marker_length_mm")
@@ -148,7 +150,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         ids_tri = sorted(tri)
         min_corners = P.min_corners
         ok_n = ctx.check("三角化角點數", len(ids_tri) >= min_corners,
-                         f"{len(ids_tri)} 個（≥ {min_corners}；被 ≥ {min_views} 張看到且重投影 ≤ {max_err} px）")
+                         f"{len(ids_tri)} 個（≥ {min_corners}；被 ≥ {min_views} 張看到且重投影 ≤ {max_err} px）",
+                         required=True)
         stats.update({"n_images_with_board": n_with, "n_corner_ids_detected": len(obs),
                       "n_corners_triangulated": len(ids_tri)})
         if not ok_n:
@@ -267,7 +270,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     else:
         pts_w = np.array([p.xyz for p in aligned.points.values()], float).reshape(-1, 3)
         try:
-            crop_box, crop_info = auto_crop_of_points(pts_w, cfg.params.crop_auto, "本次 align")
+            crop_box, crop_info = auto_crop_of_points(pts_w, cfg.params.crop_auto, "本次 align",
+                                                      camera_centers(aligned))
         except InputError as e:
             crop_box = None
             ctx.warn(f"{e}（align 照常輸出；之後用到 crop 的步驟會停止）")

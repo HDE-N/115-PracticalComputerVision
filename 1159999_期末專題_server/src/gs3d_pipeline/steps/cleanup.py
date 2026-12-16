@@ -20,7 +20,8 @@ GPU：統計式離群點的 kNN 與清理前後渲染用 GPU；kNN 在 GPU 失�
      crop_of、describe_crop：crop: auto，M6c）、
      runtime（StepContext、save_csv）
   ③ 自行撰寫（原資料夾撰寫）：過濾流程、SOR 尺寸保護、物體區域 / 不透明區域 PSNR、逐步渲染診斷、
-     裁切邊界檢查、裁切框下方診斷；M6c（2026-12-13）：crop: auto 由 train 使用的 align run 計算，stats 記 crop_auto
+     裁切邊界檢查、裁切框下方診斷；M6c（2026-12-13）：crop: auto 由 train 使用的 align run 計算，stats 記 crop_auto；
+     M6e（2026-12-16）：「清理後高斯數」標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -140,7 +141,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
               f"{k} 個鄰居平均距離 ≤ {thr * 1000:.2f} mm（平均 {md.mean() * 1000:.2f} + {ratio}σ；kNN {knn_device}）"
               + (f"，或 ≤ {prot_sigma} × 自身最大軸長（尺寸保護 {int(protect.sum())} 顆）" if prot_sigma > 0 else ""))
     gc = g.subset(keep)
-    ok_n = ctx.check("清理後高斯數", len(gc) > 0, f"{len(gc)} 顆（原 {len(g)}，保留 {len(gc) / max(len(g), 1):.1%}）")
+    ok_n = ctx.check("清理後高斯數", len(gc) > 0, f"{len(gc)} 顆（原 {len(g)}，保留 {len(gc) / max(len(g), 1):.1%}）",
+                     required=True)
     save_csv(run_dir / "filter_steps.csv", rows)
     if not ok_n:
         return {"input_run": up.name, "n_input": len(g), "n_cleaned": 0, "filter_steps": rows}

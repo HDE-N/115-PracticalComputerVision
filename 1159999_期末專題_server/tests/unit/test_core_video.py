@@ -3,7 +3,8 @@
 程式來源：
   ① pytest；NumPy
   ② 掉幀的例子沿用 Pi 專案 tests/test_recorder.py 的 test_segment_index_and_gap_drops、test_count_drops
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）；M6d（2026-12-15）：select_frames_parts
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）；M6d（2026-12-15）：select_frames_parts；
+     M6e（2026-12-16）：grow_window 的二分搜尋
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from gs3d_pipeline.core.video import (
     Selection,
     gap_drops,
     gap_stats,
+    grow_window,
     longest_gap,
     merge_spans,
     overlap_ratio,
@@ -159,6 +161,43 @@ def test_select_grows_window_over_cap() -> None:
     s = _sel(t, lap, max_keep=20)
     assert s.keep.sum() <= 20 and s.n_rounds > 1 and s.window_s > 0.25
     assert _sel(t, lap, max_keep=40).n_rounds == 1
+
+
+def test_grow_window_bisects_between_last_two() -> None:
+    """M6e：保留張數 = floor(10 / w)；上限 18 → 只乘 1.25 倍時 0.25（40）→ 0.3125（32）→ 0.3906（25）
+    → 0.4883（20）→ 0.6104（16 張），二分搜尋後在 (0.4883, 0.6104] 之間取到 18 張（w 約 0.53–0.55）。"""
+    calls: list[float] = []
+
+    def run(w: float) -> int:
+        calls.append(w)
+        return int(10.0 // w)
+
+    r0, n0 = grow_window(run, lambda x: x, window_s=0.25, max_keep=18, grow=1.25, max_rounds=60, bisect_rounds=0)
+    assert (r0, n0) == (16, 5) and calls[-1] == pytest.approx(0.25 * 1.25 ** 4)
+    calls.clear()
+    r, n = grow_window(run, lambda x: x, window_s=0.25, max_keep=18, grow=1.25, max_rounds=60, bisect_rounds=8)
+    assert r == 18 and n == 5 + 8
+    assert all(0.25 * 1.25 ** 3 < w <= 0.25 * 1.25 ** 4 for w in calls[5:])     # 只在最後兩個長度之間
+    # 沒超過上限：只算一次，不搜尋
+    calls.clear()
+    assert grow_window(run, lambda x: x, window_s=0.25, max_keep=40, grow=1.25, max_rounds=60,
+                       bisect_rounds=8) == (40, 1) and calls == [0.25]
+    # 到 max_rounds 仍超過：回傳最後一次（同 M6e 之前）
+    assert grow_window(run, lambda x: x, window_s=0.25, max_keep=1, grow=1.25, max_rounds=3,
+                       bisect_rounds=8) == (int(10 // (0.25 * 1.25 ** 2)), 3)
+
+
+def test_select_bisect_keeps_more_frames_under_cap() -> None:
+    """M6e：二分搜尋後仍 ≤ 上限，保留張數不少於只乘 1.25 倍的結果；沒超過上限時結果與不搜尋相同。"""
+    t = np.arange(600) / 30.0                                  # 20 秒
+    lap = 100.0 + np.random.default_rng(3).random(600)
+    old = _sel(t, lap, max_keep=50, bisect_rounds=0)
+    new = _sel(t, lap, max_keep=50)
+    assert int(old.keep.sum()) <= int(new.keep.sum()) <= 50 and new.n_rounds == old.n_rounds + 8
+    assert old.window_s / 1.25 < new.window_s <= old.window_s
+    assert np.array_equal(new.keep, _sel(t, lap, window_s=new.window_s).keep)   # = 以該長度直接挑
+    a, b = _sel(t, lap, max_keep=10_000), _sel(t, lap, max_keep=10_000, bisect_rounds=0)
+    assert np.array_equal(a.keep, b.keep) and a.n_rounds == b.n_rounds == 1
 
 
 def test_select_parts_one_part_is_select_frames() -> None:

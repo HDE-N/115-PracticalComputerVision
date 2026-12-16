@@ -15,7 +15,8 @@ session 層級的 json（接續拍攝時 Pi 會改寫）的舊版移到 _history
      core/capture.py（檔案檢查）、core/plots.py（縮圖總覽）、core/images.py（imwrite）、
      steps/_import.py（來源、匯入規劃與執行、標定設定檔）、runtime（StepContext、save_csv、read_json）
   ③ 自行撰寫（原資料夾撰寫）：session / group 結構檢查、與標定的比對、時間差與旗標統計；
-     M6a（2026-12-13）：拆成小函式（行為不變）、依 mode 分到錄影模式
+     M6a（2026-12-13）：拆成小函式（行為不變）、依 mode 分到錄影模式；
+     M6e（2026-12-16）：有影像組、影像檔案完整、SHA-256、SHA256SUMS 四項標為必要條件（required）
 """
 
 from __future__ import annotations
@@ -255,20 +256,20 @@ def run_photo(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
     skews = [g["skew_ms"] for g in groups if g["skew_ms"] is not None]
     skew_ok_ratio = (sum(g["skew_ok"] for g in groups) / n_groups) if n_groups else 0.0
 
-    ctx.check("有影像組", n_groups > 0, f"{n_groups} 組")
+    ctx.check("有影像組", n_groups > 0, f"{n_groups} 組", required=True)
     ctx.check("影像檔案完整（大小 = group.json、JPEG 結構、可解碼、解析度）", not bad_imgs,
               f"有問題 {len(bad_imgs)} 張"
-              + (f"，例：{bad_imgs[0]['file']}：{bad_imgs[0]['reason']}" if bad_imgs else ""))
+              + (f"，例：{bad_imgs[0]['file']}：{bad_imgs[0]['reason']}" if bad_imgs else ""), required=True)
     ctx.check("每組都有所有相機的影像與 group.json", not missing_groups or not P.require_all_cams,
               f"缺少影像 {len(missing_imgs)} 張、不完整的組 {len(missing_groups)}"
               + (f"：{missing_groups[:5]}" if missing_groups else ""),
               warn_only=not P.require_all_cams)
     if not same_place:
-        ctx.check("匯入後 SHA-256 / 硬連結驗證", not verify_fail, f"不符 {len(verify_fail)}")
+        ctx.check("匯入後 SHA-256 / 硬連結驗證", not verify_fail, f"不符 {len(verify_fail)}", required=True)
     if sums_result is not None:
         ctx.check(f"與 Pi 端 {SUMS_NAME} 比對", not sums_result["mismatch"] and not sums_result["missing"],
                   f"列出 {sums_result['listed']}、不符 {len(sums_result['mismatch'])}、"
-                  f"缺少 {len(sums_result['missing'])}")
+                  f"缺少 {len(sums_result['missing'])}", required=True)
     ctx.check(f"時間差 ≤ {max_skew:g} ms 的組比例", skew_ok_ratio >= P.min_skew_ok_ratio,
               f"{skew_ok_ratio:.1%}（最大 {max(skews) if skews else '-'} ms）")
     calib_checks(ctx, P, prof, profile, cfg.scene.profile, want_wh, G["focus_mismatch"])

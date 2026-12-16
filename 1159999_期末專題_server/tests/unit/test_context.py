@@ -2,7 +2,7 @@
 
 程式來源：
   ① pytest
-  ③ 自行撰寫
+  ③ 自行撰寫；M6e（2026-12-16）：必要條件（required）
 """
 
 from __future__ import annotations
@@ -87,6 +87,23 @@ def test_failed_check_keeps_latest(project: ProjectPaths) -> None:
     assert code == ExitCode.CHECK_FAILED
     assert read_latest(ctx.sdir) is None
     assert read_json(ctx.run_dir / "manifest.json")["status"] == "failed"
+
+
+def test_required_check(project: ProjectPaths) -> None:
+    """M6e：必要條件的 checks.json 項目與事件多 required: true；其他項目的鍵與原版相同。"""
+    with _ctx(project) as ctx:
+        ctx.check("必要", False, "壞了", required=True)
+        ctx.check("品質", False, "太低")
+        ctx.check("提醒", False, "注意", warn_only=True)
+        code = ctx.finish({})
+    assert code == ExitCode.CHECK_FAILED and read_latest(ctx.sdir) is None      # 單獨執行：結束碼與 latest 不變
+    ck = read_json(ctx.run_dir / "checks.json")
+    assert ck["passed"] is False
+    assert ck["checks"][0] == {"name": "必要", "ok": False, "detail": "壞了", "warn_only": False, "required": True}
+    assert ck["checks"][1] == {"name": "品質", "ok": False, "detail": "太低", "warn_only": False}
+    assert ctx.checks.failed_required_names() == ["必要"] and ctx.checks.failed_names() == ["必要", "品質"]
+    ev = [e for e in _events(ctx.run_dir) if e["type"] == "check"]
+    assert ev[0]["required"] is True and "required" not in ev[1]
 
 
 def test_force_latest_and_no_latest(project: ProjectPaths) -> None:

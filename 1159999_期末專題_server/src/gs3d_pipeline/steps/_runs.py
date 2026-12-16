@@ -4,7 +4,7 @@
 - test_views(align_run, test_every)：測試視角（同 gsplat：依攤平後的檔名排序，每 test_every 張取 1 張）
 - views_of_train(train_run, align_run)：train run 用的測試視角（有 test_views.txt 依清單，否則同上；M6b）
 - render_mode_of(train_run)：train run 的光柵化模式（classic / antialiased）
-- crop_of(scene_crop, align_run, P)：場景的裁切框；crop: auto 時由 align run 的稀疏點計算（M6c）
+- crop_of(scene_crop, align_run, P)：場景的裁切框；crop: auto 時由 align run 的稀疏點與相機位置計算（M6c、M6e）
 - table_y_of(cfg)：桌面高度與來源；params.evaluate.table_y_m 為 null 時由 board.yaml 的板子厚度推得（M6a）
 - image_table_of(run)：preprocess run 的影像清單 images.csv（sfm run 是 input_images.csv）；沒有時依 images/ 重建（M6a）
 
@@ -17,7 +17,7 @@ gsplat/cfg.yml），依本專案的分層屬於 steps/（core 不知道 run 資�
      本專題 core/plots.py（board_outline_world）、core/views.py（select_test_views）、
      core/render.py（render_mode_from）、core/colmap_model.py（read_model）、core/crop.py（auto_crop）
   ③ 自行撰寫：crop_of、auto_crop_of_points（M6c，2026-12-13）；table_y_of、image_table_of（M6a，2026-12-13）；
-     read_test_list、views_of_train（M6b，2026-12-13）
+     read_test_list、views_of_train（M6b，2026-12-13）；camera_centers（M6e，2026-12-16：自動裁切框的 x、z 用相機位置）
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 
 from gs3d_pipeline.config.schema import CropAutoParams, Gs3dConfig
-from gs3d_pipeline.core.colmap_model import read_model
+from gs3d_pipeline.core.colmap_model import Model, read_model
 from gs3d_pipeline.core.crop import auto_crop
 from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, read_table, table_from_images
 from gs3d_pipeline.core.plots import board_outline_world
@@ -103,13 +103,19 @@ def render_mode_of(train_run: Path) -> str:
                             cfg.read_text(encoding="utf-8", errors="replace") if cfg.exists() else None)
 
 
-def auto_crop_of_points(points: np.ndarray, P: CropAutoParams, where: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """align 後的稀疏點 → 自動裁切框與計算紀錄（info 含 source: auto）；桌面點不足時 InputError。"""
+def camera_centers(model: Model) -> np.ndarray:
+    """COLMAP 模型中各影像的相機中心（N × 3，依影像 id 排序；M6e 自動裁切框用）。"""
+    return np.array([model.images[k].center() for k in sorted(model.images)], float).reshape(-1, 3)
+
+
+def auto_crop_of_points(points: np.ndarray, P: CropAutoParams, where: str,
+                        cameras: np.ndarray | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """align 後的稀疏點（與相機中心，M6e）→ 自動裁切框與計算紀錄（info 含 source: auto）；桌面點不足時 InputError。"""
     try:
         crop, info = auto_crop(points, table_band_m=P.table_band_m, min_table_points=P.min_table_points,
                                xz_percentile=P.xz_percentile, xz_margin_m=P.xz_margin_m, max_height_m=P.max_height_m,
                                height_percentile=P.height_percentile, height_margin_m=P.height_margin_m,
-                               y_min_m=P.y_min_m)
+                               y_min_m=P.y_min_m, cameras=cameras, camera_inset_m=P.camera_inset_m)
     except ValueError as e:
         raise InputError(f"crop: auto 無法計算（{where}）：{e}；請在場景檔改用手填方框（crop.min / crop.max）") from e
     return crop, {"source": "auto", **info}
@@ -120,7 +126,7 @@ def crop_of(scene_crop: Mapping[str, Any] | str, align_run: Path,
     """場景的裁切框與來源。
 
     - 手填方框：原樣回傳，info = {"source": "scene"}。
-    - crop: auto：讀 align run 的 sparse_aligned 稀疏點計算（同一個 align run 一定得到同一個框），
+    - crop: auto：讀 align run 的 sparse_aligned 稀疏點與相機位置計算（同一個 align run 一定得到同一個框），
       info 含 source: auto、align_run 與 core/crop.py 的計算紀錄。
     """
     if not isinstance(scene_crop, str):
@@ -130,7 +136,7 @@ def crop_of(scene_crop: Mapping[str, Any] | str, align_run: Path,
     align_run = Path(align_run)
     model = read_model(align_run / _stats(align_run).get("sparse_aligned", "sparse_aligned"))
     pts = np.array([p.xyz for p in model.points.values()], float).reshape(-1, 3)
-    crop, info = auto_crop_of_points(pts, P, f"align {align_run.name}")
+    crop, info = auto_crop_of_points(pts, P, f"align {align_run.name}", camera_centers(model))
     return crop, {**info, "align_run": align_run.name}
 
 
@@ -169,5 +175,11 @@ def describe_crop(crop: Mapping[str, Any], info: Mapping[str, Any]) -> str:
     if info.get("source") != "auto":
         return f"裁切框（場景檔）：{box}"
     src = f"align {info['align_run']}" if info.get("align_run") else "本次 align"
+    xz = ""
+    if info.get("xz_source") == "cameras":
+        xz = f"；x、z = {info['n_cameras']} 個相機位置的範圍向內縮 {info['camera_inset_m']:g} m"
+    elif info.get("xz_source") == "table":
+        xz = f"；x、z = 桌面點百分位（相機 {info['n_cameras']} 個，內縮後沒有範圍）"
     return (f"自動裁切框（crop: auto，{src} 的稀疏點）：{box}；桌面點 {info['n_table']}、"
-            f"框內桌面以上 {info['n_above']}、高於上限而不用 {info['n_above_max_height']}（共 {info['n_points']} 點）")
+            f"框內桌面以上 {info['n_above']}、高於上限而不用 {info['n_above_max_height']}"
+            f"（共 {info['n_points']} 點）{xz}")

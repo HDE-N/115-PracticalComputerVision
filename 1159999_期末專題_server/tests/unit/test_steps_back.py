@@ -9,13 +9,15 @@
 
 程式來源：
   ① pytest；NumPy；OpenCV（cv2.imencode 產生合成影像）
-  ③ 自行撰寫；M6d（2026-12-15）：多段錄影各段各自整段留出
+  ③ 自行撰寫；M6d（2026-12-15）：多段錄影各段各自整段留出；
+     M6e（2026-12-16）：evaluate 的錄影摘要、多段 ingest 的追溯、流程自動採用的文字；camera_centers
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import shlex
 import shutil
 import sys
@@ -716,6 +718,59 @@ def test_evaluate_pure_functions() -> None:
          "pipeline_total_s": 120.0}
     text = EV.summary_text(m)
     assert "沒有量到物體。" in text and "| S12 | a | 通過 |  | — |" in text and "合計 2.0 分鐘" in text
+    # M6e：流程自動採用
+    by_tag = {"S10": {"checks": {"passed": False}, "is_latest": True, "adopted_by": "pipeline"}}
+    assert EV.adopted_note(by_tag, "S10") == "S10 未達門檻，latest 由流程自動採用"
+    by_tag = {"S10": {"checks": {"passed": False}, "is_latest": True}}
+    assert EV.adopted_note(by_tag, "S10") == "S10 未達門檻，latest 由使用者採用"
+
+
+def test_evaluate_video_step_metrics() -> None:
+    """M6e：錄影模式的 S6 / S7 用錄影的鍵（不再出現「None 組」）；照片模式不變。"""
+    s6 = {"mode": "video", "session": "20261214_140136", "n_segments": 9, "n_frames": 28534, "duration_s": 501.2,
+          "n_frames_bad": 0, "overlap_ratio": 0.998}
+    assert EV.step_metrics("S6", s6) == ("20261214_140136：9 個片段 / 28534 張影格（501.2 秒），有問題 0，"
+                                         "兩台重疊 99.8%")
+    s7 = {"mode": "video", "n_kept": 1558, "n_frames": 28534, "keep_ratio": 0.0546,
+          "n_kept_per_cam": {"cam0": 711, "cam1": 847}, "sessions": [{}, {}]}
+    assert EV.step_metrics("S7", s7) == "保留 1558/28534 張影格（5.5%；cam0 711、cam1 847），合併 2 段錄影"
+    assert "合併" not in EV.step_metrics("S7", {**s7, "sessions": [{}]})
+    assert "None" not in EV.step_metrics("S6", s6) + EV.step_metrics("S7", s7)
+
+
+def test_evaluate_trace_multi_session(project: ProjectPaths) -> None:
+    """M6e：preprocess 合併多段錄影（stats 有 input_runs）時，每一段的 ingest run 各一筆，依時間排序。"""
+    names = {"cleanup": "run_20261216_120000", "train": "run_20261216_110000", "align": "run_20261216_100000",
+             "sfm": "run_20261216_090000", "preprocess": "run_20261216_080000"}
+    ups = {"cleanup": "train", "train": "align", "align": "sfm", "sfm": "preprocess"}
+    for step, name in names.items():
+        _finish_run(_sdir(project, step) / name, {"input_run": names.get(ups.get(step, ""), "run_20261216_060000")})
+    pre = _sdir(project, "preprocess") / names["preprocess"]
+    i1, i2 = "run_20261216_060000", "run_20261216_070000"
+    _finish_run(pre, {"mode": "video", "input_run": i1, "input_runs": [i1, i2]})
+    _finish_run(_sdir(project, "ingest") / i1, {"mode": "video", "session": "a"}, passed=False, total_s=5.0)
+    _write_json(_sdir(project, "ingest") / i1 / "manifest.json", {"status": "failed", "adopted": {"by": "pipeline"}})
+    _finish_run(_sdir(project, "ingest") / i2, {"mode": "video", "session": "b"}, total_s=7.0)
+    set_latest(_sdir(project, "ingest"), _sdir(project, "ingest") / i2)
+    chain = EV.trace_runs(project.runs_dir, SCENE, _sdir(project, "cleanup") / names["cleanup"],
+                          logging.getLogger("test"))
+    assert [c["tag"] for c in chain] == ["S12", "S10", "S9", "S8", "S7", "S6", "S6"]
+    assert [c["run_dir"].name for c in chain[-2:]] == [i2, i1]          # summary.md 由後往前列 → i1、i2
+    assert chain[-1]["adopted_by"] == "pipeline" and not chain[-1]["is_latest"] and chain[-2]["is_latest"]
+    # 單段：同 M6e 之前（input_runs 只有一個或沒有時只追 input_run）
+    _finish_run(pre, {"mode": "video", "input_run": i1})
+    chain = EV.trace_runs(project.runs_dir, SCENE, _sdir(project, "cleanup") / names["cleanup"],
+                          logging.getLogger("test"))
+    assert [c["run_dir"].name for c in chain if c["tag"] == "S6"] == [i1]
+
+
+def test_camera_centers(project: ProjectPaths) -> None:
+    """M6e：自動裁切框用的相機中心 = −Rᵀt（合成的 align run：R = I、t = (0, −0.2, 0.6 + 0.01k)）。"""
+    align = _align_run(project)
+    c = _runs.camera_centers(read_model_bin(align / "dataset" / "sparse" / "0"))
+    assert c.shape == (N_IMG, 3)
+    np.testing.assert_allclose(c[:, :2], np.tile([0.0, 0.2], (N_IMG, 1)))
+    np.testing.assert_allclose(c[:, 2], -(0.6 + 0.01 * np.arange(N_IMG)))
 
 
 # ---------------------------------------------------------------- export

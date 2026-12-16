@@ -13,7 +13,8 @@ M4：
 程式來源：
   ① Python 標準函式庫 pathlib、re、datetime、os.kill（訊號 0 檢查行程是否存在）、socket
   ② create_run_dir、set_latest、resolve_run 的規則移植自原資料夾 common/core/io_utils.py
-  ③ 自行撰寫（匯入、列出、唯讀檢查、原子寫入 latest、採用、interrupted 判斷）
+  ③ 自行撰寫（匯入、列出、唯讀檢查、原子寫入 latest、採用、interrupted 判斷）；
+     M6e（2026-12-16）：adopt_run 的 by / failed_checks（流程自動採用的紀錄）、adopted_by
 """
 
 from __future__ import annotations
@@ -222,6 +223,13 @@ def is_adopted(run_dir: Path) -> bool:
     return isinstance(man, dict) and bool(man.get("adopted"))
 
 
+def adopted_by(run_dir: Path) -> str | None:
+    """manifest.json 的 adopted.by（M6e：流程自動採用為 "pipeline"）；沒有採用或使用者採用時 None。"""
+    man = read_json_or(Path(run_dir) / "manifest.json", None)
+    ad = man.get("adopted") if isinstance(man, dict) else None
+    return str(ad["by"]) if isinstance(ad, dict) and ad.get("by") else None
+
+
 def imported_adoptions(paths: ProjectPaths) -> set[tuple[str, str, str]]:
     """imports.json 中匯入 run 的採用紀錄：{(步驟, 場景, run)}。"""
     rec = read_json_or(paths.imports_file, None)
@@ -231,10 +239,12 @@ def imported_adoptions(paths: ProjectPaths) -> set[tuple[str, str, str]]:
             for a in rec.get("adoptions", []) if isinstance(a, dict)}
 
 
-def adopt_run(paths: ProjectPaths, scene: str, step: str, run: str) -> AdoptResult:
+def adopt_run(paths: ProjectPaths, scene: str, step: str, run: str, *, by: str | None = None,
+              failed_checks: list[str] | None = None) -> AdoptResult:
     """把已結束的 run 設為 latest（使用者看過數據後採用；docs/pipeline.md 第 5 節）。
 
     只接受 passed / failed；本專案的 run 在 manifest.json 記錄 adopted，匯入的 run 記在 imports.json。
+    by / failed_checks（M6e）：流程自動採用時記 by = "pipeline" 與未過的檢查；省略時紀錄同 M6e 之前。
     """
     sdir = step_dir(paths.runs_dir, step, scene)
     if str(run) == "latest":
@@ -250,7 +260,11 @@ def adopt_run(paths: ProjectPaths, scene: str, step: str, run: str) -> AdoptResu
     if previous == rd.name:
         return AdoptResult(step, scene, rd.name, status, previous, False, imported)
     set_latest(sdir, rd)
-    record = {"time": now_iso(), "previous_latest": previous}
+    record: dict[str, Any] = {"time": now_iso(), "previous_latest": previous}
+    if by is not None:
+        record["by"] = by
+    if failed_checks is not None:
+        record["failed_checks"] = list(failed_checks)
     if imported:
         rec: dict[str, Any] = read_json(paths.imports_file) if paths.imports_file.exists() else {"imports": []}
         rec.setdefault("adoptions", []).append({"step": step, "scene": scene, "run": rd.name, **record})

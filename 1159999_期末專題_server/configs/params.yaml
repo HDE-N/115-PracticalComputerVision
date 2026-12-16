@@ -118,8 +118,9 @@ crop_auto:                    # 場景檔 crop: auto 時的自動裁切框（M6c
                               # 由 align 後的稀疏點計算（align、train、train_sweep、cleanup、dense 從同一個 align run 算出相同的框）
   table_band_m: 0.01          # 桌面點：|y| ≤ 此值的稀疏點（桌面與板子）
   min_table_points: 200       # 桌面點少於此數時報錯（請改用手填方框）
-  xz_percentile: [1, 99]      # x、z 範圍取桌面點的此百分位
-  xz_margin_m: 0.05           # x、z 範圍各邊外擴
+  camera_inset_m: 0.05        # x、z 範圍 = 相機位置的範圍，各邊向內縮此值（M6e，2026-12-16 使用者同意）
+  xz_percentile: [1, 99]      # 相機少於 2 台或內縮後沒有範圍時：x、z 範圍改取桌面點的此百分位（M6c 的做法）
+  xz_margin_m: 0.05           # 同上，各邊外擴
   max_height_m: 1.0           # 高於此高度的稀疏點不用（天花板、燈）
   height_percentile: 99       # 高度上限：x、z 範圍內、桌面以上的稀疏點取此百分位
   height_margin_m: 0.05       # 高度上限再往上加

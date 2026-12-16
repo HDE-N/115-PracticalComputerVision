@@ -46,7 +46,7 @@
 | `python S10/train.py`（沒有 dry-run） | `gs3d run train --dry-run`：只組指令並以 `simple_trainer.py <策略> --help` 檢查參數名稱，不訓練、不需要 GPU |
 | `python S11/dense.py --reuse-dense <run>` | `gs3d run dense --reuse-dense <run>`；另有 `--dry-run`（以 `-h` 檢查 COLMAP 參數名稱） |
 | 原資料夾的 run 當上游 | 先 `gs3d runs import`（符號連結）；cleanup / export 讀上游記錄的 align / train run，找不到時提示匯入 |
-| 逐一執行 `python S6/ingest.py` … `python S14/export.py` | `gs3d pipeline run --scene … --source …`（未達門檻即停止，`--resume` 接續；docs/pipeline.md） |
+| 逐一執行 `python S6/ingest.py` … `python S14/export.py` | `gs3d pipeline run --scene … --source …`（品質門檻未過只警告並採用、必要條件未過才停止（M6e），`--resume` 接續；docs/pipeline.md） |
 | 未達門檻要採用：重跑並加 `--force-latest` | 另可事後 `gs3d runs adopt --step <步驟> <run>`（不必重跑） |
 | `python tools/sfm_sweep.py --scene box_001 [--presets …]` | `gs3d run sfm_sweep --scene box_001 [--presets …] [--resume <sweep run>]`（`--resume` 為 M5 新增） |
 | `python tools/train_sweep.py --scene box_001 [--presets …] [--resume …] [--reuse …]` | `gs3d run train_sweep --scene box_001`（參數相同） |

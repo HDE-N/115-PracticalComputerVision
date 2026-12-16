@@ -1,0 +1,41 @@
+/* gs3d 網頁介面（M8a）。程式來源：③ 自行撰寫（2026-12-16） */
+:root {
+  --ok: #1e8e3e; --warn: #b88600; --bad: #c5221f; --run: #1a73e8; --off: #80868b;
+  --line: #dadce0; --bg-soft: #f6f8fa;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; color: #202124; }
+header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; background: #202124; color: #fff; }
+header a { color: #fff; text-decoration: none; }
+header nav { display: flex; gap: 12px; flex: 1; }
+header .brand { font-weight: 700; }
+#refresh-state { font-size: 12px; color: #bdc1c6; }
+main { padding: 16px; max-width: 1400px; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+h2 { font-size: 16px; margin: 24px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+a { color: #1a0dab; }
+table { border-collapse: collapse; margin: 4px 0 8px; }
+th, td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+th { background: var(--bg-soft); font-weight: 600; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+pre { background: var(--bg-soft); padding: 8px; overflow: auto; max-height: 480px; font-size: 12px; }
+code { background: var(--bg-soft); padding: 1px 4px; }
+.muted { color: var(--off); }
+.error { color: var(--bad); white-space: pre-wrap; }
+.chip { display: inline-block; padding: 0 8px; border-radius: 10px; color: #fff; font-size: 12px; white-space: nowrap; }
+.chip.ok { background: var(--ok); } .chip.warn { background: var(--warn); } .chip.bad { background: var(--bad); }
+.chip.run { background: var(--run); } .chip.off { background: var(--off); }
+.chip.tag { background: #e8eaed; color: #3c4043; }
+tr.ok td.res { color: var(--ok); } tr.warn td.res { color: var(--warn); } tr.bad td.res { color: var(--bad); font-weight: 600; }
+.steps-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.bar { width: 320px; height: 10px; background: #e8eaed; border-radius: 5px; overflow: hidden; display: inline-block; }
+.bar > div { height: 100%; background: var(--run); }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.thumbs figure { margin: 0; width: 240px; }
+.thumbs img { width: 240px; height: auto; border: 1px solid var(--line); }
+.thumbs figcaption { font-size: 12px; word-break: break-all; }
+.md table { font-size: 13px; }
+.md h1 { font-size: 18px; } .md h2 { font-size: 15px; } .md h3 { font-size: 14px; }
+iframe.viewer { width: 100%; height: calc(100vh - 160px); border: 1px solid var(--line); }
+details > summary { cursor: pointer; }
+.kv td:first-child { color: #5f6368; }

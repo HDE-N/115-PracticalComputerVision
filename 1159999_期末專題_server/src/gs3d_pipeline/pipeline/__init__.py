@@ -1,6 +1,6 @@
 """依序執行多個步驟、接續中斷的流程、給前端的總表（M4）。
 
-- runner.py：gs3d pipeline run（開始前檢查、依序執行、未達門檻即停止、接續）
+- runner.py：gs3d pipeline run（開始前檢查、依序執行、品質門檻未過自動採用、必要條件未過即停止、接續）
 - record.py：流程紀錄（pipeline.json、status.json、events.jsonl、pipeline.log）與流程鎖
 - catalog.py：gs3d catalog（場景、run、主要指標與產出、網頁模型、流程）
 行為見 docs/pipeline.md；格式見 docs/data_contracts.md 第 10、11 節。
