@@ -17,7 +17,8 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
      影像與組改由影像清單 images.csv 取得並存為 input_images.csv（M6a，core/image_table.py；
      沒有清單時依檔名重建，結果同原版）；
      M6b（2026-12-13）：錄影模式（依時間的配對清單 core/rig.py time_pairs、詞彙樹迴路偵測、不使用 rig、
-     外參一致性檢查改用 image_table.view_pairs 的影像對）、matcher: auto 依影像數
+     外參一致性檢查改用 image_table.view_pairs 的影像對）、matcher: auto 依影像數；
+     M6d（2026-12-15）：多段錄影時依時間配對只在同一段內、各段註冊張數（session_registration）
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import argparse
 import dataclasses
 import json
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -47,11 +49,13 @@ from gs3d_pipeline.core.colmap_model import model_stats, num_registered_images, 
 from gs3d_pipeline.core.image_table import (
     IMAGE_TABLE,
     INPUT_TABLE,
+    ImageRow,
     by_cam,
     cams_of,
     groups_of,
     is_video,
     save_table,
+    sessions_of,
     view_pairs,
 )
 from gs3d_pipeline.core.images import imwrite
@@ -91,6 +95,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     table = image_table_of(up, pre.get("images_dir", "images"))
     save_table(run_dir / INPUT_TABLE, table)          # 給 align 沿上游讀（M6b）
     video = is_video(table)                           # 錄影模式（M6b）：沒有組，依時間配對
+    sess_names = sessions_of(table) if video else []  # 錄影的各段（M6d；單段 = 1 個）
     cams = cams_of(table)
     lists = {c: [Path(r.file).name for r in rows] for c, rows in by_cam(table).items()}
     groups = list(groups_of(table))
@@ -99,7 +104,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         raise InputError(f"{ctx.paths.rel(img_dir)} 沒有影像")
     if video and any(r.t_s is None for r in table):
         raise InputError(f"{ctx.paths.rel(up / IMAGE_TABLE)} 是錄影模式，但有影像沒有 t_s（時間）")
-    kind_text = "錄影" if video else f"{len(groups)} 組"
+    kind_text = (f"錄影 {len(sess_names)} 段" if len(sess_names) > 1 else "錄影") if video else f"{len(groups)} 組"
     log.info(f"影像：{ctx.paths.rel(img_dir)}（{kind_text}、相機 {cams}、共 {n_input} 張）")
     # 跨相機的影像對（外參一致性檢查用；照片 = 組，錄影 = 兩台時間差 ≤ baseline_pair_max_dt_ms 的影格）
     pair_max_dt_s = cfg.params.align.baseline_pair_max_dt_ms / 1000.0
@@ -156,8 +161,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     if s.matcher == "sequential":        # 配對清單（matches_importer）；dry-run 也寫出，方便檢查
         if video:
             mp = time_pairs([(r.file, r.cam, float(r.t_s or 0.0)) for r in table], cc.time_overlap,
-                            cc.time_cross_window_s)
+                            cc.time_cross_window_s, sessions={r.file: r.session for r in table})
             how = f"同一台前後 {cc.time_overlap} 張、兩台之間 ±{cc.time_cross_window_s:g} 秒"
+            if len(sess_names) > 1:
+                how += f"；{len(sess_names)} 段錄影，只在同一段內配對（各段之間靠迴路偵測）"
         else:
             mp = sequential_pairs(groups, cams, s.sequential_overlap)
             how = f"前後 {s.sequential_overlap} 組 × 所有相機"
@@ -178,7 +185,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                "preset": s.preset, "matcher": s.matcher, "mapper": s.kind, "calibrated": calibrated,
                "use_rig": use_rig, "camera_model": s.camera_model, "colmap": str(colmap)}
         if video:                                     # 錄影模式才加的鍵
-            dry.update({"mode": "video", "n_match_pairs": n_match_pairs, "n_view_pairs": len(pairs)})
+            dry.update({"mode": "video", "n_match_pairs": n_match_pairs, "n_view_pairs": len(pairs),
+                        "sessions": [{k: v for k, v in d.items() if k != "n_registered"}     # 還沒註冊（M6d）
+                                     for d in session_registration(table, set(), sess_names,
+                                                                   pre.get("sessions") or [])]})
         return dry
 
     # ---- 1. 特徵擷取：每台相機各跑一次，同一台相機的影像共用一組內參
@@ -372,7 +382,12 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "colmap": str(colmap)}
     if video:                                         # 錄影模式才加的鍵（照片模式 stats 與原版相同）
         stats.update({"mode": "video", "n_view_pairs": len(pairs), "n_match_pairs": n_match_pairs,
-                      "vocab_tree": str(s.vocab_tree or "")})
+                      "vocab_tree": str(s.vocab_tree or ""),
+                      "sessions": session_registration(table, set(reg_names), sess_names,
+                                                       pre.get("sessions") or [])})
+        if len(sess_names) > 1:
+            log.info("各段註冊：" + "、".join(f"{d['session']} {d['n_registered']}/{d['n_images']}"
+                                          for d in stats["sessions"]))
     log.info("GPU 使用：" + "、".join(f"{k} {'GPU' if v else 'CPU'}" for k, v in gpu_used.items())
              + (f"（mapper 記錄中與 GPU 有關的行見 stats.json 的 mapper_gpu_log，共 {len(gpu_lines)} 行）"
                 if gpu_lines else ""))
@@ -380,6 +395,25 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     log.info(f"註冊 {ms['n_images']}/{n_input}、3D 點 {ms['n_points']}、平均重投影誤差 {err_txt} px → "
              f"{ctx.paths.rel(cmds.undistorted)}（train）、{ctx.paths.rel(cmds.sparse_txt)}（align）")
     return stats
+
+
+def session_registration(table: Sequence[ImageRow], registered: set[str], sess_names: Sequence[str],
+                         pre_sessions: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    """錄影各段的影像數與註冊張數（M6d，只列出）；沒有 session 欄的清單（單段）session 為空字串。
+
+    pre_sessions = preprocess stats 的 sessions：有該段的 offset_s 就帶過去（align、train 用它切整段留出）。
+    """
+    offset = {str(d.get("session") or ""): float(d["offset_s"]) for d in pre_sessions
+              if isinstance(d, dict) and d.get("offset_s") is not None}
+    out = []
+    for name in sess_names:
+        files = [r.file for r in table if (r.session or "") == name]
+        d: dict[str, Any] = {"session": name, "n_images": len(files),
+                             "n_registered": sum(f in registered for f in files)}
+        if name in offset:
+            d["offset_s"] = offset[name]
+        out.append(d)
+    return out
 
 
 STEP = StepDef("sfm", run, description="COLMAP 位姿估計（原 S8）", supports_dry_run=True)

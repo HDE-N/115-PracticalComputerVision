@@ -19,7 +19,8 @@
      core/capture.py（measure_image）、core/plots.py（draw_rejected_sheets）、core/images.py（imwrite）、
      core/image_table.py（images.csv）、runtime（StepContext、load_csv、save_csv、link_or_copy、recorded_path）
   ③ 自行撰寫（原資料夾撰寫）：以組為單位的判定流程、去重複、曝光旗標、輸出結構；
-     M6a（2026-12-13）：拆成小函式（行為不變）、輸出 images.csv、依 mode 分到錄影模式
+     M6a（2026-12-13）：拆成小函式（行為不變）、輸出 images.csv、依 mode 分到錄影模式；
+     M6d（2026-12-15）：多個 --input-run（多段錄影）交給 preprocess_video.run_video_sessions 合併
 """
 
 from __future__ import annotations
@@ -38,10 +39,11 @@ from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, save_table
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import draw_rejected_sheets
 from gs3d_pipeline.runtime.context import StepContext
+from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, load_csv, read_json, save_csv
 from gs3d_pipeline.runtime.run import is_imported, recorded_path
 from gs3d_pipeline.steps.base import StepDef
-from gs3d_pipeline.steps.preprocess_video import run_video
+from gs3d_pipeline.steps.preprocess_video import VideoSource, run_video, run_video_sessions
 
 FRAMES_FIELDS = ["group", "cam", "file", "keep", "reason", "flags", "lap_var", "lap_rel", "mean", "sat_ratio",
                  "blurry", "saturated", "dark", "note"]
@@ -51,7 +53,17 @@ Rows = dict[tuple[str, int], dict[str, Any]]
 
 
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
-    up = ctx.upstream("ingest")
+    ups = ctx.upstreams()                  # --input-run 多個（M6d：合併多段錄影）時每個 ingest run 一個
+    if len(ups) > 1:
+        sources = []
+        for u in ups:
+            st = read_json(u / "stats.json")
+            if st.get("mode") != "video":
+                raise InputError(f"照片模式的 ingest run 不能合併（{u.name}）；多個 --input-run 只用於錄影")
+            sources.append(VideoSource(u, st, recorded_path(ctx.paths, u, st["raw_dir"]), not is_imported(u),
+                                       name=str(st.get("session") or u.name)))
+        return run_video_sessions(ctx, cfg, sources)
+    up = ups[0]
     ingest_stats = read_json(up / "stats.json")
     raw_dir = recorded_path(ctx.paths, up, ingest_stats["raw_dir"])
     allow_link = not is_imported(up)       # 上游是原資料夾的 run 時不建立指向原資料夾的硬連結（data_contracts 第 8 節）

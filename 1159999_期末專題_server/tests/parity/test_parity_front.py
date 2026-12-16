@@ -10,7 +10,7 @@
 設定用本專案 configs/ 的副本（複製到 tmp）。只讀原資料夾的 output/ 與 data/，輸出一律寫到 tmp。
 
 程式來源：
-  ① pytest；Python 標準函式庫 filecmp、shlex、shutil
+  ① pytest；Python 標準函式庫 filecmp、shlex
   ③ 自行撰寫
 """
 
@@ -19,13 +19,12 @@ from __future__ import annotations
 import filecmp
 import json
 import shlex
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import PARITY_RUNS, REAL_CONFIGS
+from conftest import PARITY_RUNS, copy_parity_configs
 from gs3d_pipeline.adapters.colmap import SfmCommands, sfm_settings
 from gs3d_pipeline.cli import main
 from gs3d_pipeline.config.loader import load_config
@@ -73,7 +72,7 @@ def real_project(tmp_path_factory: pytest.TempPathFactory) -> ProjectPaths:
     """本專案 configs/ 的副本 + tmp 工作區。"""
     base = tmp_path_factory.mktemp("parity_front")
     root = base / "proj"
-    shutil.copytree(REAL_CONFIGS, root / "configs")
+    copy_parity_configs(root / "configs")          # rig.yaml = box_001 拍攝時的標定
     (root / "pyproject.toml").write_text("[project]\nname = 'test'\n", encoding="utf-8")
     return ProjectPaths.discover(root, base / "workspace")
 

@@ -1,12 +1,14 @@
 """影像清單 images.csv（M6a）：不分照片 / 錄影模式，下游依這份清單辨認影像，不從檔名推斷。
 
-    file,cam,t_s,group,segment,frame
-    cam0/group_00001.jpg,0,0.000000,group_00001,,          ← 照片模式
-    cam0/000123456.jpg,0,123.456000,,3,1234                 ← 錄影模式
+    file,cam,t_s,group,segment,frame,session
+    cam0/group_00001.jpg,0,0.000000,group_00001,,,                  ← 照片模式
+    cam0/000123456.jpg,0,123.456000,,3,1234,20261214_140136          ← 錄影模式
 
 - file：相對於影像資料夾（images/）的路徑，也就是 COLMAP 的影像名稱。
-- t_s：秒（照片模式 = 拍攝時間 − 全部影像中最早的拍攝時間；錄影模式 = 相對於錄影開始）；不知道時空白。
+- t_s：秒（照片模式 = 拍攝時間 − 全部影像中最早的拍攝時間；錄影模式 = 相對於第一段錄影開始）；不知道時空白。
 - group：照片模式的組名；錄影模式空白。segment、frame：錄影模式的片段編號與片段內序號；照片模式空白。
+- session：錄影模式的 session 名稱（M6d：多段錄影合併時區分各段）；照片模式空白。
+  沒有這一欄的舊清單讀成空白（單段）。
 
 沒有 images.csv 的 run（從原資料夾匯入的 run、M6a 之前的 run）以 table_from_images 依 images/cam<i>/<名稱>.jpg 重建：
 group = 檔名主幹、t_s 空白，結果和原本 sfm 依檔名分組相同（讀 run 資料夾的是 steps/_runs.py 的 image_table_of）。
@@ -15,7 +17,8 @@ group = 檔名主幹、t_s 空白，結果和原本 sfm 依檔名分組相同（
 
 程式來源：
   ① Python 標準函式庫 csv、dataclasses、bisect
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項；view_pairs、pair_dt_s：第 5.9 節第 1 項）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項；view_pairs、pair_dt_s：第 5.9 節第 1 項；
+     session 欄、sessions_of：2026-12-15，第 5.10 節 M6d）
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from pathlib import Path
 IMAGE_TABLE = "images.csv"
 # sfm、align 存的同一份清單（sfm 的 images.csv 是原版的註冊結果，格式不同，所以用另一個名稱）
 INPUT_TABLE = "input_images.csv"
-TABLE_FIELDS = ("file", "cam", "t_s", "group", "segment", "frame")
+TABLE_FIELDS = ("file", "cam", "t_s", "group", "segment", "frame", "session")
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,7 @@ class ImageRow:
     group: str | None = None
     segment: int | None = None
     frame: int | None = None
+    session: str | None = None      # 錄影 session 名稱（M6d）
 
 
 def _opt(v: str | None) -> str | None:
@@ -84,7 +88,7 @@ def read_table(path: Path) -> list[ImageRow]:
             t, seg, fr = _opt(d.get("t_s")), _opt(d.get("segment")), _opt(d.get("frame"))
             rows.append(ImageRow(file=d["file"], cam=int(d["cam"]), t_s=float(t) if t else None,
                                  group=_opt(d.get("group")), segment=int(seg) if seg else None,
-                                 frame=int(fr) if fr else None))
+                                 frame=int(fr) if fr else None, session=_opt(d.get("session"))))
     return sort_rows(rows)
 
 
@@ -126,6 +130,16 @@ def groups_of(rows: Sequence[ImageRow]) -> dict[str, dict[int, str]]:
 def is_video(rows: Sequence[ImageRow]) -> bool:
     """錄影模式的清單：每一列都沒有 group（照片模式與依檔名重建的清單都有 group）。"""
     return bool(rows) and all(r.group is None for r in rows)
+
+
+def sessions_of(rows: Sequence[ImageRow]) -> list[str]:
+    """清單中出現的錄影 session，依各段最早的 t_s 排序（M6d）；沒有 session 欄的清單（單段）回傳 [""]。"""
+    first: dict[str, float] = {}
+    for r in rows:
+        k = r.session or ""
+        t = r.t_s if r.t_s is not None else float("inf")
+        first[k] = min(first.get(k, float("inf")), t)
+    return sorted(first, key=lambda k: (first[k], k))
 
 
 def view_pairs(rows: Sequence[ImageRow], max_dt_s: float) -> dict[str, dict[int, str]]:

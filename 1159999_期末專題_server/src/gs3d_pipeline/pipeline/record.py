@@ -13,7 +13,7 @@ workspace/pipelines/<scene>/
 程式來源：
   ① Python 標準函式庫 os、socket、json、time、logging、pathlib（Path.hardlink_to）
   ② run 資料夾的命名沿用 runtime/run.py 的 create_run_dir；事件 / 狀態沿用 runtime/events.py
-  ③ 自行撰寫（原資料夾沒有流程執行）
+  ③ 自行撰寫（原資料夾沒有流程執行）；M6d（2026-12-15）：一步多個 run 時 results 的 run 以逗號連接
 """
 
 from __future__ import annotations
@@ -263,9 +263,12 @@ class PipelineRecord:
         self.events.update_status(current_step=step, current_run=None, current_path=None, message=f"{step} 開始")
 
     def step_run_created(self, step: str, run_dir: Path) -> None:
-        """execute_step 的 on_start：run 資料夾建立後馬上記錄。"""
+        """execute_step 的 on_start：run 資料夾建立後馬上記錄。
+
+        同一步在一次執行中建立多個 run（M6d：多個 --source 各 ingest 一次）時，run 以逗號連接。
+        """
         r = self.data["results"][step]
-        r["run"] = run_dir.name
+        r["run"] = f"{r['run']},{run_dir.name}" if r.get("run") else run_dir.name
         self.save()
         path = self.paths.ws_rel(run_dir)
         self.events.emit("step_start", step=step, run=run_dir.name, path=path, input_run=r.get("input_run"))

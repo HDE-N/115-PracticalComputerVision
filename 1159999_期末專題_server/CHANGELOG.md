@@ -4,6 +4,30 @@
 
 ## [未發布]
 
+### 新增（M6d：同一場景的多段錄影合併，2026-12-15，驗收通過 2026-12-16：486 單元測試，parity 20、gpu 15 項通過，單段結果不變，table_001 兩段合併跑完全流程）
+- 計劃書 PLAN.md 第 5.10 節（使用者：決定 1–3 照建議）。照片模式與單段錄影挑出的影像不變。
+- **preprocess**（docs/steps/preprocess.md「多段錄影」）：`--input-run` 可重複給（其他步驟仍只能一個）。
+  - 合併前檢查：錄影模式、場景、profile、相機、影像尺寸、fps 設定、對焦讀回、rig.yaml SHA-256 相同，時間不重疊。
+  - 時間軸：各段依 `session_summary.started`（沒有時 `session.json` 的 `created`）位移；檔名是合併後的毫秒。
+  - 挑影格每段各自做，`max_per_cam` 以各段合計、各段同一個小窗一起加大（`core/video.select_frames_parts`）。
+  - `images.csv` 新增 `session` 欄（舊檔讀成空白）、`frames.csv` 最後多一欄 `session`；
+    stats 新增 `sessions`（單段也有一筆）、多段時 `input_runs`。
+- **sfm**：依時間配對只在同一段內（`core/rig.time_pairs` 的 `sessions`）；stats 的 `sessions` 有各段註冊張數與位移。
+- **align**：錄影模式 stats 新增 `sessions`（各段在模型中的張數、位移）。
+- **train**：整段留出每段各自從該段開始起算（`session_windows`）；多段時 stats 的 `holdout.sessions`。
+- **pipeline**：`gs3d pipeline run --source` 可重複；ingest 每段各一次，preprocess 合併；
+  `request.sources`、`results.ingest.run` 以逗號連接；接續時這些 run 都還在且最後一個是 latest 才算完成。
+- `runtime/context.StepContext.upstreams()`；manifest 的 `upstream.ingest.runs`。
+- `configs/scenes/table_001.yaml`：`preprocess.video.max_per_cam: 850`（兩段合計約 1,700 張；決定 2）。
+
+### 變更（第一份正式錄影 table_001 的準備，2026-12-14）
+- `configs/rig.yaml` 換成 Pi 專案在 Pi 上的新標定（2026-12-14T13:52:53；object：對焦 130 / 145、內參 RMS 0.33 / 0.32 px、
+  外參 0.86 px、間距 371.0 mm vs 實測 370.0 mm）。使用者同意方案 A。
+  - 舊檔（box_001 拍攝時，對焦 150）原樣存為 `configs/rig_history/rig_20261202.yaml`。
+  - parity 測試（front、back、sweep）改用 `tests/conftest.py` 的 `copy_parity_configs` 複製設定，rig.yaml 換成上述舊檔；
+    比對的內容與門檻不變。
+- 新增場景 `configs/scenes/table_001.yaml`（由錄影範本複製；3 本打開的書與相機腳架，沒有量尺寸；`crop: auto`）。
+
 ### 新增（M6b：錄影的位姿與訓練，2026-12-14，程式驗收通過：475 單元測試，parity 20、gpu 15 項通過，box_001 的 sfm、train 指令不變；實際錄影待 Pi 實機錄影後與 M6a 一起驗收）
 - 計劃書 PLAN.md 第 5.9 節（使用者：「執行完畢，照建議」）。照片模式（box_001）的指令與 stats 不變。
 - **sfm 錄影模式**（docs/steps/sfm.md）：

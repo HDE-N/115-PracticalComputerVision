@@ -1,0 +1,40 @@
+# 場景：table_001（第一份正式錄影，2026-12-14，Pi 4 錄影 2 段：20261214_140136、20261214_140957）
+# 由 _template_tabletop.yaml 複製（2026-12-14）。
+# 桌上：3 本打開的書、1 個相機腳架、ChArUco 標定板（CC400-30-22.5：方格 30 mm、marker 22.5 mm，同 configs/board.yaml）。
+# 物體沒有量尺寸：measured 留空，evaluate 的尺寸門檻只警告。
+
+name: table_001
+type: object
+profile: object               # Pi 錄影時的設定檔（session.json 的 profile）；rig.yaml 的 object 要是 2026-12-14 的標定
+description: 桌上的 3 本打開的書與相機腳架（錄影）
+
+align:
+  mode: charuco
+  origin: board_center
+
+# 書本有紋理，先用自動裁切框；框會畫在 align_check.jpg、cleanup_check.jpg，請確認有包住書本與腳架。
+# 框太小（cleanup 的「裁切框邊界」警告）時改成手填方框，例：
+#   crop:
+#     min: [-0.60, -0.03, -0.60]
+#     max: [ 0.60,  0.40,  0.60]
+crop: auto
+
+measured:
+  object_dims_mm: null        # 沒有量尺寸（使用者 2026-12-14）
+
+params_override:
+  preprocess:
+    video:
+      max_per_cam: 850        # 兩段合併時每台合計上限（M6d 決定 2：總張數維持約 1,700，同只用第一段時）
+  sfm:
+    use_rig: false            # 錄影時兩台 USB 相機沒有硬體同步，移動中不能用 rig 約束
+  train:                      # 錄影場景（同範本，PLAN.md 第 5.6 節決定 5）
+    max_minutes_warn_only: true
+    psnr_min: 25.0
+    steps_per_image: 200
+    max_steps_scaler: 20
+
+viewer:
+  camera_up: [0, 1, 0]
+  position: [0.70, 0.50, 0.70]
+  look_at: [0.0, 0.03, 0.0]

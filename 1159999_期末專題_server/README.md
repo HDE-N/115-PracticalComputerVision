@@ -45,13 +45,15 @@ gs3d doctor                   # 檢查 Python 套件、GPU、COLMAP、gsplat、f
 bash scripts/check.sh         # ruff lint、mypy、單元測試（含 tests/unit/test_environment.py：已安裝版本 = envs/gs3d.yml）
 ```
 
-`configs/rig.yaml`、`configs/board.yaml` 由原資料夾複製（Pi 重新標定後再複製一次）：
+`configs/rig.yaml` 是 **Pi 目前的標定**，Pi 重新標定後要更新：
+- 2026-12-14 起是 Pi 專案（`1159999_期末專題_pi`）在 Pi 上標定的結果（object：對焦 130 / 145、間距 370 mm），table_001 起的場景使用。
+- 更新方式：從 Pi 取回 `config/rig.yaml`（Pi 的 SSH 埠 22204：`scp -P 22204 user4@<Pi IP>:<Pi 倉庫>/1159999_期末專題_pi/config/rig.yaml <暫存>/`），
+  舊檔先存到 `configs/rig_history/rig_<標定日期>.yaml`，再換上新檔。
+- `configs/rig_history/rig_20261202.yaml`：box_001 拍攝時的標定（對焦 150，原資料夾 S5）。parity 測試重跑 box_001 時用這份
+  （`tests/conftest.py` 的 `copy_parity_configs`）；要手動重跑 box_001 時，也要先換回這份。
 
-```bash
-cp ../1159999_期末專題/config/rig.yaml ../1159999_期末專題/config/board.yaml configs/
-```
-
-複製 `board.yaml` 後要補回 `thickness_mm: 2.4`（板子厚度，M6a；原資料夾沒有這個鍵，沒有時視為 0）。
+`configs/board.yaml` 由原資料夾複製，補上 `thickness_mm: 2.4`（板子厚度，M6a；原資料夾沒有這個鍵，沒有時視為 0）。
+板子是 CC400-30-22.5（方格 30 mm、marker 22.5 mm），Pi 標定用的是同一塊。
 
 COLMAP 在另一個 conda 環境（`colmap`），路徑寫在 `configs/pipeline.yaml` 的 `colmap.bin`。
 
@@ -65,6 +67,7 @@ gs3d runs import  --from ../1159999_期末專題/output --scene box_001 --latest
 gs3d run <步驟> --scene box_001                     # 執行一個步驟（M2 起）
 gs3d runs adopt   --scene box_001 --step train <run>   # 看過數據後採用未達門檻的 run（設為 latest；M4）
 gs3d pipeline run --scene box_001 --source <session 資料夾>   # 依序執行 ingest → export，未達門檻即停止（M4）
+gs3d pipeline run --scene table_001 --source <第 1 段> --source <第 2 段>   # 多段錄影：各自 ingest 後合併（M6d）
 gs3d pipeline run --scene box_001 --resume         # 接續中斷或停止的流程
 gs3d pipeline status --scene box_001               # 流程目前的狀態
 gs3d catalog --scene box_001 [--json]              # 場景、run、指標、網頁模型的總表（給前端）
@@ -79,7 +82,7 @@ gs3d run train_sweep --scene box_001 [--presets a,b] [--resume <sweep run>] [--r
 | 參數 | 用途 |
 |------|------|
 | `--scene` | 場景名稱：`configs/scenes/<scene>.yaml` |
-| `--input-run` | 指定主要上游 run：名稱或路徑；預設讀 `latest.txt` |
+| `--input-run` | 指定主要上游 run：名稱或路徑；預設讀 `latest.txt`。preprocess 可重複給，合併多段錄影（M6d） |
 | `--force-latest` | 未通過門檻也更新 `latest.txt` |
 | `--no-latest` | 通過門檻也不更新 `latest.txt`（實驗用） |
 | `--set KEY=VALUE` | 只在本次覆寫設定，例：`--set params.cleanup.max_scale_m=0.05` |

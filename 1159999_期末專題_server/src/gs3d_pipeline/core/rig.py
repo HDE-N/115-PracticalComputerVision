@@ -13,7 +13,8 @@ cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、imag
      rig_profile 改成 select_rig_profile（回傳不可用的原因，由步驟寫 log）；rig 設定的組成移出成 rig_config_entries
      core/colmap_db.py（讀資料庫）、core/geometry.py（R_to_qvec）、core/colmap_model.py（Model）
   ③ 自行撰寫（原資料夾撰寫）：外參一致性檢查（兩視幾何與重建模型兩種）、sequential 配對清單規則；
-     M6b（2026-12-13）：外參檢查改由呼叫端傳入影像對（照片 = 組、錄影 = 時間差很小的影格）、錄影的 time_pairs
+     M6b（2026-12-13）：外參檢查改由呼叫端傳入影像對（照片 = 組、錄影 = 時間差很小的影格）、錄影的 time_pairs；
+     M6d（2026-12-15）：time_pairs 的 sessions（多段錄影時只在同一段內配對）
 """
 
 from __future__ import annotations
@@ -187,13 +188,28 @@ def sequential_pairs(groups: Sequence[str], cams: Sequence[int], overlap: int) -
 
 
 def time_pairs(images: Sequence[tuple[str, int, float]], overlap: int,
-               cross_window_s: float) -> list[tuple[str, str]]:
+               cross_window_s: float, sessions: Mapping[str, str | None] | None = None) -> list[tuple[str, str]]:
     """錄影的 sequential 配對清單（M6b）：images = (COLMAP 影像名稱, 相機, 秒)。
 
     - 同一台相機依時間排序，前後 overlap 張內兩兩配對（片段之間的空檔不斷開：空檔前後的影格照樣相鄰）；
     - 兩台之間時間差 ≤ cross_window_s 的影格配對。
+    - sessions（M6d）：影像名稱 → 錄影 session；給了時上面兩種配對都只在同一段內（各段之間靠迴路偵測）。
+      省略或全部同一段時，結果與 M6d 之前相同。
     結果去掉重複，依名稱排序（每對內名稱小的在前）。
     """
+    sess = sessions or {}
+    by_session: dict[str, list[tuple[str, int, float]]] = {}
+    for name, cam, t in images:
+        by_session.setdefault(sess.get(name) or "", []).append((name, cam, t))
+    out: set[tuple[str, str]] = set()
+    for part in by_session.values():
+        out |= _time_pairs_one(part, overlap, cross_window_s)
+    return sorted(out)
+
+
+def _time_pairs_one(images: Sequence[tuple[str, int, float]], overlap: int,
+                    cross_window_s: float) -> set[tuple[str, str]]:
+    """一段錄影的配對（time_pairs 的本體）。"""
     by: dict[int, list[tuple[float, str]]] = {}
     for name, cam, t in images:
         by.setdefault(int(cam), []).append((float(t), name))
@@ -221,4 +237,4 @@ def time_pairs(images: Sequence[tuple[str, int, float]], overlap: int,
                 while k < len(vb) and vb[k][0] <= t + cross_window_s:
                     add(name, vb[k][1])
                     k += 1
-    return sorted(out)
+    return out

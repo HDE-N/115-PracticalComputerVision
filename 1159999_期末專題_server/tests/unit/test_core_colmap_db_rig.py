@@ -215,3 +215,9 @@ def test_time_pairs() -> None:
     assert cross == {("cam0/000000000.jpg", "cam1/000000010.jpg"), ("cam0/000000250.jpg", "cam1/000000010.jpg"),
                      ("cam0/000000500.jpg", "cam1/000000010.jpg")}
     assert len(time_pairs(imgs, overlap=3, cross_window_s=0.0)) == 6 + 1      # cam0 4 張兩兩 + cam1 1 對
+    # 多段錄影（M6d）：全部同一段 = 沒給 sessions；分兩段時配對不跨段（cam0 500 → 5000 ms 斷開）
+    assert time_pairs(imgs, 1, 1.0, sessions={n: "s1" for n, _c, _t in imgs}) == pairs
+    two = {n: ("s2" if t >= 5.0 else "s1") for n, _c, t in imgs}
+    split = time_pairs(imgs, overlap=1, cross_window_s=1.0, sessions=two)
+    assert set(split) == set(pairs) - {("cam0/000000500.jpg", "cam0/000005000.jpg")}
+    assert split == sorted(split)

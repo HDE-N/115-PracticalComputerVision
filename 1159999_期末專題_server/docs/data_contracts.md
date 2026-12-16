@@ -61,6 +61,8 @@ workspace/runs/<NN_步驟>/<scene>/
 ```
 
 - `pid`、`adopted` 是 M4 新增的欄位（第 1 版內新增，不改版本號）；M3 之前的 run 沒有這兩個欄位，照樣能讀。
+- preprocess 合併多段錄影（M6d）時 `upstream.ingest` 的 `run` 是逗號連接的各段 run、`path` 是第一個，
+  另有 `runs: [{run, path, imported}, …]`；`options.input_run` 也是逗號連接。
 - **interrupted**（只在讀取時判斷，不寫回檔案）：`status` 是 running，`environment.hostname` 是目前這台主機，
   但 `pid` 已經不存在 → 行程被強制結束（kill -9、斷電）。`gs3d runs list`、`gs3d catalog` 顯示為 `interrupted`。
   其他主機的 run 無法判斷，照舊顯示 running。
@@ -209,6 +211,9 @@ workspace/pipelines/<scene>/
   - `input_run`：流程以 `--input-run` 指定的主要上游（本次流程產生的 run）；null = 讀 latest。
 - 讀取時的 interrupted 判斷同 manifest（第 2 節）：`state` 是 running、同一台主機、`pid` 已不存在。
 - **接續**時一步「已完成」的條件：`results.<步驟>.run` 目前是該步驟的 latest。第一個不符合的步驟從頭重跑，之後的步驟照常執行。
+- 多段錄影（M6d）：`--source` 給多個時 `request` 另有 `"sources": [第 1 段, 第 2 段, …]`（`source` 是第一個；
+  只有一個來源時沒有這個鍵）。`results.ingest.run` 是逗號連接的各段 run（`"run_A,run_B"`），
+  preprocess 的 `input_run` 也是；接續時這些 run 都還在、而且最後一個是 latest 才算完成。
 - 鎖檔：同一場景同時只能有一個流程。鎖檔中的 pid 在同一台主機已不存在時視為過期，自動移除。
   鎖檔來自其他主機時無法判斷，要由使用者確認後手動刪除。
 
@@ -331,22 +336,27 @@ preprocess 輸出（兩種模式都有）。sfm 讀取並存一份為自己 run 
 下游依這份清單辨認影像，不從檔名推斷組或時間。
 
 ```
-file,cam,t_s,group,segment,frame
-cam0/group_00001.jpg,0,0.000000,group_00001,,          ← 照片模式
-cam0/000123456.jpg,0,123.456000,,3,1234                 ← 錄影模式
+file,cam,t_s,group,segment,frame,session
+cam0/group_00001.jpg,0,0.000000,group_00001,,,                  ← 照片模式
+cam0/000123456.jpg,0,123.456000,,3,1234,20261214_140136          ← 錄影模式
 ```
 
 | 欄位 | 照片模式 | 錄影模式 |
 |------|----------|----------|
-| `file` | 相對於 `images/`，也是 COLMAP 的影像名稱 | 同左；檔名 = 相對於錄影開始的毫秒，補零到 9 位 |
+| `file` | 相對於 `images/`，也是 COLMAP 的影像名稱 | 同左；檔名 = 合併時間軸上的毫秒（`t_s` × 1000），補零到 9 位 |
 | `cam` | 相機編號 | 同左 |
-| `t_s` | `t_wall` − 全部影像中最早的 `t_wall`（沒有時空白） | (`t_ns` − `t0_ns`) / 1e9 |
+| `t_s` | `t_wall` − 全部影像中最早的 `t_wall`（沒有時空白） | (`t_ns` − `t0_ns`) / 1e9 + 該段的位移（M6d） |
 | `group` | 組名 | 空白 |
-| `segment`、`frame` | 空白 | 片段編號、片段內序號 |
+| `segment`、`frame` | 空白 | 片段編號、片段內序號（各段自己的編號） |
+| `session` | 空白 | 錄影 session 名稱（M6d） |
 
 - 一般 CSV 寫法（UTF-8 不含 BOM、`\n` 換行、浮點數 6 位小數），依 `file` 排序；先寫暫存檔再改名。
 - 沒有 `images.csv` 的 run（匯入的原版 run、M6a 之前的 run）：依 `images/cam<i>/<名稱>.jpg` 重建，`group` = 檔名主幹，
   `t_s` 空白（`steps/_runs.image_table_of`）；結果與原本依檔名分組相同。
+- 多段錄影（M6d，2026-12-15）：preprocess 一次讀幾個 ingest run 時，第 k 段的位移 =
+  第 k 段 `session_summary.started` − 第一段的 `started`（秒；第一段為 0，單段時與 M6d 之前相同）。
+  各段時間不可重疊。下游依 `session` 欄區分各段：sfm 依時間配對只在同一段內、train 的整段留出每段各自切。
+- 沒有 `session` 欄的 `images.csv`（M6d 之前的 run）視為單段，`session` 空白。
 
 ## 15. 桌面高度（M6a：board.yaml 的 thickness_mm）
 

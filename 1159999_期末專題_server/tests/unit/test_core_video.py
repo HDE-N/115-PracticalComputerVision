@@ -3,7 +3,7 @@
 程式來源：
   ① pytest；NumPy
   ② 掉幀的例子沿用 Pi 專案 tests/test_recorder.py 的 test_segment_index_and_gap_drops、test_count_drops
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）；M6d（2026-12-15）：select_frames_parts
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from gs3d_pipeline.core.video import (
     read_index,
     seg_number,
     select_frames,
+    select_frames_parts,
 )
 
 T = 1e9 / 30
@@ -158,6 +159,36 @@ def test_select_grows_window_over_cap() -> None:
     s = _sel(t, lap, max_keep=20)
     assert s.keep.sum() <= 20 and s.n_rounds > 1 and s.window_s > 0.25
     assert _sel(t, lap, max_keep=40).n_rounds == 1
+
+
+def test_select_parts_one_part_is_select_frames() -> None:
+    """多段錄影（M6d）：只有一段時與 select_frames 完全相同（含加大小窗的次數）。"""
+    t = np.arange(300) / 30.0
+    lap = 100.0 + np.random.default_rng(1).random(300)
+    opts = {"window_s": 0.25, "abs_min": 0.0, "local_window_s": 10.0, "local_ratio": 0.5, "dedupe_min_diff": 0.0}
+    for cap in (20, 10_000):
+        one = select_frames_parts([(t, lap, None)], max_keep=cap, **opts)
+        ref = _sel(t, lap, max_keep=cap)
+        assert len(one) == 1 and np.array_equal(one[0].keep, ref.keep) and one[0].reason == ref.reason
+        assert (one[0].window_s, one[0].n_rounds) == (ref.window_s, ref.n_rounds)
+        assert np.array_equal(one[0].window, ref.window)
+
+
+def test_select_parts_shared_cap_and_window() -> None:
+    """各段各自挑、上限合計、各段同一個小窗長度一起加大（M6d）。"""
+    rng = np.random.default_rng(2)
+    ta, tb = np.arange(300) / 30.0, np.arange(150) / 30.0      # 10 秒、5 秒（各段自己的時間，都從 0 起）
+    la, lb = 100.0 + rng.random(300), 100.0 + rng.random(150)
+    opts = {"window_s": 0.25, "abs_min": 0.0, "local_window_s": 10.0, "local_ratio": 0.5, "dedupe_min_diff": 0.0}
+    a, b = select_frames_parts([(ta, la, None), (tb, lb, None)], max_keep=10_000, **opts)
+    assert (int(a.keep.sum()), int(b.keep.sum())) == (40, 20) and a.n_rounds == b.n_rounds == 1
+    assert np.array_equal(a.keep, _sel(ta, la).keep) and np.array_equal(b.keep, _sel(tb, lb).keep)   # 不跨段
+    a, b = select_frames_parts([(ta, la, None), (tb, lb, None)], max_keep=30, **opts)
+    assert int(a.keep.sum()) + int(b.keep.sum()) <= 30 and a.n_rounds > 1
+    assert a.window_s == b.window_s > 0.25 and a.n_rounds == b.n_rounds
+    # 同一個小窗長度時，各段的結果 = 各段單獨以該長度挑
+    assert np.array_equal(a.keep, _sel(ta, la, window_s=a.window_s).keep)
+    assert np.array_equal(b.keep, _sel(tb, lb, window_s=b.window_s).keep)
 
 
 def test_select_empty_and_unsorted() -> None:

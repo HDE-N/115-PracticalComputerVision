@@ -17,7 +17,8 @@
 
 程式來源：
   ② 上游解析、計時、檢查、finish / fail 的規則移植自原資料夾 common/core/step.py 的 Step
-  ③ 自行撰寫（事件 / 狀態 / manifest、context manager、RunOptions）
+  ③ 自行撰寫（事件 / 狀態 / manifest、context manager、RunOptions）；
+     M6d（2026-12-15）：upstreams()、split_input_runs（preprocess 合併多段錄影時的多個 --input-run）
 """
 
 from __future__ import annotations
@@ -44,9 +45,14 @@ from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import create_run_dir, is_imported, resolve_run, set_latest
 
 
+def split_input_runs(value: str | None) -> list[str]:
+    """--input-run 的值 → run 名稱的清單（M6d：多個以逗號連接；空白與空項略過）；None → []。"""
+    return [s.strip() for s in (value or "").split(",") if s.strip()]
+
+
 @dataclass(frozen=True)
 class RunOptions:
-    input_run: str | None = None          # 主要上游的 run（名稱或路徑）；None = latest
+    input_run: str | None = None          # 主要上游的 run（名稱或路徑）；None = latest；多個以逗號連接（M6d）
     force_latest: bool = False
     no_latest: bool = False
     overrides: tuple[str, ...] = ()       # --set KEY=VALUE（只記錄；套用在 config 載入時）
@@ -132,13 +138,43 @@ class StepContext:
                 raise InputError(f"{e}；{up} 的 run {Path(str(ref)).name} 由上游記錄，"
                                  f"若是原資料夾的 run，請先以 `gs3d runs import` 匯入") from e
         else:
-            p = resolve_run(sdir, self.options.input_run if primary else None)
+            names = split_input_runs(self.options.input_run) if primary else []
+            if len(names) > 1:
+                raise InputError(f"{self.step} 只能指定一個 --input-run（多個只有 preprocess 合併多段錄影時可用）："
+                                 f"{', '.join(names)}")
+            p = resolve_run(sdir, names[0] if names else None)
         imported = is_imported(p)
         self.manifest["upstream"][up] = {"run": p.name, "path": p.as_posix(), "imported": imported}
         write_manifest(self.run_dir, self.manifest)
         self.events.emit("upstream", step=up, run=p.name, path=p.as_posix(), imported=imported)
         self.log.info(f"輸入（{up}）：{self.paths.rel(p)}" + ("（匯入）" if imported else ""))
         return p
+
+    def upstreams(self) -> list[Path]:
+        """主要上游的多個 run（M6d：preprocess 合併多段錄影）：--input-run 可給多個（以逗號連接），省略 = latest。
+
+        只有一個時與 upstream() 完全相同（manifest 也一樣）；多個時 manifest["upstream"][上游] 的 run 為
+        逗號連接的名稱、path 為第一個，另有 runs 列出每一個。同一個 run 重複時為 InputError。
+        """
+        names = split_input_runs(self.options.input_run)
+        if len(names) <= 1:
+            return [self.upstream()]
+        up = step_info(self.step).upstream
+        if up is None:
+            raise RunStateError(f"{self.step} 沒有上游步驟")
+        sdir = step_dir(self.paths.runs_dir, up, self.scene)
+        ps = [resolve_run(sdir, n) for n in names]
+        dup = sorted({p.name for p in ps if sum(q.resolve() == p.resolve() for q in ps) > 1})
+        if dup:
+            raise InputError(f"--input-run 重複指定同一個 {up} run：{', '.join(dup)}")
+        runs: list[dict[str, Any]] = [{"run": p.name, "path": p.as_posix(), "imported": is_imported(p)} for p in ps]
+        self.manifest["upstream"][up] = {"run": ",".join(p.name for p in ps), "path": ps[0].as_posix(),
+                                         "imported": any(r["imported"] for r in runs), "runs": runs}
+        write_manifest(self.run_dir, self.manifest)
+        for r in runs:
+            self.events.emit("upstream", step=up, run=r["run"], path=r["path"], imported=r["imported"])
+            self.log.info(f"輸入（{up}）：{self.paths.rel(Path(r['path']))}" + ("（匯入）" if r["imported"] else ""))
+        return ps
 
     # ---------------------------------------------------------------- 計時與進度
     @contextlib.contextmanager

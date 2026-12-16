@@ -11,7 +11,8 @@
 
 程式來源：
   ① pytest；OpenCV（cv2.imencode 產生合成 JPEG）；NumPy；Python 標準函式庫 hashlib
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節「測試」）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節「測試」）；
+     M6d（2026-12-15）：兩段錄影合併（位移、各段各自挑影格、不跨段的配對、合併前檢查）
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from test_steps_front import RIG2, H, W  # 同資料夾的測試：2 台相機�
 
 from conftest import SCENE, write_yaml
 from gs3d_pipeline.cli import main
-from gs3d_pipeline.core.image_table import IMAGE_TABLE, INPUT_TABLE, read_table
+from gs3d_pipeline.core.image_table import IMAGE_TABLE, INPUT_TABLE, read_table, sessions_of
 from gs3d_pipeline.core.rig import time_pairs
 from gs3d_pipeline.runtime.io import load_csv, read_json
 from gs3d_pipeline.runtime.layout import step_dir
@@ -69,20 +70,22 @@ def _break_eoi(data: bytes) -> bytes:
 
 def make_video_session(base: Path, *, n_seg: int = 2, period_ns: float = T_NS, skip: frozenset[int] = frozenset(),
                        corrupt: tuple[int, int, int] | None = None, swap: int | None = None,
-                       unfinished_last: bool = False, bad_sums: bool = False) -> Path:
+                       unfinished_last: bool = False, bad_sums: bool = False, session: str = SESSION_V,
+                       started: str | None = None, focus: int = 150) -> Path:
     """合成錄影 session（見模組說明）。k 是全域影格序號：片段 s 是 (s−1)×60 … s×60−1。
 
     skip：不寫的影格（掉幀）；corrupt =（片段, 相機, k）：拿掉 EOI；swap：片段 1 cam0 的第 swap 與 swap+1 張時間戳對調。
+    session、started（session_summary.json 的開始時間）、focus（對焦讀回值）：多段錄影的測試用（M6d）。
     """
-    src = base / "pi" / SCENE / SESSION_V
+    src = base / "pi" / SCENE / session
     src.mkdir(parents=True)
     _write_json(src / "session.json", {
-        "mode": "video", "scene": SCENE, "session": SESSION_V, "profile": "object", "t0_ns": T0, "segment_s": 2,
+        "mode": "video", "scene": SCENE, "session": session, "profile": "object", "t0_ns": T0, "segment_s": 2,
         "clock": "v4l2_buffer", "clock_check": {"cam0": {"ok": True}, "cam1": {"ok": True}},
         "stream": {"width": W, "height": H, "fps": 30},
         "cameras": [{"id": c, "name": f"cam{c}", "device": f"/dev/v4l/by-path/cam{c}", "opened_size": [W, H]}
                     for c in (0, 1)],
-        "controls": {f"cam{c}": {"readback": {"focus_absolute": 150}} for c in (0, 1)}})
+        "controls": {f"cam{c}": {"readback": {"focus_absolute": focus}} for c in (0, 1)}})
     rng = np.random.default_rng(0)
     for s in range(1, n_seg + 1):
         seg = src / f"seg_{s:04d}"
@@ -115,7 +118,7 @@ def make_video_session(base: Path, *, n_seg: int = 2, period_ns: float = T_NS, s
         if bad_sums and s == 1:
             lines[0] = "0" * 64 + "  cam0.mjpeg"
         (seg / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _write_json(src / "session_summary.json", {"segments": n_seg})
+    _write_json(src / "session_summary.json", {"segments": n_seg, **({"started": started} if started else {})})
     return src
 
 
@@ -229,12 +232,15 @@ def test_preprocess_video_selects_frames(video_project: ProjectPaths, tmp_path: 
     assert st["rejected"]["window"] == 4 * PER_SEG - 2 * KEPT_PER_CAM - 2
     assert st["measure"] == {"device": "cpu", "cpu_retry": 0, "n_decode_failed": 0}
     assert st["window_s"] == {"cam0": 0.25, "cam1": 0.25}
+    # 單段也有 sessions（一筆，位移 0；M6d），沒有 input_runs
+    assert [(d["session"], d["offset_s"], d["n_frames"]) for d in st["sessions"]] == [(SESSION_V, 0.0, 4 * PER_SEG)]
+    assert "input_runs" not in st
     # 灰色小窗（1.00–1.25 秒）沒有保留影格；最長的空檔約 0.5 秒（< 5 秒，不警告）
     assert _failed(pre) == [] and _warned(pre) == []
     table = read_table(pre / IMAGE_TABLE)
     assert len(table) == 2 * KEPT_PER_CAM
     for r in table:
-        assert r.t_s is not None and not 1.0 <= r.t_s < 1.25 and r.group is None
+        assert r.t_s is not None and not 1.0 <= r.t_s < 1.25 and r.group is None and r.session == SESSION_V
         assert r.segment in (1, 2) and r.frame is not None
         assert r.file == f"cam{r.cam}/{image_name(r.t_s)}"
         assert (r.segment == 1) == (r.t_s < 2.0)
@@ -303,3 +309,88 @@ def test_sfm_video_dry_run(video_project: ProjectPaths, tmp_path: Path, fake_col
     # 每張影像在同一台相機至少配到前後的影格（2 張以上的相機）
     names = {n for p in expect for n in p}
     assert names == {r.file for r in table}
+
+
+# ---------------------------------------------------------------- 多段錄影（M6d）
+S1, S2 = "20261213_100000", "20261213_100100"
+
+
+def _two_sessions(project: ProjectPaths, tmp_path: Path, *, names: tuple[str, str] = (S1, S2),
+                  started2: str = "2026-12-13T10:01:00.500", focus2: int = 150) -> tuple[str, str]:
+    """兩段錄影各 ingest 一次 →（第 1 段、第 2 段的 ingest run 名稱）。預設第 2 段比第 1 段晚 60.5 秒開始。"""
+    a = make_video_session(tmp_path, session=names[0], started="2026-12-13T10:00:00.000")
+    b = make_video_session(tmp_path, session=names[1], started=started2, focus=focus2)
+    assert _ingest(project, a) == 0
+    r1 = _newest(project, "ingest").name
+    # 對焦與標定不同時 ingest 預設不通過（require_calib_match）；這裡要測的是 preprocess 合併前的檢查
+    loose = [] if focus2 == 150 else ["--set", "params.ingest.require_calib_match=false"]
+    assert main([*_g(project), "run", "ingest", "--scene", SCENE, "--source", str(b), *FAST, *loose]) == 0
+    r2 = _newest(project, "ingest").name
+    assert r1 != r2
+    return r1, r2
+
+
+def _pre_multi(project: ProjectPaths, *runs: str, extra: tuple[str, ...] = ()) -> int:
+    ins = [x for r in runs for x in ("--input-run", r)]
+    return main([*_g(project), "run", "preprocess", "--scene", SCENE, *ins, *PRE, *extra])
+
+
+def test_preprocess_two_sessions_merge(video_project: ProjectPaths, tmp_path: Path, fake_colmap: Path) -> None:
+    r1, r2 = _two_sessions(video_project, tmp_path)
+    assert _pre_multi(video_project, r2, r1) == 0                 # 順序與 --input-run 無關：依開始時間
+    pre = _newest(video_project, "preprocess")
+    st = read_json(pre / "stats.json")
+    assert st["input_run"] == r1 and st["input_runs"] == [r1, r2]
+    assert [(d["session"], d["input_run"], d["offset_s"]) for d in st["sessions"]] == [(S1, r1, 0.0), (S2, r2, 60.5)]
+    assert all(d["n_frames"] == 4 * PER_SEG and d["n_kept_per_cam"] == {"cam0": KEPT_PER_CAM, "cam1": KEPT_PER_CAM}
+               for d in st["sessions"])
+    assert st["n_frames"] == 8 * PER_SEG
+    assert st["n_kept_per_cam"] == {"cam0": 2 * KEPT_PER_CAM, "cam1": 2 * KEPT_PER_CAM}
+    assert st["rejected"]["blurry"] == 4 and _failed(pre) == []
+    # 段與段之間沒有錄影：不算時間覆蓋的空檔
+    assert all(v["gap_s"] < 5.0 for v in st["longest_gap_s"].values())
+    table = read_table(pre / IMAGE_TABLE)
+    assert len(table) == 4 * KEPT_PER_CAM and sessions_of(table) == [S1, S2]
+    for r in table:
+        assert r.t_s is not None and r.file == f"cam{r.cam}/{image_name(r.t_s)}"
+        assert (r.session == S2) == (r.t_s >= 60.5) and r.t_s < 60.5 + 4.0
+        assert (pre / "images" / r.file).is_file()
+    frames = load_csv(pre / "frames.csv")
+    assert list(frames[0]) == VIDEO_FRAMES_FIELDS and len(frames) == 8 * PER_SEG
+    assert {f["session"] for f in frames} == {S1, S2}
+    assert (pre / "timeline.jpg").is_file()
+    man = read_json(pre / "manifest.json")["upstream"]["ingest"]
+    assert man["run"] == f"{r2},{r1}" and [d["run"] for d in man["runs"]] == [r2, r1]
+
+    # sfm：依時間配對不跨段；stats 的 sessions 帶 preprocess 的位移
+    colmap = ["--set", f"pipeline.colmap.bin={fake_colmap}"]
+    assert main([*_g(video_project), "run", "sfm", "--scene", SCENE, "--dry-run", *colmap,
+                 "--set", "pipeline.colmap.exhaustive_max_images=10"]) == 0
+    run = _newest(video_project, "sfm")
+    sst = read_json(run / "stats.json")
+    assert [(d["session"], d["n_images"], d["offset_s"]) for d in sst["sessions"]] == \
+        [(S1, 2 * KEPT_PER_CAM, 0.0), (S2, 2 * KEPT_PER_CAM, 60.5)]
+    sess = {r.file: r.session for r in table}
+    lines = (run / "match_pairs.txt").read_text(encoding="utf-8").splitlines()
+    pairs = [tuple(x.split()) for x in lines]
+    assert pairs and all(sess[a] == sess[b] for a, b in pairs)
+    assert pairs == time_pairs([(r.file, r.cam, float(r.t_s or 0)) for r in table], 10, 1.0, sessions=sess)
+
+
+def test_preprocess_two_sessions_rejected(video_project: ProjectPaths, tmp_path: Path) -> None:
+    """合併前檢查：同一個 run 兩次、時間重疊、對焦不同、其他步驟給多個 --input-run → 結束碼 1。"""
+    r1, r2 = _two_sessions(video_project, tmp_path / "ok")
+    assert _pre_multi(video_project, r1, r1) == 1
+    assert main([*_g(video_project), "run", "sfm", "--scene", SCENE, "--input-run", "a", "--input-run", "b"]) == 1
+
+    def errors() -> str:
+        return str(read_json(_newest(video_project, "preprocess") / "manifest.json").get("error"))
+
+    # 第 2 段只晚 1 秒開始：4 秒的錄影重疊
+    r1, r2 = _two_sessions(video_project, tmp_path / "overlap", names=("20261213_110000", "20261213_110001"),
+                           started2="2026-12-13T10:00:01.000")
+    assert _pre_multi(video_project, r1, r2) == 1 and "重疊" in errors()
+    # 對焦讀回值不同（內參不同）
+    r1, r2 = _two_sessions(video_project, tmp_path / "focus", names=("20261213_120000", "20261213_120100"),
+                           focus2=160)
+    assert _pre_multi(video_project, r1, r2) == 1 and "對焦" in errors()

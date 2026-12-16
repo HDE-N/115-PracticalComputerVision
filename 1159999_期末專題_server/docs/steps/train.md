@@ -24,6 +24,10 @@ align run 的 `input_images.csv` 是錄影（沒有組）時：
 
 1. **整段留出**（`params.train.video_holdout`）：
    - 從第 `offset_s` 秒起，每 `every_s` 秒取 `length_s` 秒當測試段（預設 15 s 起每 30 s 取 1 s）。
+   - 多段錄影（M6d）：每段各自從該段的開始起算 `offset_s`，測試段不跨段。
+     該段的開始 = preprocess 合併時的位移（preprocess → sfm → align 的 stats `sessions[].offset_s` 一路帶下來；
+     沒有記錄時用該段最早影格的時間）。stats 的 `holdout.sessions` 列出每段的時間範圍與測試段數。
+     單段時與 M6d 之前相同。
    - 測試段前後 `guard_s` 秒內的影格不訓練也不測試（避免與測試影格幾乎相同的影格進入訓練）。
    - gsplat 沒有參數可指定測試清單，所以本 run 另建 `dataset/`（影像硬連結、模型只留用到的影像），
      依「1 張測試 + m 張訓練」的順序重新命名為 `<序號 6 位>__<攤平的原名>`，`--test-every m+1`，

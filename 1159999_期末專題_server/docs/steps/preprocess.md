@@ -2,6 +2,7 @@
 
 ```bash
 gs3d run preprocess --scene <scene> [--input-run <ingest 的 run>]
+gs3d run preprocess --scene <scene> --input-run <第 1 段的 ingest run> --input-run <第 2 段的 ingest run>   # 多段錄影（M6d）
 ```
 
 ingest 的 `stats.json` 有 `mode: video` 時是錄影模式（第 2 節，M6a），否則是照片模式（第 1 節，原 S7）。
@@ -105,6 +106,32 @@ stats.json 的鍵：
 | 過曝的影像、過暗的影像 | 0 張 | 是 |
 
 門檻 2026-12-13 使用者同意（M6 計劃書第 5.6 節決定 3、第 5.8 節決定 1）。
+
+### 多段錄影（M6d，2026-12-15；PLAN.md 第 5.10 節）
+
+同一場景分幾次錄影時，`--input-run` 給多次，每個都是一段錄影的 ingest run，合成一份影像清單。
+run 名稱不能含逗號（流程內部以逗號連接多個 run）；其他步驟只能給一個 `--input-run`（結束碼 1）。
+只給一個時挑出的影像與 M6d 之前完全相同，只多了第 4 點的 `session` 欄與 stats 的 `sessions`。
+照片模式的 ingest run 不能和其他 run 合併（結束碼 1）。
+
+1. 合併前檢查，任一項不符就停止（結束碼 1）：
+   - 都是錄影模式、同一個場景；
+   - `profile`、`cameras`、`image_size`、`fps_setting` 相同；
+   - 對焦讀回（各段 raw 資料夾 `session.json` 的 `controls.cam<i>.readback.focus_absolute`）相同；
+   - 各段 ingest 用的 rig.yaml SHA-256（ingest run 的 `manifest.json` 的 `config.sources.rig.sha256`）相同；
+   - 時間不重疊（位移後各段的 [最早, 最晚] 影格）。
+2. 時間軸：第 k 段的影格 `t_s` 加上位移 = 第 k 段的 `started` − 第一段的 `started`
+   （ingest stats 的 `session_summary.started`；沒有時用 raw 資料夾 `session.json` 的 `created`）。
+   各段依 `started` 排序，與 `--input-run` 的順序無關。檔名照舊是 `t_s` 的毫秒，所以各段不會同名。
+3. 挑影格：每台每段各自做第 2–4 步（小窗、局部清晰度、去重複都不跨段）；
+   第 5 步的上限 `max_per_cam` 以各段合計計算，各段用同一個小窗長度一起加大。
+4. `images.csv` 的 `session` 欄 = 各段的 session 名稱（單段也填）；`frames.csv` 最後多一欄 `session`。
+5. `timeline.jpg`：各段之間沒有錄影的時間照舊畫深灰底。
+
+stats.json 另有：
+- `sessions`：每段一筆 `{session, input_run, raw_dir, offset_s, duration_s, n_frames, n_kept_per_cam{cam<i>}}`
+  （單段也有一筆，`offset_s` 為 0）；sfm、align 的 stats 把 `offset_s` 往下帶，train 用它切各段的整段留出；
+- 多段時 `input_runs`（全部 ingest run，依時間排序）；`input_run` 是第一段。
 
 ## 程式來源
 

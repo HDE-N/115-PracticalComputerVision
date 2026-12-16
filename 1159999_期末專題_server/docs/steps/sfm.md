@@ -33,6 +33,9 @@ gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
   - 照片：前後 `colmap.sequential_overlap` 組 × 所有相機（同原版）。
   - 錄影：同一台相機前後 `colmap.time_overlap` 張，加上兩台之間時間差 ≤ `colmap.time_cross_window_s` 秒的影格
     （`core/rig.time_pairs`）。
+  - 多段錄影（M6d）：上面兩種配對都只在同一段（`images.csv` 的 `session`）內；各段之間只靠詞彙樹迴路偵測連起來。
+    stats 另有 `sessions`：每段的影像數、註冊張數（只列出；門檻「模型數 1 個」不變，沒連起來就未通過），
+    以及從 preprocess stats 帶過來的 `offset_s`（給 align、train）。錄影模式單段時也有這個鍵（一筆）。
 - 迴路偵測：`colmap.vocab_tree_path` 有值時，sequential 另跑 `vocab_tree_matcher`。
   - 預設是 COLMAP 官方的 SIFT 詞彙樹 URI（`網址;檔名;sha256`），COLMAP 4.2.1 第一次使用時自行下載到
     `~/.cache/colmap/`，之後重用。寫成檔案路徑時依專案根目錄解析；`null` = 不做迴路偵測。

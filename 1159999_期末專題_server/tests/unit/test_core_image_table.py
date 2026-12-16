@@ -1,9 +1,9 @@
 """core/image_table.py：影像清單 images.csv 的寫入、讀回、從舊 run 的 images/ 重建（M6a 第 0.1 項）；
-跨相機的影像對 view_pairs（M6b）。
+跨相機的影像對 view_pairs（M6b）；session 欄（M6d）。
 
 程式來源：
   ① pytest
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 0.1 項；session 欄：2026-12-15，第 5.10 節）
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from gs3d_pipeline.core.image_table import (
     pair_dt_s,
     read_table,
     save_table,
+    sessions_of,
     table_from_images,
     table_text,
     view_pairs,
@@ -41,15 +42,30 @@ VIDEO = [
 
 def test_text_format_sorted() -> None:
     lines = table_text(PHOTO + VIDEO).splitlines()
-    assert lines[0] == "file,cam,t_s,group,segment,frame"
+    assert lines[0] == "file,cam,t_s,group,segment,frame,session"
     assert lines[1:] == [
-        "cam0/000123456.jpg,0,123.456000,,3,1234",
-        "cam0/group_00001.jpg,0,0.000000,group_00001,,",
-        "cam0/group_00002.jpg,0,,group_00002,,",
-        "cam1/000000500.jpg,1,0.500000,,1,15",
-        "cam1/group_00001.jpg,1,0.000000,group_00001,,",
-        "cam1/group_00002.jpg,1,1.500000,group_00002,,",
+        "cam0/000123456.jpg,0,123.456000,,3,1234,",
+        "cam0/group_00001.jpg,0,0.000000,group_00001,,,",
+        "cam0/group_00002.jpg,0,,group_00002,,,",
+        "cam1/000000500.jpg,1,0.500000,,1,15,",
+        "cam1/group_00001.jpg,1,0.000000,group_00001,,,",
+        "cam1/group_00002.jpg,1,1.500000,group_00002,,,",
     ]
+
+
+def test_session_column_and_old_format(tmp_path: Path) -> None:
+    """M6d：session 欄寫入、讀回；沒有 session 欄的舊清單讀成空白；sessions_of 依各段最早的 t_s 排序。"""
+    rows = [ImageRow("cam0/000600000.jpg", 0, 600.0, segment=1, frame=0, session="s_b"),
+            ImageRow("cam0/000001000.jpg", 0, 1.0, segment=1, frame=30, session="s_a")]
+    p = tmp_path / IMAGE_TABLE
+    save_table(p, rows)
+    assert p.read_text(encoding="utf-8").splitlines()[1] == "cam0/000001000.jpg,0,1.000000,,1,30,s_a"
+    assert read_table(p) == sorted(rows, key=lambda r: r.file)
+    assert sessions_of(rows) == ["s_a", "s_b"]
+    old = tmp_path / "old.csv"
+    old.write_text("file,cam,t_s,group,segment,frame\ncam0/000000500.jpg,0,0.500000,,1,15\n", encoding="utf-8")
+    assert read_table(old) == [ImageRow("cam0/000000500.jpg", 0, 0.5, None, 1, 15, None)]
+    assert sessions_of(read_table(old)) == [""] and sessions_of([]) == []
 
 
 def test_save_read_roundtrip(tmp_path: Path) -> None:
