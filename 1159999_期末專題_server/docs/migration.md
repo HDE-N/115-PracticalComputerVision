@@ -84,4 +84,4 @@
 | `params.yaml` 的 `calib` | 刪除 | Pi 端標定的門檻，伺服器不使用 |
 | `params.yaml` 的 `ingest.raw_root: data/raw` | 相同，但相對於**工作區** | 資料放在工作區 |
 | `config/pi.yaml` | 不複製 | 伺服器不使用 |
-| `rig.yaml`、`board.yaml` | 原樣複製（`config check` 會顯示 SHA-256） | Pi 重新標定後由使用者複製更新 |
+| `rig.yaml`、`board.yaml` | 原樣複製（`config check` 會顯示 SHA-256） | Pi 重新標定後由使用者複製更新；2026-12-14 rig.yaml 換成 Pi 專案的新標定，原版存為 `configs/rig_history/rig_20261202.yaml`（parity 測試使用） |

@@ -19,7 +19,8 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
   ③ 自行撰寫（原資料夾撰寫）：偵測流程與像素座標慣例換算、目標座標、各項檢查、dataset 改名；
      M6c（2026-12-13）：crop: auto 時計算自動裁切框並畫在 align_check.jpg；
      M6b（2026-12-13）：相機間距改用 core/image_table.py 的 view_pairs（照片依組、錄影依時間差），
-     影像清單存為 input_images.csv 給 train
+     影像清單存為 input_images.csv 給 train；
+     M6d（2026-12-15）：多段錄影時 stats 列出各段在模型中的張數
 """
 
 from __future__ import annotations
@@ -36,7 +37,15 @@ from gs3d_pipeline.core.alignment import intrinsics, transform_model, triangulat
 from gs3d_pipeline.core.charuco import CharucoBoard
 from gs3d_pipeline.core.colmap_model import Image, model_stats, read_model, write_model, write_model_bin
 from gs3d_pipeline.core.geometry import BOARD_TO_YUP, umeyama
-from gs3d_pipeline.core.image_table import INPUT_TABLE, cams_of, is_video, pair_dt_s, save_table, view_pairs
+from gs3d_pipeline.core.image_table import (
+    INPUT_TABLE,
+    cams_of,
+    is_video,
+    pair_dt_s,
+    save_table,
+    sessions_of,
+    view_pairs,
+)
 from gs3d_pipeline.core.images import imread, imwrite
 from gs3d_pipeline.core.plots import board_outline_world, draw_align_check
 from gs3d_pipeline.core.views import flat_name
@@ -237,6 +246,19 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
                       f"誤差 {err:.2f}%（≤ {lim}%）{how}", warn_only=True)
         else:
             log.info(f"模型中 {cams[0]}–{cams[1]} 距離中位數 {base:.1f} mm（沒有實測相機間距，不比較）{how}")
+    if video:                                           # 錄影各段（M6d）：模型中的張數，offset_s 從 sfm 帶給 train
+        offset = {str(e.get("session") or ""): e["offset_s"] for e in sfm_stats.get("sessions") or []
+                  if isinstance(e, dict) and e.get("offset_s") is not None}
+        sess: list[dict[str, Any]] = []
+        for n in sessions_of(table):
+            row: dict[str, Any] = {"session": n,
+                                   "n_images": sum(1 for r in table if (r.session or "") == n and r.file in C)}
+            if n in offset:
+                row["offset_s"] = float(offset[n])
+            sess.append(row)
+        stats["sessions"] = sess
+        if len(sess) > 1:
+            log.info("各段在模型中的影像：" + "、".join(f"{x['session']} {x['n_images']} 張" for x in sess))
 
     # ---- 6. 裁切框（crop: auto 時由本次對齊後的稀疏點計算，M6c；畫在檢查圖上給使用者確認）
     crop_box: dict[str, Any] | None

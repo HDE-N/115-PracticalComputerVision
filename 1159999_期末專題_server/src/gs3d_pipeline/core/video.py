@@ -13,7 +13,8 @@
   ② 掉幀算法同 Pi 專案 pi_rig/recorder.py 的 gap_drops / GapStats（PLAN.md 第 8.4 節，2026-12-13 使用者決定）：
      相鄰間隔 > 1.5 T 時，掉幀數 = round(間隔 / T) − 1；比例 = 掉幀數 /（影格數 + 掉幀數）
   ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）：索引檢查、兩台重疊比例、
-     挑影格（小窗、局部清晰度、去重複、上限）、時間覆蓋
+     挑影格（小窗、局部清晰度、去重複、上限）、時間覆蓋；
+     M6d（2026-12-15）：select_frames_parts（多段錄影各段各自挑、上限合計、小窗一起加大）
 """
 
 from __future__ import annotations
@@ -196,7 +197,7 @@ def local_medians(t_s: np.ndarray, lap: np.ndarray, idx: Sequence[int], half_win
 def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.ndarray,
                   small: Sequence[np.ndarray] | None, *, window_s: float, abs_min: float, local_window_s: float,
                   local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
-                  max_rounds: int = 60) -> Selection:
+                  max_rounds: int = 60, med_cache: dict[int, float] | None = None) -> Selection:
     """一台相機的挑影格（PLAN.md 第 5.8 節第 2 項的第 2–5 步）。輸入依時間排序。
 
     1. 小窗：依 t_s 切成 window_s 的小窗，每窗取清晰度（lap）最高的一張當候選。
@@ -204,13 +205,16 @@ def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.n
     3. 去重複：和上一張保留的影格比，小圖（small）的平均灰階絕對差 < dedupe_min_diff → 畫面沒變；
        兩張只留較清晰的（新的較清晰就換掉舊的）。small 為 None 或 dedupe_min_diff ≤ 0 時不做。
     4. 保留張數 > max_keep 時，小窗乘 grow 倍，從第 1 步重算。
+    med_cache：局部中位數的快取（同一組輸入重複呼叫時傳同一個 dict，M6d 的 select_frames_parts 用）；
+    省略時每次呼叫各自一個（同 M6d 之前）。
     """
     t = np.asarray(t_s, float)
     v = np.asarray(lap, float)
     n = len(t)
     if n and np.any(np.diff(t) < 0):
         raise ValueError("t_s 必須依時間排序")
-    med_cache: dict[int, float] = {}
+    if med_cache is None:
+        med_cache = {}
     w = float(window_s)
     rounds = 0
     while True:
@@ -262,4 +266,35 @@ def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.n
             for i, m in med_cache.items():
                 med[i] = m
             return Selection(keep=keep, reason=reason, window=win, window_s=w, local_median=med, n_rounds=rounds)
+        w *= grow
+
+
+SelectPart = tuple[Sequence[float] | np.ndarray, Sequence[float] | np.ndarray, Sequence[np.ndarray] | None]
+
+
+def select_frames_parts(parts: Sequence[SelectPart], *, window_s: float, abs_min: float, local_window_s: float,
+                        local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
+                        max_rounds: int = 60) -> list[Selection]:
+    """一台相機分幾段錄影時的挑影格（M6d）：parts = 每段的 (t_s, lap, small)，各段的 t_s 各自依時間排序。
+
+    第 1–3 步（小窗、局部清晰度、去重複）各段各自做、不跨段；第 4 步的上限 max_keep 以各段合計，
+    超過時各段的小窗一起乘 grow 倍重算（各段同一個小窗長度）。只有一段時 = [select_frames(...)]（完全相同）。
+    """
+    opts: dict[str, Any] = {"abs_min": abs_min, "local_window_s": local_window_s, "local_ratio": local_ratio,
+                            "dedupe_min_diff": dedupe_min_diff}
+    if len(parts) == 1:
+        t, v, s = parts[0]
+        return [select_frames(t, v, s, window_s=window_s, max_keep=max_keep, grow=grow, max_rounds=max_rounds,
+                              **opts)]
+    caches: list[dict[int, float]] = [{} for _ in parts]
+    w = float(window_s)
+    rounds = 0
+    while True:
+        rounds += 1
+        sels = [select_frames(t, v, s, window_s=w, max_keep=len(t), max_rounds=1, med_cache=caches[k], **opts)
+                for k, (t, v, s) in enumerate(parts)]
+        if sum(int(x.keep.sum()) for x in sels) <= max_keep or rounds >= max_rounds:
+            for x in sels:
+                x.n_rounds = rounds
+            return sels
         w *= grow

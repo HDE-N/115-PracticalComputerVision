@@ -10,6 +10,10 @@
 # 從頭執行（ingest → … → export）
 gs3d pipeline run --scene box_001 --source ../1159999_期末專題/data/box_001/20261202_175718
 
+# 同一場景的多段錄影（M6d）：--source 給多次，每段各執行一次 ingest，preprocess 合併
+gs3d pipeline run --scene table_001 --source workspace/incoming/table_001/20261214_140136 \
+                                    --source workspace/incoming/table_001/20261214_140957
+
 # 只執行一段：--from / --to（前面的步驟讀各自的 latest）
 gs3d pipeline run --scene box_001 --from cleanup --to export
 
@@ -42,6 +46,16 @@ gs3d runs adopt --scene box_001 --step train run_20261213_010351
 - **停止**：
   - 結束碼 2（未達門檻）：停止。畫面列出未通過的檢查與接續的方法。
   - 結束碼 1、130：停止。
+- **多段錄影**（M6d，2026-12-15）：`--source` 給多次時，ingest 依給的順序對每段各執行一次（各自一個 run），
+  任一段未通過就停止；preprocess 以逗號連接的 `--input-run <run1>,<run2>,…` 讀全部
+  （docs/steps/preprocess.md 第 2 節「多段錄影」）。
+  - 流程紀錄 `pipeline.json` 的 `request.sources` 列出全部來源（`request.source` 照舊是第一個；
+    只有一個來源時沒有 `sources`，同 M6d 之前）；`results.ingest.run` 是以逗號分隔的全部 run。
+  - 接續時 ingest 視為已完成的條件：這些 run 都還在，而且最後一個是 latest；
+    否則（例：第 2 段 ingest 未通過）所有來源都重新 ingest。
+  - 開始前檢查：同一個來源給兩次、範圍不含 ingest 卻給多個 `--source`，都列為錯誤。
+  - 範圍不含 ingest 時（`--from preprocess`），preprocess 只讀 ingest 的 latest（單段）；
+    要合併已匯入的幾段，手動執行 `gs3d run preprocess --input-run … --input-run …`，再 `--from sfm`。
 - 同一場景同時只能有一個流程（`workspace/pipelines/<scene>/.lock`）。
   流程執行中手動 `gs3d run` 同一場景時只印警告，不阻擋。
 
@@ -50,7 +64,7 @@ gs3d runs adopt --scene box_001 --step train run_20261213_010351
 錯誤一次列完，有任何一項失敗就不開始（結束碼 1）：
 - 設定驗證（`gs3d config check` 的同一套）。
 - `--from` 不能在 `--to` 之後。
-- 範圍包含 ingest：要有 `--source`，且找得到 `session.json`。
+- 範圍包含 ingest：要有 `--source`，且找得到 `session.json`（給多次時每一個都檢查，不能重複）。
 - 範圍內每一步的主要上游不在範圍內時，該上游要有 latest。
 - 外部工具：範圍包含 sfm → COLMAP 執行檔；包含 train → `simple_trainer.py`、CUDA GPU。
 

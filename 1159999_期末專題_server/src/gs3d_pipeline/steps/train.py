@@ -19,7 +19,8 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
   ③ 自行撰寫：--dry-run（commands.txt）、--help 參數名稱檢查的登記、進度寫入 status.json；
      M6c（2026-12-13）：crop: auto 在訓練前由 align run 計算，stats.json 記 crop、crop_auto；
      M6b（2026-12-13）：測試清單 test_views.txt（兩種模式都寫）；錄影模式的整段留出（core/holdout.py：
-     另建重新命名的 dataset/，--test-every 依排列）；步數依訓練影像數放大；訓練時間可設為只警告
+     另建重新命名的 dataset/，--test-every 依排列）；步數依訓練影像數放大；訓練時間可設為只警告；
+     M6d（2026-12-15）：多段錄影每段各自整段留出（session_windows；位移來自 align stats 的 sessions）
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -68,16 +69,53 @@ STATUS_EVERY_S = 5.0                   # 進度寫入 status.json 的間隔（�
 
 
 # ---------------------------------------------------------------- 錄影的整段留出（M6b）
-def plan_holdout(ctx: StepContext, aligned: Model, table: Sequence[ImageRow],
-                 HP: VideoHoldoutParams) -> tuple[Layout | None, dict[str, Any]]:
-    """依 t_s 切出測試段並排列（core/holdout.py）；沒有測試段或訓練影格時回傳 (None, 紀錄) 並警告。"""
+def session_offsets(stats: Mapping[str, Any]) -> dict[str, float]:
+    """上游 stats 的 sessions（M6d：preprocess 算、sfm 與 align 往下傳）→ {session: 位移秒}；沒有時空的。"""
+    out: dict[str, float] = {}
+    for d in stats.get("sessions") or []:
+        if isinstance(d, Mapping) and d.get("offset_s") is not None:
+            out[str(d.get("session") or "")] = float(d["offset_s"])
+    return out
+
+
+def session_windows(imgs: Sequence[tuple[str, float]], session_of: Mapping[str, str],
+                    offsets: Mapping[str, float], HP: VideoHoldoutParams) -> tuple[list[tuple[float, float]],
+                                                                                 list[dict[str, Any]]]:
+    """各段各自的測試時段（M6d）：第 k 段從該段的開始（位移 offsets[k]）起算 offset_s，測試段不跨段。
+
+    位移來自上游 stats 的 sessions（preprocess 合併時算的）；沒有記錄時：只有一段 → 0（同 M6d 之前），
+    多段 → 該段最早影格的時間。單段時結果與 M6d 之前相同（從 0 起算、到全部影格的最後時間）。
+    """
+    by: dict[str, list[float]] = {}
+    for name, t in imgs:
+        by.setdefault(session_of.get(name, ""), []).append(t)
+    names = sorted(by, key=lambda k: min(by[k]))
+    windows: list[tuple[float, float]] = []
+    per: list[dict[str, Any]] = []
+    for k in names:
+        base = float(offsets.get(k, 0.0 if len(names) == 1 else min(by[k])))
+        t_end = max(by[k])
+        w = [(base + a, base + b) for a, b in holdout_windows(t_end - base, HP.every_s, HP.length_s, HP.offset_s)]
+        windows += w
+        per.append({"session": k, "start_s": round(base, 3), "end_s": round(t_end, 3), "n_windows": len(w)})
+    return windows, per
+
+
+def plan_holdout(ctx: StepContext, aligned: Model, table: Sequence[ImageRow], HP: VideoHoldoutParams,
+                 offsets: Mapping[str, float] | None = None) -> tuple[Layout | None, dict[str, Any]]:
+    """依 t_s 切出測試段並排列（core/holdout.py）；沒有測試段或訓練影格時回傳 (None, 紀錄) 並警告。
+
+    多段錄影（M6d）：每段各自切（session_windows）；offsets = 各段的位移（秒）。
+    """
     t = {r.file: r.t_s for r in table}
     imgs = [(im.name, float(ts)) for im in aligned.images.values() if (ts := t.get(im.name)) is not None]
     info: dict[str, Any] = {"every_s": HP.every_s, "length_s": HP.length_s, "offset_s": HP.offset_s,
                             "guard_s": HP.guard_s, "n_images": len(aligned.images),
                             "n_no_time": len(aligned.images) - len(imgs), "applied": False}
     t_end = max((x[1] for x in imgs), default=0.0)
-    windows = holdout_windows(t_end, HP.every_s, HP.length_s, HP.offset_s)
+    windows, per_session = session_windows(imgs, {r.file: r.session or "" for r in table}, offsets or {}, HP)
+    if len(per_session) > 1:
+        info["sessions"] = per_session
     sp = split_by_time(imgs, windows, HP.guard_s)
     info.update({"n_windows": len(windows), "duration_s": t_end, "n_test_in_windows": len(sp.test),
                  "n_guard": len(sp.guard), "n_train": len(sp.train)})
@@ -93,7 +131,10 @@ def plan_holdout(ctx: StepContext, aligned: Model, table: Sequence[ImageRow],
                  f"共 {len(windows)} 段；測試 {len(lay.test)} 張、訓練 {len(sp.train)} 張、"
                  f"測試段前後 {HP.guard_s:g} 秒不用 {len(sp.guard)} 張"
                  + (f"、排列時挑掉測試影格 {len(lay.dropped)} 張" if lay.dropped else "")
-                 + (f"、沒有時間的影像 {info['n_no_time']} 張不用" if info["n_no_time"] else ""))
+                 + (f"、沒有時間的影像 {info['n_no_time']} 張不用" if info["n_no_time"] else "")
+                 + ("；各段各自切：" + "、".join(f"{d['session']}（{d['start_s']:.1f}–{d['end_s']:.1f} 秒，"
+                                                f"{d['n_windows']} 段）" for d in per_session)
+                    if len(per_session) > 1 else ""))
     return lay, info
 
 
@@ -133,7 +174,7 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     table = read_table(up / INPUT_TABLE) if (up / INPUT_TABLE).exists() else []
     if is_video(table):
         # 錄影模式（M6b）：整段留出；train 另建 dataset/（重新命名），gsplat 的切分剛好是整段留出
-        lay, holdout = plan_holdout(ctx, aligned, table, P.video_holdout)
+        lay, holdout = plan_holdout(ctx, aligned, table, P.video_holdout, session_offsets(s9))
         if lay is not None:
             ds_h = run_dir / "dataset"
             build_holdout_dataset(ds, ds_h, lay.order, allow_link=not is_imported(up))

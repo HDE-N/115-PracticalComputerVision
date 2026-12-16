@@ -9,11 +9,13 @@
 - 結束碼 2（未達門檻）、1（錯誤）、130（Ctrl+C）時停止；每一步之後釋放 GPU 快取。
 - 開始前檢查（plan_pipeline）的錯誤一次列完，有錯誤時不建立任何 run。
 - 接續：略過紀錄中「run 目前是 latest」的步驟，從第一個不是的步驟接著執行（docs/pipeline.md 第 4 節）。
+- 多段錄影（M6d）：--source 可多個，ingest 每個各執行一次（任一未通過即停止），preprocess 一次合併全部。
 
 程式來源：
   ① Python 標準函式庫 dataclasses、time
   ② 步驟的執行沿用 steps/base.py 的 execute_step；結束碼的規則沿用原資料夾 common/core/step.py
-  ③ 自行撰寫（原資料夾沒有 run_pipeline.py；對應原 REFACTOR_PLAN P3-2）
+  ③ 自行撰寫（原資料夾沒有 run_pipeline.py；對應原 REFACTOR_PLAN P3-2）；
+     M6d（2026-12-15）：多個 --source（每個各 ingest 一次，preprocess 以逗號連接的 --input-run 合併）
 """
 
 from __future__ import annotations
@@ -51,16 +53,26 @@ class PipelineRequest:
     source: str | None = None                    # ingest 的 --source（記錄時存絕對路徑）
     overrides: tuple[str, ...] = ()              # --set KEY=VALUE，套用到每一步
     verbose: int = 0
+    extra_sources: tuple[str, ...] = ()          # 第 2 個起的 --source（M6d：多段錄影，各 ingest 一次）
+
+    @property
+    def sources(self) -> list[str]:
+        return ([self.source] if self.source else []) + list(self.extra_sources)
 
     def to_record(self) -> dict[str, Any]:
-        return {"from": self.from_step, "to": self.to_step, "source": self.source,
-                "overrides": list(self.overrides), "verbose": self.verbose}
+        d: dict[str, Any] = {"from": self.from_step, "to": self.to_step, "source": self.source,
+                             "overrides": list(self.overrides), "verbose": self.verbose}
+        if self.extra_sources:                   # 只有一個 --source 時紀錄與 M6d 之前相同
+            d["sources"] = self.sources
+        return d
 
     @classmethod
     def from_record(cls, scene: str, d: Mapping[str, Any]) -> PipelineRequest:
+        srcs = [str(s) for s in d.get("sources") or []]
         return cls(scene=scene, from_step=str(d.get("from", PIPELINE_ORDER[0])),
-                   to_step=str(d.get("to", PIPELINE_ORDER[-1])), source=d.get("source"),
-                   overrides=tuple(d.get("overrides") or ()), verbose=int(d.get("verbose") or 0))
+                   to_step=str(d.get("to", PIPELINE_ORDER[-1])), source=srcs[0] if srcs else d.get("source"),
+                   overrides=tuple(d.get("overrides") or ()), verbose=int(d.get("verbose") or 0),
+                   extra_sources=tuple(srcs[1:]))
 
 
 @dataclass
@@ -70,6 +82,7 @@ class PipelinePlan:
     source: Path | None = None
     problems: list[str] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)   # 接續時略過的步驟 → run
+    sources: list[Path] = field(default_factory=list)        # 全部的 --source（M6d；第一個 = source）
 
     @property
     def ok(self) -> bool:
@@ -133,19 +146,29 @@ def plan_pipeline(paths: ProjectPaths, request: PipelineRequest, cfg: LoadedConf
     todo = list(steps) if steps is not None else select_steps(request.from_step, request.to_step)
     done = dict(produced or {})
     problems = [f"{s}：步驟尚未實作" for s in todo if registry.get(s) is None]
-    source: Path | None = None
+    sources: list[Path] = []
     if "ingest" in todo:
-        if not request.source:
+        if not request.sources:
             problems.append("ingest：需要 --source <Pi 下載的 session 資料夾>")
-        else:
-            source = resolve_source(paths, request.source)
-            if not (source / "session.json").is_file():
-                problems.append(f"ingest：{source} 不是拍攝 session（找不到 session.json）")
+        for raw in request.sources:
+            src = resolve_source(paths, raw)
+            if not (src / "session.json").is_file():
+                problems.append(f"ingest：{src} 不是拍攝 session（找不到 session.json）")
+            if any(src.resolve() == p.resolve() for p in sources):
+                problems.append(f"ingest：--source 重複指定 {src}")
+            else:
+                sources.append(src)
+    elif request.extra_sources and "ingest" not in done:   # 接續時 ingest 已完成 → 不是問題
+        problems.append("多個 --source 只在範圍包含 ingest 時使用；從 preprocess 開始時請先以 "
+                        "gs3d run preprocess --input-run <ingest run> --input-run …（可重複）合併，再 --from sfm")
+    source = sources[0] if sources else None
     inputs: dict[str, str] = {}
     for s in todo:
         up = step_info(s).upstream
         if up is None:
-            inputs[s] = f"原始資料 {source}" if source else "原始資料（--source）"
+            inputs[s] = ("原始資料 " + "、".join(str(p) for p in sources)) if sources else "原始資料（--source）"
+        elif up in todo and up == "ingest" and len(sources) > 1:
+            inputs[s] = f"{up}：本次產生的 {len(sources)} 個 run（合併多段錄影）"
         elif up in todo:
             inputs[s] = f"{up}：本次產生的 run"
         elif up in done:
@@ -160,7 +183,7 @@ def plan_pipeline(paths: ProjectPaths, request: PipelineRequest, cfg: LoadedConf
                 inputs[s] = f"{up}：latest = {name}"
     if check_tools:
         problems += tool_problems(paths, cfg.model, todo)
-    return PipelinePlan(todo, inputs, source, problems, {s: r for s, r in done.items()})
+    return PipelinePlan(todo, inputs, source, problems, {s: r for s, r in done.items()}, sources)
 
 
 # ---------------------------------------------------------------- 執行
@@ -181,13 +204,14 @@ def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, reques
         step = registry[name]
         info = step_info(name)
         input_run = produced.get(info.upstream) if info.upstream else None
-        extra: dict[str, Any] = {"scene": scene}
-        if name == "ingest":
-            extra["source"] = request.source
-        args = default_args(step, **extra)
+        # ingest：每個 --source 各執行一次（M6d；只有一個時同 M6d 之前），其他步驟執行一次
+        srcs: list[str | None] = [*request.sources] or [None]
+        extras: list[dict[str, Any]] = ([{"scene": scene, "source": s} for s in srcs]
+                                        if name == "ingest" else [{"scene": scene}])
         options = RunOptions(input_run=input_run, overrides=tuple(request.overrides))
         log.info(f"===== 流程 {i}/{len(steps)}：{name}（{info.title}）"
-                 + (f"，輸入 {info.upstream} {input_run}" if input_run else "") + " =====")
+                 + (f"，輸入 {info.upstream} {input_run}" if input_run else "")
+                 + (f"，{len(extras)} 個來源" if len(extras) > 1 else "") + " =====")
         rec.step_begin(name, input_run)
         created: list[Path] = []
 
@@ -197,7 +221,14 @@ def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, reques
 
         t = time.monotonic()
         try:
-            code = execute_step(step, paths, scene, options, cfg, args, request.verbose, on_start=on_start)
+            code = ExitCode.OK
+            for k, extra in enumerate(extras, 1):
+                if len(extras) > 1:
+                    log.info(f"----- {name} 來源 {k}/{len(extras)}：{extra['source']} -----")
+                code = execute_step(step, paths, scene, options, cfg, default_args(step, **extra), request.verbose,
+                                    on_start=on_start)
+                if code != ExitCode.OK:
+                    break
         except KeyboardInterrupt:
             rec.step_end(name, "interrupted", int(ExitCode.INTERRUPTED), time.monotonic() - t)
             raise
@@ -213,11 +244,11 @@ def _execute(paths: ProjectPaths, rec: PipelineRecord, cfg: LoadedConfig, reques
         dt = time.monotonic() - t
         if code == ExitCode.OK:
             rec.step_end(name, "passed", int(code), dt)
-            produced[name] = created[0].name
+            produced[name] = ",".join(p.name for p in created)     # 多個來源的 ingest：逗號連接（M6d）
             continue
-        failed = failed_check_names(created[0]) if created else []
+        failed = failed_check_names(created[-1]) if created else []
         rec.step_end(name, "failed", int(code), dt, failed_checks=failed)
-        run = created[0].name if created else "<run>"
+        run = created[-1].name if created else "<run>"
         rec.warn(f"{name} 未通過門檻：{'、'.join(failed) or '（見 checks.json）'}；流程停止，後面的步驟沒有執行。")
         log.warning(f"看過數據後要採用：gs3d runs adopt --scene {scene} --step {name} {run}")
         log.warning(f"再接續流程：gs3d pipeline run --scene {scene} --resume（不採用時，接續會重跑 {name}）")
@@ -277,7 +308,8 @@ def run_pipeline(paths: ProjectPaths, request: PipelineRequest, *, registry: Reg
         return PipelineOutcome(ExitCode.ERROR, "error", plan)
     if dry_run:
         return PipelineOutcome(ExitCode.OK, "dry_run", plan)
-    req = replace(request, source=str(plan.source)) if plan.source is not None else request
+    req = (replace(request, source=str(plan.sources[0]), extra_sources=tuple(str(p) for p in plan.sources[1:]))
+           if plan.sources else request)
     lock, stale = PipelineLock.acquire(paths, request.scene)
     try:
         rec = PipelineRecord.create(paths, scene=request.scene, request=req.to_record(), steps=plan.steps,
@@ -290,14 +322,20 @@ def run_pipeline(paths: ProjectPaths, request: PipelineRequest, *, registry: Reg
 
 
 def completed_steps(paths: ProjectPaths, scene: str, data: Mapping[str, Any]) -> tuple[dict[str, str], list[str]]:
-    """接續：（已完成的步驟 → run, 要執行的步驟）。已完成 = 紀錄中該步的 run 目前是 latest，從頭連續判斷。"""
+    """接續：（已完成的步驟 → run, 要執行的步驟）。已完成 = 紀錄中該步的 run 目前是 latest，從頭連續判斷。
+
+    一步有多個 run（M6d：多個來源的 ingest，逗號連接）時：每個 run 都還在、且最後一個是 latest 才算完成。
+    """
     done: dict[str, str] = {}
     steps = [str(s) for s in data.get("steps", [])]
     results = data.get("results", {})
     for i, s in enumerate(steps):
         r = results.get(s) if isinstance(results, dict) else None
         run = r.get("run") if isinstance(r, dict) else None
-        if not run or read_latest(step_dir(paths.runs_dir, s, scene)) != run:
+        names = [x for x in str(run or "").split(",") if x]
+        sdir = step_dir(paths.runs_dir, s, scene)
+        if (not names or read_latest(sdir) != names[-1]
+                or (len(names) > 1 and not all((sdir / x).is_dir() for x in names))):
             return done, steps[i:]
         done[s] = str(run)
     return done, []

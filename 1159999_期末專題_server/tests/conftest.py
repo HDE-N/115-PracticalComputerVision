@@ -7,6 +7,7 @@
   的測試（M2）；M3 加上 dense 的參數名稱（dense --dry-run）。
 - cuda：需要 CUDA GPU 的測試（tests/gpu/），沒有 GPU 時跳過。
 - parity_output、PARITY_RUNS：與原資料夾 box_001 結果對照的測試（tests/parity/），只讀原資料夾的 output/。
+- copy_parity_configs：parity 測試複製 configs/ 時，rig.yaml 換成 box_001 拍攝時的標定（2026-12-14 起）。
   子資料夾不另放 conftest.py：測試以 `from conftest import …` 取用共用常數，同名模組會互相覆蓋。
 
 程式來源：
@@ -29,6 +30,15 @@ from gs3d_pipeline.runtime.paths import ENV_ROOT, ENV_WORKSPACE, ProjectPaths
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REAL_CONFIGS = REPO_ROOT / "configs"
+# box_001 拍攝時（對焦 150）的標定。configs/rig.yaml 已換成 2026-12-14 的標定（table_001 起），
+# parity 測試重跑 box_001 時改用這份，和原資料夾比對的內容與門檻不變。
+BOX001_RIG = REAL_CONFIGS / "rig_history" / "rig_20261202.yaml"
+
+
+def copy_parity_configs(dst: Path) -> None:
+    """parity 測試用：複製本專案的 configs/ 到 dst，rig.yaml 換成 box_001 拍攝時的標定（BOX001_RIG）。"""
+    shutil.copytree(REAL_CONFIGS, dst)
+    shutil.copy2(BOX001_RIG, dst / "rig.yaml")
 
 BOARD = {
     "name": "test-board", "dictionary": "DICT_5X5_100", "squares_x": 12, "squares_y": 9,

@@ -9,7 +9,9 @@
     gs3d runs adopt --scene S --step STEP RUN                      （M4）
     gs3d run STEP --scene S [--input-run RUN] [--force-latest] [--no-latest] [--dry-run] [--set KEY=VALUE ...]
     gs3d run ingest --scene S --source <Pi 下載的 session 資料夾>
-    gs3d pipeline run --scene S [--source DIR] [--from STEP] [--to STEP] [--set ...] [--dry-run]   （M4）
+    gs3d run preprocess --scene S --input-run RUN1 --input-run RUN2      （多段錄影合併，M6d）
+    gs3d pipeline run --scene S [--source DIR ...] [--from STEP] [--to STEP] [--set ...] [--dry-run]
+                                                    （M4；--source 可重複，M6d）
     gs3d pipeline run --scene S --resume [RUN] [--dry-run]
     gs3d pipeline status --scene S [--run RUN] [--json]
     gs3d catalog [--scene S] [--json] [--output FILE]
@@ -20,7 +22,7 @@ argparse 預設以 2 表示參數錯誤，會和「未達門檻」混淆，本�
 程式來源：
   ① Python 標準函式庫 argparse、json
   ② --input-run / --force-latest / --no-latest / --set 的意義沿用原資料夾 common/core/step.py
-  ③ 自行撰寫
+  ③ 自行撰寫；M6d（2026-12-15）：--input-run、--source 可重複（多段錄影）
 """
 
 from __future__ import annotations
@@ -180,7 +182,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     if lock is not None:
         print(f"警告：場景 {args.scene} 有流程正在執行（pid {lock.get('pid')}、開始 {lock.get('started')}）；"
               "手動執行可能改變流程讀到的 latest", file=sys.stderr)
-    options = RunOptions(input_run=args.input_run, force_latest=args.force_latest, no_latest=args.no_latest,
+    runs = [args.input_run] if isinstance(args.input_run, str) else list(args.input_run or [])
+    if len(runs) > 1 and args.step != "preprocess":
+        raise InputError(f"--input-run 只有 preprocess 可以指定多個（合併多段錄影，M6d）；{args.step} 只能一個")
+    if any("," in r for r in runs):
+        raise InputError("--input-run 的 run 名稱不能含逗號；多個 run 請重複 --input-run")
+    options = RunOptions(input_run=",".join(runs) or None, force_latest=args.force_latest, no_latest=args.no_latest,
                          overrides=tuple(args.set), dry_run=args.dry_run)
     return int(execute_step(step, paths, args.scene, options, cfg, args, args.verbose))
 
@@ -204,9 +211,10 @@ def cmd_pipeline_run(args: argparse.Namespace) -> int:
             raise InputError(f"--resume 沿用原本流程的範圍與設定，不能再指定 {'、'.join(given)}")
         outcome = resume_pipeline(paths, args.scene, args.resume, verbose=args.verbose, dry_run=args.dry_run)
     else:
+        srcs = [args.source] if isinstance(args.source, str) else list(args.source or [])
         request = PipelineRequest(scene=args.scene, from_step=args.from_step or PIPELINE_ORDER[0],
-                                  to_step=args.to_step or PIPELINE_ORDER[-1], source=args.source,
-                                  overrides=tuple(args.set), verbose=args.verbose)
+                                  to_step=args.to_step or PIPELINE_ORDER[-1], source=srcs[0] if srcs else None,
+                                  extra_sources=tuple(srcs[1:]), overrides=tuple(args.set), verbose=args.verbose)
         outcome = run_pipeline(paths, request, dry_run=args.dry_run)
     # 實際執行時計劃與結果已由流程的 log 印出；只有 dry-run 與開始前檢查失敗時在這裡印
     if outcome.state == "dry_run" or not outcome.plan.ok:
@@ -323,7 +331,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run", help="執行一個步驟")
     p.add_argument("step", choices=STEP_NAMES, metavar="STEP", help="步驟：" + "、".join(STEP_NAMES))
     p.add_argument("--scene", required=True)
-    p.add_argument("--input-run", help="主要上游的 run（名稱或路徑；預設讀 latest.txt）")
+    p.add_argument("--input-run", action="append",
+                   help="主要上游的 run（名稱或路徑；預設讀 latest.txt）；preprocess 可重複，合併多段錄影（M6d）")
     p.add_argument("--force-latest", action="store_true", help="未通過門檻也更新 latest.txt（結束碼 0）")
     p.add_argument("--no-latest", action="store_true", help="通過門檻也不更新 latest.txt（結束碼照常 0 / 2）")
     p.add_argument("--dry-run", action="store_true",
@@ -339,7 +348,9 @@ def build_parser() -> argparse.ArgumentParser:
                                                                        metavar="子指令")
     p = pp.add_parser("run", help="依序執行 " + " → ".join(PIPELINE_ORDER) + "，未達門檻即停止")
     p.add_argument("--scene", required=True)
-    p.add_argument("--source", help="ingest 的來源：Pi 下載的 session 資料夾（範圍包含 ingest 時必填）")
+    p.add_argument("--source", action="append",
+                   help="ingest 的來源：Pi 下載的 session 資料夾（範圍包含 ingest 時必填）；"
+                        "可重複，多段錄影各 ingest 一次後由 preprocess 合併（M6d）")
     p.add_argument("--from", dest="from_step", choices=PIPELINE_ORDER, help="從這一步開始（前面的步驟讀 latest）")
     p.add_argument("--to", dest="to_step", choices=PIPELINE_ORDER, help="執行到這一步為止")
     p.add_argument("--resume", nargs="?", const="latest", default=None, metavar="RUN",

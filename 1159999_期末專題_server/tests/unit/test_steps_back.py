@@ -9,7 +9,7 @@
 
 程式來源：
   ① pytest；NumPy；OpenCV（cv2.imencode 產生合成影像）
-  ③ 自行撰寫
+  ③ 自行撰寫；M6d（2026-12-15）：多段錄影各段各自整段留出
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import pytest
 
 from conftest import BOARD, REPO_ROOT, SCENE
 from gs3d_pipeline.cli import main
+from gs3d_pipeline.config.schema import VideoHoldoutParams
 from gs3d_pipeline.core.colmap_model import Camera, Image, Model, Point3D, read_model_bin, write_model, write_model_bin
 from gs3d_pipeline.core.gs_ply import SH_C0, Gaussians, read_ply, write_ply
 from gs3d_pipeline.core.image_table import INPUT_TABLE, ImageRow, save_table
@@ -42,6 +43,7 @@ from gs3d_pipeline.runtime.run import read_latest, set_latest
 from gs3d_pipeline.steps import _runs
 from gs3d_pipeline.steps import evaluate as EV
 from gs3d_pipeline.steps import export as EX
+from gs3d_pipeline.steps.train import session_offsets, session_windows
 
 W, H = 32, 24
 N_IMG = 16                                  # 2 台相機 × 8 組 → test_every 8 → 2 張測試影像
@@ -367,13 +369,21 @@ def test_train_checkpoint_fallback(project: ProjectPaths, fake_gsplat: Path, mon
 
 
 # ---------------------------------------------------------------- train 錄影模式（M6b：整段留出、步數）
-def _video_align_run(project: ProjectPaths, n_frames: int = 100, name: str = "run_20261213_090000") -> Path:
+def _video_align_run(project: ProjectPaths, n_frames: int = 100, name: str = "run_20261213_090000",
+                     split: int | None = None, gap_s: float = 600.0) -> Path:
     """錄影的 align 輸出：2 台 × n_frames 張，每 0.5 秒 1 張（cam1 晚 3 ms），檔名 cam<i>/<毫秒>.jpg；
     input_images.csv 有 t_s；部分 3D 點的軌跡指向影像（檢查訓練資料夾的模型篩選）。
 
     預設 100 張（0–49.5 秒）：測試段 [15, 16)、[45, 46) → 測試 8 張；前後 0.5 秒 8 張；訓練 184 張
     → m = 23、test_every 24、挑掉 0 張，訓練資料夾 192 張。
+    split（M6d）：第 split 張起是第 2 段錄影（session s2），時間往後 gap_s 秒；stats 的 sessions 記各段位移。
     """
+    def shift(i: int) -> float:
+        return gap_s if split is not None and i >= split else 0.0
+
+    def sess(i: int) -> str | None:
+        return None if split is None else ("s2" if i >= split else "s1")
+
     run = _sdir(project, "align") / name
     img_dir = run / "dataset" / "images"
     img_dir.mkdir(parents=True)
@@ -383,14 +393,14 @@ def _video_align_run(project: ProjectPaths, n_frames: int = 100, name: str = "ru
     rows: list[ImageRow] = []
     for i in range(n_frames):
         for c in (0, 1):
-            ms = 500 * i + 3 * c
+            ms = 500 * i + 3 * c + round(shift(i) * 1000)
             name_k = f"cam{c}/{ms:09d}.jpg"
             ok, buf = cv2.imencode(".jpg", rng.integers(0, 256, (H, W, 3), dtype=np.uint8))
             assert ok
             (img_dir / f"cam{c}__{ms:09d}.jpg").write_bytes(buf.tobytes())
             iid = len(images) + 1
             images[iid] = Image(iid, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, -0.2, 0.6]), 1, name_k)
-            rows.append(ImageRow(name_k, c, ms / 1000, segment=1, frame=i))
+            rows.append(ImageRow(name_k, c, ms / 1000, segment=1, frame=i, session=sess(i)))
     points = {i + 1: Point3D(i + 1, p, np.array([128, 128, 128]), 0.5, [(1 + 2 * i, 0), (2 + 2 * i, 0)])
               for i, p in enumerate(rng.uniform(-0.1, 0.1, (50, 3)))}
     model = Model(cams, images, points)
@@ -400,8 +410,12 @@ def _video_align_run(project: ProjectPaths, n_frames: int = 100, name: str = "ru
     write_model(model, run / "sparse_aligned")
     save_table(run / INPUT_TABLE, rows)
     _write_json(run / "alignment.json", {"mode": "none", "s": 1.0})
-    _finish_run(run, {"input_run": "run_20261213_080000", "dataset_dir": "dataset", "sparse_aligned": "sparse_aligned",
-                      "mode": "none"})
+    stats: dict[str, Any] = {"input_run": "run_20261213_080000", "dataset_dir": "dataset",
+                             "sparse_aligned": "sparse_aligned", "mode": "none"}
+    if split is not None:
+        stats["sessions"] = [{"session": "s1", "n_images": 2 * split, "offset_s": 0.0},
+                             {"session": "s2", "n_images": 2 * (n_frames - split), "offset_s": split * 0.5 + gap_s}]
+    _finish_run(run, stats)
     set_latest(run.parent, run)
     return run
 
@@ -434,6 +448,43 @@ def test_train_video_holdout_dry_run(project: ProjectPaths, fake_gsplat: Path,
     assert all(int(t[0]) in m.images for p in m.points.values() for t in p.track) and len(m.points) == 50
     # 下游（cleanup、export…）依清單取測試視角
     assert [v.name for v in _runs.views_of_train(run, align)[0]] == tests
+
+
+def test_train_video_holdout_per_session(project: ProjectPaths, fake_gsplat: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """多段錄影（M6d）：每段各自從該段的開始（align stats 的 sessions[].offset_s）起算測試段。
+
+    s1：0–24.5 秒 → [15, 16)；s2：625–649.5 秒（位移 625）→ [640, 641)。
+    若照 M6d 之前從 0 起算，第 2 段的測試段會是 [645, 646)。張數與單段的例子相同（8 / 8 / 184）。
+    """
+    _video_align_run(project, split=50, gap_s=600.0)
+    _gpu(monkeypatch, ok=False)
+    assert main(_train_args(project, fake_gsplat, "--dry-run")) == 0
+    run = _last_run(project, "train")
+    ho = read_json(run / "stats.json")["holdout"]
+    assert ho["applied"] and (ho["n_windows"], ho["n_test"], ho["n_guard"], ho["n_train"]) == (2, 8, 8, 184)
+    assert ho["windows"] == [[15.0, 16.0], [640.0, 641.0]]
+    assert ho["sessions"] == [{"session": "s1", "start_s": 0.0, "end_s": 24.503, "n_windows": 1},
+                              {"session": "s2", "start_s": 625.0, "end_s": 649.503, "n_windows": 1}]
+    tests = _runs.read_test_list(run)
+    assert tests is not None and len(tests) == 8
+    assert all(15.0 <= int(n[5:14]) / 1000 < 16.0 or 640.0 <= int(n[5:14]) / 1000 < 641.0 for n in tests)
+
+
+def test_train_session_windows_fallback() -> None:
+    """session_windows（M6d）：沒有位移紀錄時，多段用該段最早影格、單段用 0（同 M6d 之前）。"""
+    HP = VideoHoldoutParams(every_s=30, length_s=1, offset_s=15, guard_s=0.5)
+    imgs = [(f"a{i}", i * 0.5) for i in range(100)] + [(f"b{i}", 700 + i * 0.5) for i in range(100)]
+    of = {n: n[0] for n, _t in imgs}
+    w, per = session_windows(imgs, of, {}, HP)
+    assert w == [(15, 16), (45, 46), (715, 716), (745, 746)] and [d["start_s"] for d in per] == [0.0, 700.0]
+    w, _ = session_windows(imgs, of, {"a": 0.0, "b": 690.0}, HP)
+    assert w == [(15, 16), (45, 46), (705, 706), (735, 736)]
+    one = [(f"a{i}", 2 + i * 0.5) for i in range(100)]                 # 單段：從 0 起算（不是第一張影格）
+    w, per = session_windows(one, {}, {}, HP)
+    assert w == [(15, 16), (45, 46)] and per == [{"session": "", "start_s": 0.0, "end_s": 51.5, "n_windows": 2}]
+    assert session_offsets({"sessions": [{"session": "s1", "offset_s": 0}, {"session": "s2"}, "x"]}) == {"s1": 0.0}
+    assert session_offsets({}) == {}
 
 
 def test_train_video_runs_and_time_warn_only(project: ProjectPaths, fake_gsplat: Path,

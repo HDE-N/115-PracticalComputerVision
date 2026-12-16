@@ -46,6 +46,9 @@ stats.json 的鍵：
   畫在 `align_check.jpg`。桌面點不足時只警告（align 照常輸出，之後用到 crop 的步驟會停止），檢查圖不畫框。
   手填方框時沒有這兩個鍵（stats 與原版相同）。
 - （錄影模式，M6b）`baseline_pairs, baseline_pair_dt_ms_median`：相機間距尺度檢查用的跨相機影像對數與時間差中位數。
+- （錄影，M6d）`sessions`：`[{session, n_images, offset_s}]`，各段在模型中的影像數（只列出）；
+  `offset_s` 從 sfm stats 帶過來，train 用它切各段的整段留出。單段時也有（一筆）。
+  相機間距的影像對要求兩台時間差 ≤ 5 ms，不會跨段。
 
 相機間距尺度檢查用的影像對（`core/image_table.view_pairs`）：
 - 照片：同一組的 cam0 與 cam{i}（同原版）。

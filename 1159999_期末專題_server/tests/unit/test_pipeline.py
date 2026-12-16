@@ -9,7 +9,7 @@
 
 程式來源：
   ① pytest；Python 標準函式庫 json、socket、subprocess、sys
-  ③ 自行撰寫
+  ③ 自行撰寫；M6d（2026-12-15）：多個 --source（每個各 ingest、preprocess 合併、接續）
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import json
 import socket
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,11 @@ class Fake:
 
     def _make(self, name: str) -> StepDef:
         def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
-            up = ctx.upstream().name if step_info(name).upstream else None
+            up = None
+            if name == "preprocess":                 # 同真的 preprocess：多個 ingest run（M6d）
+                up = ",".join(p.name for p in ctx.upstreams())
+            elif step_info(name).upstream:
+                up = ctx.upstream().name
             self.calls.append((name, ctx.options.input_run, up))
             seq = self.behavior.get(name, [])
             act = seq.pop(0) if seq else "pass"
@@ -321,6 +326,73 @@ def test_config_change_warns_on_resume(project: ProjectPaths, session: Path) -> 
     assert any("設定雜湊不同" in w for w in warns)
     att = read_json(first.record_dir / R.PIPELINE_FILE)["attempts"]
     assert att[0]["config_hash"] != att[1]["config_hash"]
+
+
+# ---------------------------------------------------------------- 多個 --source（M6d）
+@pytest.fixture
+def session2(tmp_path: Path) -> Path:
+    d = tmp_path / "session2"
+    d.mkdir()
+    (d / "session.json").write_text("{}", encoding="utf-8")
+    return d
+
+
+def test_multi_source_ingests_each_then_preprocess_merges(project: ProjectPaths, session: Path,
+                                                          session2: Path) -> None:
+    fake = Fake()
+    req = _req(session, extra_sources=(str(session2),), to_step="sfm")
+    out = run_pipeline(project, req, registry=fake.registry, check_tools=False, dry_run=True)
+    assert out.plan.inputs["preprocess"] == "ingest：本次產生的 2 個 run（合併多段錄影）"
+    assert str(session.resolve()) in out.plan.inputs["ingest"] and str(session2.resolve()) in out.plan.inputs["ingest"]
+
+    out = run_pipeline(project, req, registry=fake.registry, check_tools=False)
+    assert out.code == ExitCode.OK and fake.names() == ["ingest", "ingest", "preprocess", "sfm"]
+    data = read_json(out.record_dir / R.PIPELINE_FILE)
+    assert data["request"]["source"] == str(session.resolve())
+    assert data["request"]["sources"] == [str(session.resolve()), str(session2.resolve())]
+    runs = data["results"]["ingest"]["run"].split(",")
+    assert len(runs) == 2 and _latest_name(project, "ingest") == runs[1]
+    sdir = step_dir(project.runs_dir, "ingest", SCENE)
+    assert [read_json(sdir / r / "stats.json")["source"] for r in runs] == [str(session.resolve()),
+                                                                           str(session2.resolve())]
+    assert fake.calls[2][1:] == (",".join(runs), ",".join(runs))          # preprocess 讀兩個 ingest run
+    assert fake.calls[3][1] == data["results"]["preprocess"]["run"]
+    assert PipelineRequest.from_record(SCENE, data["request"]) == replace(req, source=str(session.resolve()),
+                                                                          extra_sources=(str(session2.resolve()),))
+    done, todo = completed_steps(project, SCENE, data)
+    assert list(done) == ["ingest", "preprocess", "sfm"] and todo == []
+    set_latest(sdir, sdir / runs[0])                                     # 最後一個不是 latest → ingest 要重跑
+    assert completed_steps(project, SCENE, data)[1][0] == "ingest"
+    # 只有一個 --source 時紀錄沒有 sources（同 M6d 之前）
+    assert "sources" not in _req(session).to_record()
+
+
+def test_multi_source_second_ingest_fails_then_resume(project: ProjectPaths, session: Path, session2: Path) -> None:
+    fake = Fake({"ingest": ["pass", "fail"]})
+    out = run_pipeline(project, _req(session, extra_sources=(str(session2),), to_step="preprocess"),
+                       registry=fake.registry, check_tools=False)
+    assert (out.code, out.state) == (ExitCode.CHECK_FAILED, "failed") and fake.names() == ["ingest", "ingest"]
+    ing = read_json(out.record_dir / R.PIPELINE_FILE)["results"]["ingest"]
+    assert ing["status"] == "failed" and len(ing["run"].split(",")) == 2 and ing["failed_checks"] == ["測試檢查"]
+    fake.calls.clear()
+    out = _resume(project, fake)                                         # 兩個來源都重新 ingest
+    assert out.code == ExitCode.OK and fake.names() == ["ingest", "ingest", "preprocess"]
+
+
+def test_multi_source_plan_problems(project: ProjectPaths, session: Path, session2: Path) -> None:
+    fake = Fake()
+    out = _run(project, fake, session, extra_sources=(str(session),))
+    assert any("重複" in p for p in out.plan.problems)
+    out = _run(project, fake, session, extra_sources=(str(session2),), from_step="preprocess")
+    assert any("--input-run" in p for p in out.plan.problems) and fake.calls == []
+
+
+def test_cli_multi_input_run_only_for_preprocess(project: ProjectPaths, capsys: pytest.CaptureFixture[str]) -> None:
+    g = ["--root", str(project.root), "--workspace", str(project.workspace)]
+    assert main([*g, "run", "align", "--scene", SCENE, "--input-run", "a", "--input-run", "b"]) == 1
+    assert "只有 preprocess" in capsys.readouterr().err
+    assert main([*g, "run", "preprocess", "--scene", SCENE, "--input-run", "a,b"]) == 1
+    assert "逗號" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- 鎖

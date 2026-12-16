@@ -41,7 +41,7 @@ from typing import Any
 
 import pytest
 
-from conftest import PARITY_RUNS, REAL_CONFIGS, REPO_ROOT
+from conftest import PARITY_RUNS, REPO_ROOT, copy_parity_configs
 from gs3d_pipeline.adapters.gsplat import check_help, plan_training
 from gs3d_pipeline.cli import main
 from gs3d_pipeline.config.loader import load_config
@@ -146,7 +146,7 @@ def _csv_rows(path: Path) -> list[dict[str, str]]:
 def project(tmp_path: Path) -> ProjectPaths:
     """本專案 configs/ 與 web/index.html 的副本 + tmp 工作區（每個測試各自一份，latest.txt 互不影響）。"""
     root = tmp_path / "proj"
-    shutil.copytree(REAL_CONFIGS, root / "configs")
+    copy_parity_configs(root / "configs")          # rig.yaml = box_001 拍攝時的標定
     (root / "web").mkdir()
     shutil.copy2(REPO_ROOT / "web" / "index.html", root / "web" / "index.html")
     (root / "pyproject.toml").write_text("[project]\nname = 'test'\n", encoding="utf-8")
