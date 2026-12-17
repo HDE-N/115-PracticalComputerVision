@@ -4,7 +4,16 @@
 
 ## [未發布]
 
-### 新增（P3：片段錄影，2026-12-13，伺服器檢查通過，待 Pi 實機驗收）
+### 變更（設定檔同步，2026-12-17）
+- `config/pi.yaml`、`config/rig.yaml` 換成 Pi 上 2026-12-14 標定後的版本（cam1 對焦 140 → 145；object 標定 2026-12-14，
+  基線 371.0 mm）。換之前在 Pi 上用 sha256sum 確認，與伺服器 `workspace/incoming/pi_config/` 的副本位元組相同。
+- README：同步設定檔前要先比對 sha256；更正「伺服器的 rig.yaml 目前不換」（伺服器已換上新標定）。
+- 測試：`pi_yaml` fixture 的 rig.yaml 改用固定的 `tests/fixtures/rig_focus150.yaml`（換之前的 config/rig.yaml 原文，
+  對焦 150 / 150），不再複製 config/rig.yaml；`test_calib_flow`、`test_photo.py` 的兩個測試（`test_session_files`、
+  `test_retake_reasons`）的對焦改和 pi.yaml 的值比對，不寫死 140。
+  檢查內容不變，只是讓「對焦不一致」的測試不受之後重新標定影響。
+
+### 新增（P3：片段錄影，2026-12-13；2026-12-14 Pi 實機驗收通過）
 - 網頁「錄影」區：開始 / 停止，顯示片段、fps、掉幀、剩餘空間與可錄分鐘數、溫度、電壓、警告。
 - 錄影格式（PLAN.md 第 8.3 節）：`video/<場景>/<session>/seg_xxxx/{cam<i>.mjpeg, cam<i>.csv, segment.json, SHA256SUMS}`。
   - 原始 MJPEG 相接；CSV 欄位 `frame,t_ns,t_read_ns,offset,bytes`。
@@ -25,9 +34,10 @@
     pytest 111 通過、1 失敗（`test_segments_index_and_files`：測試在 6.0 秒按停止，屬於第 4 段，
     程式依規則建立了空的第 4 段；測試的停止時間改成 5.5 秒，程式不改）。
   - 重跑：ruff 全過、pytest 112 通過。
-- Pi 實機驗收（PLAN.md 第 8.7 節）：待做。
+- Pi 實機驗收（PLAN.md 第 8.7 節）：2026-12-14 使用者決定通過（2 段各約 4 分鐘：fps 29.84、掉幀 0、最高 73°C、
+  時鐘 v4l2_buffer）；連續 10 分鐘的溫度待日後確認。
 
-### 新增（P2：標定、重新標定，2026-12-13，撰寫中）
+### 新增（P2：標定、重新標定，2026-12-13；2026-12-14 Pi 實機驗收通過：內參 RMS 0.33 / 0.32 px、外參 0.86 px、基線 371.0 vs 實測 370.0 mm）
 - 網頁「標定」區：
   - 拍 ChArUco，每組顯示角點數；
   - 背景執行標定（移植原資料夾 `pi_calib.py`，計算方式不變）；

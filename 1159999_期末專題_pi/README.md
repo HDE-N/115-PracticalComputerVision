@@ -7,8 +7,8 @@
 |------|------|------|
 | P0 | 骨架、單一串流、狀態列、相機設定、自動調整 | 驗收通過（2026-12-13，Pi 4 實機） |
 | P1 | 拍照、檔案管理 | 驗收通過（2026-12-13，Pi 4 實機；伺服器 ingest 延後到第一次實際傳輸） |
-| P2 | 標定、重新標定、寫入 rig.yaml | 伺服器檢查通過（2026-12-13，ruff 全過、pytest 93 通過）；Pi 實機標定等使用者可以標定時再做 |
-| P3 | 片段錄影（每段最多 1 分鐘） | 伺服器檢查通過（2026-12-13，ruff 全過、pytest 112 通過）；待 Pi 實機驗收（PLAN.md 第 8.7 節） |
+| P2 | 標定、重新標定、寫入 rig.yaml | 驗收通過（2026-12-14 Pi 實機：內參 RMS 0.33 / 0.32 px、外參 0.86 px、基線誤差 0.27%） |
+| P3 | 片段錄影（每段最多 1 分鐘） | 驗收通過（2026-12-14 Pi 實機：2 段各約 4 分鐘，fps 29.84、掉幀 0、最高 73°C；連續 10 分鐘待日後確認） |
 
 ## 安裝（Pi，conda 環境 `rig`）
 
@@ -142,7 +142,9 @@ notes.txt、session_summary.json
 （只能接續目前設定檔的標定 session）。
 
 Pi 上寫入的 `config/rig.yaml`（與自動調整寫入的 `config/pi.yaml`）要回到倉庫時，在伺服器用網頁顯示的 scp 指令拿回來，再 commit；
-之後 Pi 上執行 `git checkout -- config/` 再 `git pull`。伺服器的 `configs/rig.yaml` 目前不換（M6 再規劃）。
+之後 Pi 上執行 `git checkout -- config/` 再 `git pull`（先在 Pi 上用 `sha256sum` 確認倉庫裡的版本和 Pi 上的相同，否則會蓋掉新的標定）。
+伺服器的 `configs/rig.yaml` 要另外換（2026-12-14 的 object 標定已換上）。
+2026-12-17：倉庫的 `config/pi.yaml`、`config/rig.yaml` 已更新成 Pi 上 2026-12-14 標定後的版本（sha256 與 Pi 相同）。
 
 ## 設定檔
 
