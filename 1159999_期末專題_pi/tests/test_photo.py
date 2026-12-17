@@ -86,6 +86,11 @@ def _apply(cfg: dict[str, Any], cams: list[FakeCamera], profile: str = "object")
         c.set_controls(wanted_controls(cfg, profile, c.cam_id))
 
 
+def _focus(cfg: dict[str, Any]) -> dict[str, int]:
+    """pi.yaml 的 object 對焦值（實機標定後會變，不寫死；2026-12-17）。"""
+    return {f"cam{i}": wanted_controls(cfg, "object", i)["focus_absolute"] for i in (0, 1)}
+
+
 def _start(cfg: dict[str, Any], cams: list[FakeCamera], thr: list[int] | None = None,
            scene: str = "box_test") -> PhotoSession:
     _apply(cfg, cams)
@@ -115,7 +120,7 @@ def test_session_files(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None
     for g in ("group_00001", "group_00002", "group_00003"):
         gj = json.loads((d / g / "group.json").read_text(encoding="utf-8"))
         assert gj["group"] == g and gj["retake"] is False and gj["retake_reasons"] == []
-        assert gj["focus_readback"] == {"cam0": 130, "cam1": 140}
+        assert gj["focus_readback"] == _focus(cfg)
         assert gj["throttled"] == 0 and gj["temp_c"] == 45.0
         for fr in gj["frames"]:
             assert (d / g / fr["file"]).stat().st_size == fr["bytes"] and fr["raw_mjpeg"] is True
@@ -140,7 +145,7 @@ def test_retake_reasons(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> Non
     assert r["retake"] and any("對焦" in x and "cam0 讀回 131" in x for x in r["reasons"])
     assert s.info()["groups_retake"] == 2 and s.info()["groups_ok"] == 0
     gj = json.loads((s.session_dir / "group_00002" / "group.json").read_text(encoding="utf-8"))
-    assert gj["retake"] is True and gj["focus_wanted"] == {"cam0": 130, "cam1": 140}
+    assert gj["retake"] is True and gj["focus_wanted"] == _focus(cfg)
 
 
 def test_undervoltage_stops(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:

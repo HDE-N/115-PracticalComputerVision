@@ -148,12 +148,17 @@ def fake_cams() -> list[FakeCamera]:
 
 @pytest.fixture
 def pi_yaml(tmp_path: Path) -> Path:
-    """config/ 的副本（pi.yaml 與標定用的 board.yaml、calib.yaml、rig.yaml；寫入測試用）。"""
+    """config/ 的副本（pi.yaml 與標定用的 board.yaml、calib.yaml；寫入測試用）。
+
+    rig.yaml 用固定的測試檔 tests/fixtures/rig_focus150.yaml（舊標定，對焦 150 / 150），
+    不用 config/rig.yaml：實機重新標定後它的對焦值會變，「對焦不一致」的測試就會失效（2026-12-17）。
+    """
     dst = tmp_path / "config" / "pi.yaml"
     dst.parent.mkdir()
     shutil.copy2(DEFAULT_CONFIG, dst)
-    for name in ("board.yaml", "calib.yaml", "rig.yaml"):
+    for name in ("board.yaml", "calib.yaml"):
         shutil.copy2(DEFAULT_CONFIG.parent / name, dst.parent / name)
+    shutil.copy2(PROJECT_DIR / "tests" / "fixtures" / "rig_focus150.yaml", dst.parent / "rig.yaml")
     return dst
 
 

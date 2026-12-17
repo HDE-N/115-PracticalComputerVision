@@ -270,7 +270,8 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     backups = list((pi_yaml.parent / "rig_history").iterdir())
     assert len(backups) == 1 and backups[0].read_bytes() == before and Path(r["backup"]).name == backups[0].name
     prof = load_yaml(rig_yaml)["profiles"]["object"]
-    assert prof["cameras"][0]["focus_absolute"] == 130 and prof["cameras"][1]["focus_absolute"] == 140
+    want = {i: wanted_controls(cfg, "object", i)["focus_absolute"] for i in (0, 1)}  # pi.yaml 的值（實機標定後會變）
+    assert prof["cameras"][0]["focus_absolute"] == want[0] and prof["cameras"][1]["focus_absolute"] == want[1]
     assert prof["image_size"] == [1280, 960] and prof["source"]["session"] == str(sdir)
     st = client.get("/api/status").get_json()
     assert st["rig"]["state"] == "ok" and st["calib"]["saved"] is True
