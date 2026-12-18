@@ -4,6 +4,18 @@
 
 ## [未發布]
 
+### 新增（P4：B0397 評估工具，2026-12-18；待伺服器檢查與 Pi 實機執行）
+- `tools/`（新，和 pi_rig 網頁無關；系統 Python 執行，因為 picamera2 只在系統 Python）：
+  - `b0397_preview.py`：即時預覽（埠 8001）。切換 4 合 1 / 單顆 RX0–RX3、1:1 放大，
+    顯示每格清晰度與最高值、亮度、過曝、曝光、增益、溫度。用於手動對焦。
+  - `b0397_bench.py`：fps / 解析度測試。4 種設定 × 3 種編碼器，記錄感光元件 fps、掉幀、存檔 fps、
+    每張大小、CPU、溫度、曝光與增益；可加手動曝光，檢查是否鎖住。
+  - `b0397_lib.py`：共用計算（不依賴 picamera2）。
+- 測試：`tests/test_b0397_tools.py`（新）。
+- `pyproject.toml`：ruff 的 src 與 isort 加入 `tools`。
+- PLAN.md 第 9 節：B0397 的實測事實、兩個工具、相機方向的處理計劃（待使用者同意）。
+- CLAUDE.md 第 2 節：加系統版本與 B0397 的事實。README：使用方式。
+
 ### 變更（設定檔同步，2026-12-17）
 - `config/pi.yaml`、`config/rig.yaml` 換成 Pi 上 2026-12-14 標定後的版本（cam1 對焦 140 → 145；object 標定 2026-12-14，
   基線 371.0 mm）。換之前在 Pi 上用 sha256sum 確認，與伺服器 `workspace/incoming/pi_config/` 的副本位元組相同。

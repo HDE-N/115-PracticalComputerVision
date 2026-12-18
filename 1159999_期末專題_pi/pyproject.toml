@@ -11,7 +11,7 @@ dependencies = ["numpy", "opencv-python-headless", "PyYAML", "Flask>=3.0"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
-src = ["pi_rig", "tests"]
+src = ["pi_rig", "tools", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH"]
@@ -21,7 +21,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["pi_rig"]
+known-first-party = ["pi_rig", "tools"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

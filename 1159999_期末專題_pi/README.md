@@ -9,6 +9,7 @@
 | P1 | 拍照、檔案管理 | 驗收通過（2026-12-13，Pi 4 實機；伺服器 ingest 延後到第一次實際傳輸） |
 | P2 | 標定、重新標定、寫入 rig.yaml | 驗收通過（2026-12-14 Pi 實機：內參 RMS 0.33 / 0.32 px、外參 0.86 px、基線誤差 0.27%） |
 | P3 | 片段錄影（每段最多 1 分鐘） | 驗收通過（2026-12-14 Pi 實機：2 段各約 4 分鐘，fps 29.84、掉幀 0、最高 73°C；連續 10 分鐘待日後確認） |
+| P4 | B0397 四鏡頭相機的評估工具（即時預覽對焦、fps / 解析度測試；PLAN.md 第 9 節） | 工具完成，待 Pi 實機執行 |
 
 ## 安裝（Pi，conda 環境 `rig`）
 
@@ -146,6 +147,36 @@ Pi 上寫入的 `config/rig.yaml`（與自動調整寫入的 `config/pi.yaml`）
 伺服器的 `configs/rig.yaml` 要另外換（2026-12-14 的 object 標定已換上）。
 2026-12-17：倉庫的 `config/pi.yaml`、`config/rig.yaml` 已更新成 Pi 上 2026-12-14 標定後的版本（sha256 與 Pi 相同）。
 
+## B0397 評估工具（`tools/`，PLAN.md 第 9 節）
+
+Arducam B0397（4 顆 IMX477 + Camarray HAT）用的獨立工具，和 pi_rig 網頁無關。
+
+**注意**：
+- picamera2 只裝在**系統 Python**，執行前要 `conda deactivate`，用 `python3`。
+- HAT 的 **4 個座都要接相機**才會輸出影像，就算只用其中 2 顆。
+- HAT 用 Type-C 另外供電；接排線前要斷電。
+
+```bash
+conda deactivate
+cd 1159999_期末專題_pi
+python3 -m tools.b0397_preview                 # 即時預覽：筆電開 http://<Pi IP>:8001，Ctrl+C 結束
+python3 -m tools.b0397_bench                   # fps / 解析度測試：約 6 分鐘，結果在 /mnt/ssd/3dgs_capture/bench/
+python3 -m tools.b0397_bench --exposure-us 10000 --gain 2    # 加上手動曝光，檢查是否鎖住
+```
+
+**即時預覽（對焦）**：
+- 上方按鈕切換「4 合 1」或單顆 RX0–RX3（切換時相機重新啟動約 1 秒）。
+- 「放大」以某一格的中心裁切成 1:1 像素。
+- 轉鏡頭時看表格的「清晰度」：越大越清楚，「最高」記錄到目前為止的最大值；轉到最高值附近停住。換一顆前按「清除最高值」。
+- 4 合 1 的格子位置：0 左上、1 右上、2 左下、3 右下；對應哪個 RX 座，用單顆畫面確認。
+
+**fps / 解析度測試**：
+- 4 種設定（full、top、half、binned）× 3 種編碼器（none、jpeg、mjpeg），每項 20 秒。
+- 每項記錄：感光元件 fps、掉幀、實際存檔 fps、每張大小、CPU、溫度、曝光與增益。
+- 結果在 `bench_<時間>/summary.md`（表格）、`results.json`、`samples/`（每項第一張）。
+- 只跑部分項目：`--configs full,top --encoders jpeg`。
+- 結束時 HAT 會改回 4 合 1。
+
 ## 設定檔
 
 | 檔案 | 內容 |
@@ -180,4 +211,5 @@ python -m pytest
 | `pi_rig/photo.py` | 原資料夾 `common/pi_common.py`（pick_synchronized；只改 lambda 的變數綁定，測試對照原版結果相同）與 `S5/capture_rig.py`（拍一組、待重拍判斷、session 檔案格式） |
 | `pi_rig/recorder.py` | 自行撰寫（原資料夾沒有錄影程式；保存原始 MJPEG 的規則來自原資料夾 `REFACTOR_PLAN.md` 第 4 節） |
 | `pi_rig/stream.py`、`storage.py`、`files.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`；拍照的提示音同 `S5/capture_rig.py`） |
+| `tools/b0397_lib.py`、`b0397_preview.py`、`b0397_bench.py` | 自行撰寫；picamera2（串流輸出參考其範例 `mjpeg_server.py`）、Arducam CamArray 文件（HAT 模式切換）；清晰度同 `pi_rig/cameras.py`，系統狀態用 `pi_rig/system.py` |
 | 外部 | OpenCV（V4L2 擷取、`CAP_PROP_POS_MSEC` 緩衝時間、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |
