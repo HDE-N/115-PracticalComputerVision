@@ -10,14 +10,23 @@
 
 影像 1280×960（實機 2048×1536 的縮小版，測試較快）；fx ≈ 1300，板子在 0.68–1.0 m，ArUco 每格約 4–6 像素。
 
+B0397（P5c，make_synth_quad）：4 顆十字排列（同支架：RX0 右、RX1 下、RX2 左、RX3 上，相鄰間距 QUAD_D_MM），
+RX1 滾轉 90°、RX3 上下顛倒（滾轉 180°）、RX2 只轉一點；每格 1280×960（實機 2028×1520 的縮小版），
+4 格依 QUAD_TILES 拼成一張 quad.jpg（2560×1920），session.json 同 photo.QuadShot（format_version 2）。
+第 QUAD_MISMATCH 組的下排（RX2、RX3）用另一個板子位姿（模擬下排晚一幀、板子在動）：
+cam0–cam2、cam0–cam3 兩對要剔除這組，cam0–cam1 不受影響。
+
 程式來源：
-  ① OpenCV（aruco CharucoBoard.generateImage、undistortPointsIter、remap、GaussianBlur、imencode、Rodrigues）、numpy
-  ② pi_rig.calib.CalibBoard、pi_rig.config.load_yaml
+  ① OpenCV（aruco CharucoBoard.generateImage、undistortPointsIter、remap、GaussianBlur、imencode、Rodrigues）、numpy；
+     Python 標準函式庫 json
+  ② pi_rig.calib.CalibBoard、pi_rig.config.load_yaml、pi_rig.quadcam.tile_rect
   ③ 自行撰寫
+P5c（2026-12-18）：新增 B0397 的 4 顆合成資料（make_synth_quad、SynthQuad）。
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +35,7 @@ import numpy as np
 
 from pi_rig.calib import CalibBoard
 from pi_rig.config import load_yaml
+from pi_rig.quadcam import tile_rect
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 BOARD_YAML = PROJECT_DIR / "config" / "board.yaml"
@@ -167,4 +177,75 @@ def make_synth() -> SynthRig:
         out.groups.append((jpeg(img0), jpeg(img1)))
     R, t = tex.pose(NEAR_POSE)
     out.near = jpeg(cam0.render(tex, R, t))
+    return out
+
+
+# ---------------------------------------------------------------- B0397（P5c）
+QUAD_TILES = {0: (0, 0), 1: (0, 1), 2: (1, 0), 3: (1, 1)}      # 同 config/pi.yaml（2026-12-18 確認）；下排 = RX2、RX3
+QUAD_SIZE = (2 * SIZE[0], 2 * SIZE[1])
+QUAD_ROTATION = {0: 0, 1: 0, 2: 0, 3: 0}                       # session.json 記的顯示旋轉
+QUAD_D_MM = 100.0
+QUAD_K = {0: K0, 1: K1,
+          2: np.array([[1310.0, 0.0, 640.0], [0.0, 1311.0, 482.0], [0.0, 0.0, 1.0]]),
+          3: np.array([[1292.0, 0.0, 651.0], [0.0, 1294.0, 470.0], [0.0, 0.0, 1.0]])}
+QUAD_DIST = {0: D0, 1: D1, 2: np.array([-0.09, 0.06, 0.0004, 0.0002, 0.0]),
+             3: np.array([-0.075, 0.045, -0.0003, -0.0005, 0.0])}
+# 鏡頭中心（cam0 座標，mm；x 右、y 下）：十字的中心在 (−D, 0)
+QUAD_C = {1: np.array([-QUAD_D_MM, QUAD_D_MM, 0.0]), 2: np.array([-2 * QUAD_D_MM, 0.0, 0.0]),
+          3: np.array([-QUAD_D_MM, -QUAD_D_MM, 0.0])}
+QUAD_R = {1: rot(-3, 4, 90), 2: rot(0, 5, 2), 3: rot(4, 3, 180)}   # 最後的 Rz 是滾轉：90°、2°、180°
+QUAD_T = {b: -QUAD_R[b] @ QUAD_C[b] for b in QUAD_C}
+QUAD_BASELINE_MM = {b: float(np.linalg.norm(c)) for b, c in QUAD_C.items()}   # 141.4、200、141.4
+QUAD_SUGGESTED = {0: 0, 1: 270, 2: 0, 3: 180}                   # 顯示旋轉全為 0 時的建議值（滾轉 90 → 270）
+QUAD_POSES = [(x - 130 - QUAD_D_MM, *rest) for x, *rest in POSES]   # 板子移到十字中心的前方
+QUAD_MISMATCH = 7                                                 # 第 8 組（group_00008）的下排
+
+
+@dataclass
+class SynthQuad:
+    groups: list[bytes] = field(default_factory=list)   # 每組的 quad.jpg
+    near: bytes = b""                                   # 每格的板子都在近處正前方（只用於數角點的測試）
+
+    def write_session(self, d: Path, rotation: dict[int, int] | None = None) -> Path:
+        """寫成 B0397 的標定 session（session.json 的 format_version 2、group_xxxxx/quad.jpg）。"""
+        rot = QUAD_ROTATION if rotation is None else rotation
+        d.mkdir(parents=True)
+        sj = {"format_version": 2, "camera": "B0397", "mode": "calib", "scene": "calib_object", "profile": "object",
+              "session": d.name,
+              "quad": {"size": list(QUAD_SIZE), "tile": list(SIZE),
+                       "tiles": {str(k): list(v) for k, v in QUAD_TILES.items()},
+                       "display_rotation": {str(k): v for k, v in rot.items()}},
+              "cameras": [{"id": rx, "name": f"RX{rx}", "tile": list(pos), "rect": list(tile_rect(pos, QUAD_SIZE))}
+                          for rx, pos in QUAD_TILES.items()]}
+        (d / "session.json").write_text(json.dumps(sj, ensure_ascii=False), encoding="utf-8")
+        for i, data in enumerate(self.groups):
+            g = d / f"group_{i + 1:05d}"
+            g.mkdir()
+            (g / "quad.jpg").write_bytes(data)
+        return d
+
+
+def _compose(tiles: dict[int, np.ndarray]) -> bytes:
+    img = np.full((QUAD_SIZE[1], QUAD_SIZE[0]), 150, np.uint8)
+    for rx, pos in QUAD_TILES.items():
+        x, y, w, h = tile_rect(pos, QUAD_SIZE)
+        img[y:y + h, x:x + w] = tiles[rx]
+    return jpeg(img)
+
+
+def make_synth_quad() -> SynthQuad:
+    tex = Texture(load_yaml(BOARD_YAML))
+    cams = {rx: SynthCamera(QUAD_K[rx], QUAD_DIST[rx]) for rx in QUAD_TILES}
+    out = SynthQuad()
+    for i, p in enumerate(QUAD_POSES):
+        R, t = tex.pose(p)
+        tiles = {0: cams[0].render(tex, R, t)}
+        for b in (1, 2, 3):
+            Rb, tb = R, t
+            if i == QUAD_MISMATCH and b in (2, 3):     # 下排：板子已經移動
+                Rb, tb = tex.pose(tuple(a + s for a, s in zip(p, MISMATCH_SHIFT, strict=True)))
+            tiles[b] = cams[b].render(tex, QUAD_R[b] @ Rb, QUAD_R[b] @ tb + QUAD_T[b])
+        out.groups.append(_compose(tiles))
+    R, t = tex.pose(NEAR_POSE)
+    out.near = _compose({rx: cam.render(tex, R, t) for rx, cam in cams.items()})
     return out

@@ -1,18 +1,19 @@
 """共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本、合成的標定照片。
 
-假 USB 相機（FakeCamera，P5d 前的拍照、標定、錄影用）產生棋盤格影像：
+假 USB 相機（FakeCamera，P5d 前的錄影用）產生棋盤格影像：
 - 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
 - 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
-ImageCamera：拍照時依序送出指定的 JPEG（合成的 ChArUco 照片，標定測試用）。
 錄影：假相機不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
 FakeQuad（P5a）：與 quadcam.QuadCamera 介面相同的假 B0397；4 格棋盤格，各格亮度 = 基準亮度 × 類比增益；
   控制項立即生效；曝光讀回值依感光元件的行時間量化（10000 → 9976，同實機）；白平衡自動時讀回固定的 AWB_GAINS。
   P5b：metadata_for 回傳目前設定的讀回值（測試以 md_override 替換其中的值、md_missing 模擬對不到 metadata）。
+ImageQuad（P5c）：拍照時依序送出指定的 4 合 1 JPEG（合成的 B0397 標定照片）。
 
 程式來源：
   ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
   ② synth_calib（合成標定照片）；pi_rig.quadcam（tile_rect、controls_mismatch、控制項範圍）
   ③ 自行撰寫
+P5c（2026-12-18）：新增 ImageQuad 與 synth_quad（4 顆的合成標定照片）；刪除 ImageCamera（USB 的標定測試改用 B0397）。
 """
 
 from __future__ import annotations
@@ -127,21 +128,6 @@ class FakeCamera:
 
     def join(self, timeout: float | None = None) -> None:
         pass
-
-
-class ImageCamera(FakeCamera):
-    """拍照時依序送出 images 的 JPEG（每次 frames_after 換下一張，用完後重複最後一張）。"""
-
-    def __init__(self, cam_id: int, images: list[bytes]):
-        super().__init__(cam_id)
-        self.images = images
-        self.shots = 0
-
-    def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
-        data = self.images[min(self.shots, len(self.images) - 1)]
-        self.shots += 1
-        base = t_mono + self.t_offset
-        return [Frame(base + (k + 1) * 1e-3, time.time(), data, True) for k in range(n)]
 
 
 class FakeQuad:
@@ -260,9 +246,35 @@ class FakeQuad:
         self.stopped = True
 
 
+class ImageQuad(FakeQuad):
+    """拍照時依序送出 images 的 4 合 1 JPEG（每次 frames_after 換下一張，用完後重複最後一張）。
+    cfg 的 quadcam.sensor 要先改成這些影像的大小（session.json 的切格位置依此計算）。"""
+
+    def __init__(self, cfg: dict[str, Any], images: list[bytes]):
+        super().__init__(cfg)
+        self.images = images
+        self.shots = 0
+
+    def frames_after(self, t_mono: float, n: int, timeout: float, min_t_buf: float | None = None) -> list[Frame]:
+        if self.no_frames:
+            return []
+        data = self.images[min(self.shots, len(self.images) - 1)]
+        self.shots += 1
+        self.t_sensor += 0.2
+        return [Frame(time.monotonic(), time.time(), data, True, self.t_sensor)]
+
+
 @pytest.fixture
 def fake_quad(cfg: dict[str, Any]) -> FakeQuad:
     return FakeQuad(cfg)
+
+
+@pytest.fixture(scope="session")
+def synth_quad() -> Any:
+    """B0397 的合成標定照片（16 組 quad.jpg + 1 張近距離；整個測試只產生一次）。"""
+    from synth_calib import make_synth_quad  # 用到時才產生（約數秒）
+
+    return make_synth_quad()
 
 
 @pytest.fixture

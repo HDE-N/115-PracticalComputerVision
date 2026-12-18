@@ -3,6 +3,7 @@
 程式來源：① pytest、Flask test_client ③ 自行撰寫
 P5a（2026-12-18）：相機設定、自動調整、儲存、預覽改用假 B0397（FakeQuad）；拍照、標定、錄影仍用假 USB 相機
   （legacy_cams）；沒有 USB 相機時這些 API 回覆尚未改成 B0397。
+P5c（2026-12-18）：標定改用假 B0397（ImageQuad 送出合成的 quad.jpg）；只剩錄影用假 USB 相機。
 """
 
 from __future__ import annotations
@@ -16,10 +17,11 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageCamera
+from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageQuad
 from pi_rig.app import NOT_YET, BusyError, Rig, create_app
 from pi_rig.cameras import Frame
 from pi_rig.config import load_config, load_yaml, quad_controls, wanted_controls
+from synth_calib import QUAD_BASELINE_MM, QUAD_SIZE, QUAD_TILES
 
 pytest.importorskip("flask")   # create_app 在函式內才匯入 Flask；沒有安裝時略過本檔
 
@@ -202,20 +204,20 @@ def test_save_requires_exposure_and_gain(client: Any, rig: Rig, pi_yaml: Path) -
 
 
 def test_legacy_disabled_without_usb(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad) -> None:
-    """Pi 上沒有 USB 相機：標定、錄影回覆尚未改成 B0397；拍照（P5b 起用 B0397）、相機設定與自動調整照常。"""
+    """Pi 上沒有 USB 相機：錄影回覆尚未改成 B0397；拍照（P5b）、標定（P5c）、相機設定與自動調整照常。"""
     rig = Rig(cfg, pi_yaml, fake_quad, "object")
     client = create_app(rig).test_client()
-    for url, js in [("/api/calib/start", {}), ("/api/calib/resume", {"scene": "object", "session": "x"}),
-                    ("/api/record/start", {"scene": "box"})]:
-        r = client.post(url, json=js)
-        assert r.status_code == 400 and r.get_json()["error"] == NOT_YET, url
-    assert "拍照" not in NOT_YET
+    r = client.post("/api/record/start", json={"scene": "box"})
+    assert r.status_code == 400 and r.get_json()["error"] == NOT_YET
+    assert "拍照" not in NOT_YET and "標定" not in NOT_YET
     assert client.post("/api/photo/start", json={"scene": "box"}).get_json()["ok"]
     assert client.post("/api/photo/capture").get_json()["files"][0].endswith("/quad.jpg")
     assert client.post("/api/photo/end").get_json()["ok"]
+    assert client.post("/api/calib/start").get_json()["ok"]
+    assert client.post("/api/calib/end").get_json()["ok"]
     s = client.get("/api/status").get_json()
     assert s["legacy"] is False and s["not_yet"] == NOT_YET and s["cameras"] == []
-    assert s["rig"] == {"state": "none", "text": "B0397 尚未標定（P5c）"}
+    assert s["rig"]["state"] == "mismatch" and "USB" in s["rig"]["text"]     # 測試用的 rig.yaml 是 USB 的標定
     assert client.post("/api/profile", json={"profile": "object"}).status_code == 200
     assert client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2}).status_code == 200
     assert rig.render_preview() is not None
@@ -308,7 +310,7 @@ def test_photo_and_files_flow(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: d
     assert client.get("/api/files").get_json()["sessions"] == []
 
 
-def _wait_calib(client: Any, timeout: float = 120.0) -> dict[str, Any]:
+def _wait_calib(client: Any, timeout: float = 300.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         s = client.get("/api/status").get_json()
@@ -318,17 +320,17 @@ def _wait_calib(client: Any, timeout: float = 120.0) -> dict[str, Any]:
     raise AssertionError("標定計算沒有結束")
 
 
-def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
-    """標定：開始 → 拍合成的 ChArUco 組 → 計算 → 圖 → 寫入 rig.yaml（備份）→ 排除後重算 → 重新標定 → 結束。"""
-    cams = [ImageCamera(0, [g[0] for g in synth.groups]), ImageCamera(1, [g[1] for g in synth.groups])]
-    for c in cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
-    rig = Rig(cfg, pi_yaml, FakeQuad(cfg), "object", legacy_cams=cams)
+def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth_quad: Any) -> None:
+    """標定（B0397）：開始 → 拍合成的 quad.jpg → 計算 → 圖 → 寫入 rig.yaml（備份）→ 排除後重算 →
+    重新標定 → 結束。"""
+    cfg["quadcam"]["sensor"] = list(QUAD_SIZE)
+    cfg["quadcam"]["tiles"] = {k: list(v) for k, v in QUAD_TILES.items()}
+    rig = Rig(cfg, pi_yaml, ImageQuad(cfg, synth_quad.groups), "object")
     client = create_app(rig).test_client()
 
     s = client.get("/api/status").get_json()
-    assert s["rig"]["state"] == "mismatch" and "cam0 130 ≠ 150" in s["rig"]["text"]   # 原資料夾的標定（對焦 150）
-    assert s["calib"]["session"] is None and s["calib"]["baseline_mm"] == 341.0
+    assert s["rig"]["state"] == "mismatch" and "USB" in s["rig"]["text"]       # 測試用的 rig.yaml 是 USB 的標定
+    assert s["calib"]["session"] is None and s["calib"]["baseline_mm"] == {"1": None, "2": None, "3": None}
     assert client.post("/api/calib/capture").status_code == 400                        # 還沒開始
     assert client.post("/api/calib/run", json={}).status_code == 400
     assert client.post("/api/calib/save").status_code == 400                           # 沒有結果
@@ -343,31 +345,42 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     assert r.status_code == 409 and "標定 session" in r.get_json()["error"]
     st = client.get("/api/status").get_json()
     assert st["photo"] is None and st["calib"]["session"]["session"] == sess
+    sj = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+    assert sj["format_version"] == 2 and sj["quad"]["display_rotation"] == {str(k): v for k, v in rig.rotation.items()}
 
-    for i in range(len(synth.groups)):
+    for i in range(len(synth_quad.groups)):
         r = client.post("/api/calib/capture").get_json()
-        assert r["ok"] and r["group"] == f"group_{i + 1:05d}" and r["retake"] is False and "corners" in r, r
+        assert r["ok"] and r["group"] == f"group_{i + 1:05d}" and r["retake"] is False, r
+        assert set(r["corners"]) == {"cam0", "cam1", "cam2", "cam3"} and r["files"][0].endswith("/quad.jpg"), r
 
-    assert client.post("/api/calib/run", json={"baseline_mm": "abc"}).status_code == 400
-    assert client.post("/api/calib/run", json={"baseline_mm": 341.0}).get_json()["ok"]
+    assert client.post("/api/calib/run", json={"baseline_mm": {"1": "abc"}}).status_code == 400
+    assert client.post("/api/calib/run", json={"baseline_mm": 141.4}).status_code == 400      # 要 3 個值
+    bl = {str(b): round(v, 1) for b, v in QUAD_BASELINE_MM.items()}
+    assert client.post("/api/calib/run", json={"baseline_mm": bl}).get_json()["ok"]
     st = _wait_calib(client)
     assert st["calib"]["error"] is None, st["calib"]["error"]
     assert st["calib"]["result"]["passed"], st["calib"]["result"]
+    assert st["calib"]["baseline_mm"] == bl
     j = client.get("/api/calib/summary").get_json()
-    assert j["summary"]["passed"] and j["summary"]["session"] == sess
+    assert j["summary"]["passed"] and j["summary"]["session"] == sess and j["summary"]["camera"] == "B0397"
+    assert set(j["summary"]["extrinsic"]) == {"1", "2", "3"} and set(j["summary"]["intrinsic"]) == {"0", "1", "2", "3"}
     assert len(j["scp"]) == 2 and j["scp"][0].startswith("scp ") and "/rig.yaml " in j["scp"][0]
     assert "/pi.yaml " in j["scp"][1]
 
-    r = client.get("/calib/image", query_string={"kind": "coverage", "cam": "1"})
+    r = client.get("/calib/image", query_string={"kind": "coverage", "cam": "3"})
     assert r.status_code == 200 and r.mimetype == "image/png"
-    r = client.get("/calib/image", query_string={"kind": "group", "group": "group_00002", "cam": "0"})
+    r = client.get("/calib/image", query_string={"kind": "group", "group": "group_00002", "cam": "1"})
     assert r.status_code == 200 and r.mimetype == "image/jpeg"
+    h, w = cv2.imdecode(np.frombuffer(r.data, np.uint8), cv2.IMREAD_COLOR).shape[:2]   # 切出的一格，依顯示旋轉轉正
+    assert (h > w) == (rig.rotation[1] in (90, 270)) and max(h, w) == 640
     assert client.get("/calib/image", query_string={"kind": "group", "group": "../x", "cam": "0"}).status_code == 400
     assert client.get("/calib/image", query_string={"kind": "group", "group": "group_09999", "cam": "0"}
                       ).status_code == 404
+    assert client.get("/calib/image", query_string={"kind": "group", "group": "group_00002", "cam": "4"}
+                      ).status_code == 400
     assert client.get("/calib/image", query_string={"kind": "x", "cam": "0"}).status_code == 400
 
-    # 寫入 rig.yaml：先備份，寫入後對焦一致
+    # 寫入 rig.yaml：先備份；寫入後是 B0397 的標定（4 顆、格的大小、tiles、顯示旋轉）
     rig_yaml = pi_yaml.parent / "rig.yaml"
     before = rig_yaml.read_bytes()
     r = client.post("/api/calib/save").get_json()
@@ -375,9 +388,11 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     backups = list((pi_yaml.parent / "rig_history").iterdir())
     assert len(backups) == 1 and backups[0].read_bytes() == before and Path(r["backup"]).name == backups[0].name
     prof = load_yaml(rig_yaml)["profiles"]["object"]
-    want = {i: wanted_controls(cfg, "object", i)["focus_absolute"] for i in (0, 1)}  # pi.yaml 的值（實機標定後會變）
-    assert prof["cameras"][0]["focus_absolute"] == want[0] and prof["cameras"][1]["focus_absolute"] == want[1]
+    assert prof["camera"] == "B0397" and set(prof["cameras"]) == {0, 1, 2, 3}
     assert prof["image_size"] == [1280, 960] and prof["source"]["session"] == str(sdir)
+    assert prof["tiles"] == {k: list(v) for k, v in QUAD_TILES.items()}
+    assert prof["cameras"][1]["display_rotation"] == rig.rotation[1]
+    assert prof["cameras"][1]["suggested_display_rotation"] == (rig.rotation[0] - 90) % 360   # cam1 滾轉 90°
     st = client.get("/api/status").get_json()
     assert st["rig"]["state"] == "ok" and st["calib"]["saved"] is True
 
@@ -392,7 +407,7 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     listing = client.get("/api/files").get_json()["sessions"]
     assert [(x["kind"], x["scene"], x["session"], x["open"]) for x in listing] == [("calib", "object", sess, True)]
     d = client.get("/api/files/session", query_string={"kind": "calib", "scene": "object", "session": sess}).get_json()
-    assert d["ok"] and d["open"] and len(d["groups"]) == len(synth.groups) and d["results"]
+    assert d["ok"] and d["open"] and len(d["groups"]) == len(synth_quad.groups) and d["results"]
     assert f"/calib/object/{sess}/ " in d["rsync"]
     r = client.post("/api/files/delete", json={"kind": "calib", "scene": "object", "session": sess, "confirm": sess})
     assert r.status_code == 400 and "正在拍攝" in r.get_json()["error"]
@@ -420,9 +435,7 @@ def test_calib_save_rejected_when_not_passed(rig: Rig, client: Any) -> None:
     assert not (rig.config_path.parent / "rig_history").exists()
 
 
-def test_calib_resume_other_profile(rig: Rig, client: Any, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+def test_calib_resume_other_profile(rig: Rig, client: Any, cfg: dict[str, Any]) -> None:
     sess = client.post("/api/calib/start").get_json()["session"]
     assert client.post("/api/calib/end").get_json()["ok"]
     r = client.post("/api/calib/resume", json={"scene": "room", "session": sess})

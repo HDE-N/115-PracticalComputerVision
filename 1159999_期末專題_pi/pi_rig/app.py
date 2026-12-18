@@ -3,15 +3,16 @@
 - Rig：持有相機與設定；同一時間只做一件事（busy），例：自動調整中不能手動改控制項。
 - 相機（P5a 起）：B0397（quadcam.QuadCamera）。曝光、增益、白平衡 4 顆共用；每格的顯示旋轉只影響畫面。
   「儲存」把曝光、增益、白平衡寫入 pi.yaml 的 profiles.<設定檔>.controls，顯示旋轉寫入 quadcam.display_rotation。
-- 過渡期（P5b–P5c）：標定、錄影仍是 USB 相機的程式（legacy_cams，單元測試用）；沒有 USB 相機時
-  這些 API 回覆「尚未改成 B0397」。P5d 改寫完成後刪除。拍照 P5b 起用 B0397（photo.QuadShot）。
+- 過渡期（P5c–P5d）：錄影仍是 USB 相機的程式（legacy_cams，單元測試用）；沒有 USB 相機時
+  錄影的 API 回覆「尚未改成 B0397」。P5d 改寫完成後刪除。拍照 P5b、標定 P5c 起用 B0397（photo.QuadShot）。
 - 單一串流：/stream 每次連線向 StreamHub 拿新序號，新的接手、舊的結束（stream.py）。
 - 狀態：/api/status 每秒被網頁讀一次；4 格的亮度、過曝、清晰度最多每 1 秒算一次（1/2 尺寸解碼），清晰度記最高值。
 - 拍照（P1）：拍照 session 開著時鎖定相機設定（自動調整、套用設定檔、手動調整都拒絕）；程式結束時自動結束 session。
 - 檔案（P1）：照片與標定 session 的列表、內容、縮圖、下載、備註、刪除（files.py）。
 - 標定（P2）：標定 session（同拍照，另數角點）→ 背景計算（calib.py）→ 排除後自動重算 → 通過才寫入 rig.yaml（先備份）；
   重新標定 = 刪除目前的標定 session 並開新的。同一時間只能開一個拍照或標定 session。
-  狀態列顯示目前設定檔的標定狀態（對焦和 rig.yaml 標定時的值對照；只警告，不阻止拍照）。
+  狀態列顯示目前設定檔的標定狀態（calib.rig_state：rig.yaml 是不是目前 B0397 的標定；只警告，不阻止拍照）。
+  P5c：標定用 B0397（4 格），實測間距是 3 個值（cam0 到 cam1、cam2、cam3）；角點圖從 quad.jpg 切格、依顯示旋轉轉正。
 - 錄影（P3）：recorder.py；錄影中不能拍照、標定、改相機設定、自動調整（begin() 拒絕），預覽降到 record.preview_fps；
   可以刪除其他 session 與片段，正在錄影的 session 不能刪。程式結束時先停止錄影。
 
@@ -25,6 +26,7 @@
 P5a（2026-12-18）：改用 B0397。刪 USB 的 /api/control；新增 /api/quad/control、/api/quad/awb、/api/quad/rotation、
   /api/quad/peaks/reset；/api/profile、/api/tune、/api/save 改成 B0397；預覽改成 4 格（compose_quad）。
 P5b（2026-12-18）：拍照改用 B0397（不需要 USB 相機；session.json 記目前的顯示旋轉）。
+P5c（2026-12-18）：標定改用 B0397（3 對外參、3 個實測間距、rig_state 改成 B0397 的條件）；不再需要 USB 相機。
 """
 
 from __future__ import annotations
@@ -58,8 +60,8 @@ from pi_rig.config import (
     wanted_controls,
     write_yaml_value,
 )
-from pi_rig.photo import CALIB_DIR, GROUP_RE, PHOTO_DIR, VIDEO_DIR, CaptureError, PhotoSession
-from pi_rig.quadcam import QuadCamera
+from pi_rig.photo import CALIB_DIR, GROUP_RE, PHOTO_DIR, QUAD_FILE, VIDEO_DIR, CaptureError, PhotoSession
+from pi_rig.quadcam import QuadCamera, tile_size
 from pi_rig.recorder import CLOCK_MONO, STOPPED, Recorder
 from pi_rig.storage import check_storage, safe_path, write_json_fsync
 from pi_rig.stream import MIMETYPE, StreamHub, compose_quad
@@ -74,7 +76,8 @@ STATS_INTERVAL_S = 0.5
 QUAD_STATS_INTERVAL_S = 1.0
 SAVE_KEYS = ("ExposureTime", "AnalogueGain", "ColourGains")   # 寫入 profiles.<設定檔>.controls 的項目
 KIND_TEXT = {PHOTO_DIR: "拍照", CALIB_DIR: "標定"}
-NOT_YET = "尚未改成 B0397（標定 P5c、錄影 P5d）"
+NOT_YET = "錄影尚未改成 B0397（P5d）"
+BASELINE_CAMS = QUAD_RX[1:]                    # 實測間距：cam0 到這幾顆的鏡頭中心距離（P5c）
 
 
 class BusyError(RuntimeError):
@@ -91,9 +94,15 @@ def parse_baseline(value: Any) -> float | None:
     return x
 
 
+def parse_baselines(value: Any) -> dict[int, float | None]:
+    """B0397 的 3 個實測間距 {1: mm, 2: mm, 3: mm}（鍵可以是字串）；不是對照表（例：USB 時的單一數值）時全部空白。"""
+    m = value if isinstance(value, dict) else {}
+    return {b: parse_baseline(m.get(b, m.get(str(b)))) for b in BASELINE_CAMS}
+
+
 class Rig:
-    """相機、設定與目前的工作狀態。quad = QuadCamera（測試時傳入假的）；legacy_cams = USB 相機（P5d 前的拍照、
-    標定、錄影；Pi 上執行時沒有）。"""
+    """相機、設定與目前的工作狀態。quad = QuadCamera（測試時傳入假的）；legacy_cams = USB 相機（P5d 前的錄影；
+    Pi 上執行時沒有）。"""
 
     def __init__(self, cfg: dict[str, Any], config_path: Path, quad: Any, profile: str | None,
                  legacy_cams: list[Any] | None = None):
@@ -118,7 +127,11 @@ class Rig:
         self.tune: dict[str, Any] = {"running": False, "done": 0, "total": 1, "text": "", "result": None,
                                      "error": None, "record": None, "saved": False}
         self.photo: PhotoSession | None = None     # 開著的拍照或標定 session（kind 區分；結束後設回 None）
-        self.calib = self._calib_reset(cfg.get("rig_measured_baseline_mm"))
+        try:
+            baselines = parse_baselines(cfg.get("rig_measured_baseline_mm"))
+        except (TypeError, ValueError):            # pi.yaml 的值不合理：當成沒有實測值（網頁上再輸入）
+            baselines = parse_baselines(None)
+        self.calib = self._calib_reset(baselines)
         self._rig_cache: tuple[Any, dict[str, Any]] | None = None
         self.recorder: Recorder | None = None       # 最近一次錄影（停止後保留，網頁顯示結果）
         self.recorder_kw: dict[str, Any] = {}       # 傳給 Recorder.start 的替換函式（測試用）
@@ -153,7 +166,7 @@ class Rig:
             return self._busy
 
     def _legacy(self) -> None:
-        """拍照、標定、錄影：P5b–P5d 改寫前只能用 USB 相機（Pi 上沒有，回覆尚未改成 B0397）。"""
+        """錄影：P5d 改寫前只能用 USB 相機（Pi 上沒有，回覆尚未改成 B0397）。"""
         if not self.cams:
             raise CaptureError(NOT_YET)
 
@@ -340,23 +353,20 @@ class Rig:
     def _open_session(self, kind: str, scene: str, session: str | None) -> dict[str, Any]:
         """開始新的 session；session 不是 None 時接續該 session（空字串會因名稱不合規則被拒絕）。"""
         what = KIND_TEXT[kind]
-        if kind == CALIB_DIR:
-            self._legacy()                         # 標定 P5c 前仍用 USB 相機
         self.begin(f"開始{what}")
         try:
             if self.photo is not None:
                 p = self.photo
                 raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 還開著，請先結束")
+            # B0397，記下目前畫面用的顯示旋轉；標定另加角點計數器
+            kw: dict[str, Any] = {"rotation": dict(self.rotation)}
             if kind == CALIB_DIR:
-                camera: Any = self.cams
-                kw = self._calib_kw()
-            else:                                  # 拍照：B0397，記下目前畫面用的顯示旋轉
-                camera, kw = self.quad, {"rotation": dict(self.rotation)}
+                kw.update(self._calib_kw())
             if session is not None:
-                s = PhotoSession.resume(self.cfg, camera, self.profile, scene, session, kind=kind, **kw)
+                s = PhotoSession.resume(self.cfg, self.quad, self.profile, scene, session, kind=kind, **kw)
                 self.note(f"接續{what} {s.rel}（已有 {s.group_idx} 組）")
             else:
-                s = PhotoSession.start(self.cfg, camera, self.profile, scene, kind=kind, **kw)
+                s = PhotoSession.start(self.cfg, self.quad, self.profile, scene, kind=kind, **kw)
                 self.note(f"開始{what} {s.rel}（設定檔 {self.profile}）")
             self.photo = s
             if kind == CALIB_DIR:
@@ -440,9 +450,11 @@ class Rig:
         return self._close_session(CALIB_DIR)
 
     def calib_run(self, baseline_mm: Any) -> dict[str, Any]:
-        """背景執行標定（偵測 → 內參 → 外參 → 門檻）；計算中不能拍攝。"""
+        """背景執行標定（偵測 → 內參 → 外參 → 門檻）；計算中不能拍攝。baseline_mm：{另一顆: mm}（3 個實測間距）。"""
         p = self._require(CALIB_DIR)
-        baseline = parse_baseline(baseline_mm)
+        if baseline_mm is not None and not isinstance(baseline_mm, dict):
+            raise ValueError("實測間距要是 {1: mm, 2: mm, 3: mm}（cam0 到 cam1、cam2、cam3）")
+        baseline = parse_baselines(baseline_mm)
         self.begin("標定計算")
         self.calib.update(running=True, done=0, total=1, text="開始", error=None, saved=False, backup=None,
                           baseline_mm=baseline)
@@ -456,16 +468,14 @@ class Rig:
         try:
             f = self.calib_paths()
             params = load_yaml(f["calib"]) if f["calib"].is_file() else None
-            summary = calib.run_calibration(p.session_dir, load_yaml(f["board"]),
-                                            [int(c["id"]) for c in self.cfg["cameras"]], params,
-                                            self.calib["baseline_mm"],
-                                            {f"cam{k}": v for k, v in p.shot.focus_wanted.items()}, progress)
+            summary = calib.run_calibration(p.session_dir, load_yaml(f["board"]), list(QUAD_RX), params,
+                                            self.calib["baseline_mm"], None, progress)
             self.calib.update(summary=summary, session_dir=p.session_dir, profile=p.profile)
             res = "通過" if summary["passed"] else "未通過：" + "；".join(summary["problems"])
             intr = "，".join(f"cam{c} RMS {v.get('rms_px')} px" for c, v in summary["intrinsic"].items())
-            ext = summary.get("extrinsic") or {}
-            self.note(f"標定 {p.rel} {summary['run']}：{intr}，外參 RMS {ext.get('rms_px')} px，"
-                      f"基線 {ext.get('baseline_mm')} mm → {res}")
+            ext = "，".join(f"cam0–cam{b} RMS {(e or {}).get('rms_px')} px、基線 {(e or {}).get('baseline_mm')} mm"
+                            for b, e in (summary.get("extrinsic") or {}).items())
+            self.note(f"標定 {p.rel} {summary['run']}：{intr}；外參 {ext} → {res}")
         except Exception as e:  # 背景執行緒：錯誤顯示在網頁上
             log.exception("標定失敗")
             self.calib["error"] = f"{type(e).__name__}: {e}"
@@ -504,7 +514,8 @@ class Rig:
             files.delete_session(self.data_root, p.folder, p.session, confirm, None, kind=CALIB_DIR)
             self.calib = self._calib_reset(self.calib["baseline_mm"])
             self.note(f"重新標定：已刪除 {p.rel}")
-            s = PhotoSession.start(self.cfg, self.cams, self.profile, "", kind=CALIB_DIR, **kw)
+            s = PhotoSession.start(self.cfg, self.quad, self.profile, "", kind=CALIB_DIR,
+                                   rotation=dict(self.rotation), **kw)
             self.photo = s
         finally:
             self.end()
@@ -541,7 +552,12 @@ class Rig:
                                               "problems": s["problems"], "warnings": s["warnings"]}}
 
     def calib_image(self, kind: str, cam: int, group: str = "") -> tuple[bytes, str]:
-        """角點分布圖（最近一次計算的 coverage_cam<i>.png）或畫出偵測角點的照片（JPEG）。"""
+        """角點分布圖（最近一次計算的 coverage_cam<i>.png）或畫出偵測角點的照片（JPEG）。
+
+        照片（P5c）：從該組的 quad.jpg 切出 cam<i> 那一格、畫上偵測快取中的角點，再依 session 的顯示旋轉轉正。
+        """
+        if int(cam) not in QUAD_RX:
+            raise ValueError(f"cam 只能是 {list(QUAD_RX)}")
         d = self.calib["session_dir"]
         if d is None and self.photo is not None and self.photo.kind == CALIB_DIR:
             d = self.photo.session_dir
@@ -559,16 +575,20 @@ class Rig:
             raise ValueError("kind 只能是 coverage 或 group")
         if not GROUP_RE.match(group or ""):
             raise ValueError(f"組名不合規則：{group!r}")
-        p = Path(d) / group / f"cam{int(cam)}.jpg"
+        layout = calib.session_layout(Path(d))
+        if layout is None or int(cam) not in layout["rects"]:
+            raise FileNotFoundError("不是 B0397 的標定 session（session.json 沒有 format_version 2 或這一格）")
+        p = Path(d) / group / QUAD_FILE
         if not p.is_file():
-            raise FileNotFoundError(f"沒有 {group}/cam{int(cam)}.jpg")
+            raise FileNotFoundError(f"沒有 {group}/{QUAD_FILE}")
         det: dict[str, Any] = {}
-        try:   # 偵測快取有這張就畫出角點（同原版 S5 group_image）
+        try:   # 偵測快取有這一格就畫出角點（同原版 S5 group_image）
             cache = (Path(d) / "calib" / "detections_cache.json").read_text(encoding="utf-8")
-            det = json.loads(cache)["images"].get(f"{group}/cam{int(cam)}.jpg", {})
+            det = json.loads(cache)["images"].get(f"{group}/{QUAD_FILE}#cam{int(cam)}", {})
         except (OSError, ValueError, KeyError):
             det = {}
-        img = calib.draw_detection(p, det) if det.get("size") else decode_reduced(p.read_bytes(), 4)
+        img = calib.draw_tile_detection(p, layout["rects"][int(cam)], det,
+                                        layout["display_rotation"].get(int(cam), 0))
         if img is None:
             raise ValueError(f"{p.name} 無法解碼")
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -577,19 +597,16 @@ class Rig:
         return buf.tobytes(), "image/jpeg"
 
     def rig_state(self) -> dict[str, Any]:
-        """目前設定檔的標定狀態（rig.yaml 改變、設定檔或對焦改變時才重新讀檔）。B0397 的標定在 P5c。"""
-        if not self.cams:
-            return {"state": "none", "text": "B0397 尚未標定（P5c）"}
+        """目前設定檔的標定狀態（rig.yaml 改變或換設定檔時才重新讀檔；tiles 只在 pi.yaml 讀入時決定）。"""
         path = self.calib_paths()["rig"]
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
             mtime = None
-        focus = ({int(c["id"]): wanted_controls(self.cfg, self.profile, int(c["id"])).get("focus_absolute")
-                  for c in self.cfg["cameras"]} if self.profile else {})
-        key = (mtime, self.profile, tuple(sorted(focus.items())))
+        key = (mtime, self.profile)
         if self._rig_cache is None or self._rig_cache[0] != key:
-            self._rig_cache = (key, calib.rig_state(path, self.profile, focus))
+            q = self.cfg["quadcam"]
+            self._rig_cache = (key, calib.rig_state(path, self.profile, q["tiles"], tile_size(q["sensor"])))
         return self._rig_cache[1]
 
     # ---------------------------------------------------------------- 檔案（P1）

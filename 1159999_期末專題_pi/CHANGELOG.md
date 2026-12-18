@@ -4,6 +4,26 @@
 
 ## [未發布]
 
+### 新增（P5c：4 顆標定改用 B0397，2026-12-18；伺服器檢查通過：ruff 全過、pytest 161 通過；待 Pi 實機驗收）
+- `pi_rig/calib.py`：
+  - `session.json` 有 `format_version: 2` 時，每組的 `quad.jpg` 解碼一次、依 `cameras[].rect` 切格，每格全解析度偵測
+    （快取鍵 `group_xxxxx/quad.jpg#cam<i>`）。USB（2 台）的計算與輸出不變（對照原版的測試照舊）。
+  - 外參：cam0 和其他每一顆各一對（3 對）；基線：每對一個實測值；每對的問題前加「cam0–cam<i>：」。
+  - 由外參算每一顆相對 cam0 的滾轉角與建議的顯示旋轉（只顯示、記錄）。
+  - `summary.json` 的 `extrinsic`、`baseline`、每組的 `stereo` 改成以另一顆為鍵；另加 `camera`、`tiles`、
+    `display_rotation`、`suggested_rotation`；`per_group_errors.csv` 每對 4 欄。
+  - `rig.yaml`：`camera: B0397`、`tiles`、每顆的顯示旋轉與建議值；`stereo_rms_px`、`baseline_*` 以另一顆為鍵；不記對焦。
+  - `rig_state`：改成 B0397 的條件（camera、4 顆、解析度 = 格的大小、tiles 相同）；USB 的對焦對照刪除。
+  - 新增 `draw_tile_detection`（切格、畫角點、依顯示旋轉轉正）。
+- `pi_rig/photo.py`：標定也用 `QuadShot`，每組 `quad.jpg` 以 1/2 尺寸解碼一次、4 格各數角點；
+  刪除 `UsbShot`、`pick_synchronized`（USB 的拍照與標定不再使用）；USB 的 session 不能接續。
+- `pi_rig/app.py`：標定不需要 USB 相機；實測間距 3 個值；角點圖切格；狀態列用新的 `rig_state`。
+- `config/pi.yaml`：`rig_measured_baseline_mm` 改成 `{1: null, 2: null, 3: null}`（USB 時的 341.0 不適用）。
+- 網頁：標定區啟用；3 個實測間距；4 顆內參表、3 對外參表（含滾轉角與建議旋轉）、每組 4 格 + 3 對；
+  固定提醒「轉動鏡頭或移動支架後要重新標定」。
+- 測試：合成 4 顆十字排列（一顆滾轉 90°、一顆上下顛倒、下排晚一幀的組）的標定照片；精度、剔除、滾轉角、
+  rig.yaml、標定狀態、網址流程；USB 的拍照測試刪除，檔案測試改用假 B0397。
+
 ### 驗收（P5b，2026-12-18 Pi 實機）
 - 拍照、讀回檢查、拍照中的鎖定、4 格縮圖與下載、接續、刪除都正常（使用者回報；PLAN.md 第 10.13 節）。
 
