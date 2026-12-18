@@ -94,6 +94,7 @@ def test_bench_configs_and_crop() -> None:
     assert c["top"].tile_size() == (2028, 1520)
     assert c["half"].tile_size() == (1014, 760) and c["binned"].tile_size() == (1014, 760)
     assert lib.crop_for(c["full"], (8, 16, 4056, 3040)) is None
+    # full = camera_controls["ScalerCrop"] 的最大值（整張感光元件）；上排 = 上半
     assert lib.crop_for(c["top"], (8, 16, 4056, 3040)) == (8, 16, 4056, 1520)
     # 只取上排時，裁切的長寬比和輸出相同（ISP 不會變形）
     _, _, cw, ch = lib.crop_for(c["top"], (0, 0, 4056, 3040))

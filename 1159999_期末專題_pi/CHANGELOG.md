@@ -4,6 +4,13 @@
 
 ## [未發布]
 
+### 修正（P4：bench 的 top 裁切位置，2026-12-18）
+- Pi 實測：輸出 4056×1520 時，影格 metadata 的 ScalerCrop 是置中的一塊 `(8, 776, 4056, 1520)`，不是整張感光元件；
+  `top` 取它的上半，裁到畫面中間。
+- `b0397_bench.py`：改用 `camera_controls["ScalerCrop"]` 的最大值（picamera2 手冊），啟動前設定；結果多記
+  `scaler_crop_max`、`scaler_crop_frame`。`b0397_preview.py` 放大的基準也改用它。
+- PLAN.md 9.3.1：記錄 bench 結果（實際 fps 是設定值的一半、mjpeg 不能用、全解析度最高約 5.9 fps）。
+
 ### 修正（P4：B0397 工具在 Pi 上卡住，2026-12-18）
 - Pi 實測：fps 高時 HAT 啟動容易逾時（Camera frontend has timed out）；picamera2 不會自己重新啟動，
   預覽工具在 `capture_metadata` 一直等，畫面卡住。rpicam-hello 實測限制 8 fps 時各模式都沒有逾時。

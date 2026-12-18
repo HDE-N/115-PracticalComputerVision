@@ -24,6 +24,7 @@ P4（2026-12-18 Pi 實測後修改）：
   - 改成啟動後 3 秒沒有影格就重新啟動，最多 3 次（lib.start_with_retry）。
   - 畫面與 metadata 改在 post_callback 取得，不再呼叫會等待影格的 capture_metadata / capture_request。
   - 預設改成 12-bit、8 fps（rpicam-hello 實測：8 fps 時各模式都沒有逾時）。
+  - 放大的基準改用 camera_controls["ScalerCrop"] 的最大值（bench 實測：影格 metadata 的 ScalerCrop 可能是置中的一塊）。
 """
 
 from __future__ import annotations
@@ -123,13 +124,15 @@ class Previewer:
         def start() -> None:
             self.picam2.start_recording(self._JpegEncoder(q=self.args.quality), self._FileOutput(self.buf))
 
+        if self.full_crop is None:
+            # 整張感光元件的 ScalerCrop；放大 / 取消放大都以它為準。
+            # [引用] picamera2 手冊：camera_controls["ScalerCrop"] = (最小, 最大, 預設)。
+            # 不用影格 metadata：輸出長寬比和感光元件不同時，預設是置中的一塊（bench 2026-12-18 實測）。
+            crop = self.picam2.camera_controls.get("ScalerCrop")
+            self.full_crop = tuple(int(v) for v in crop[1]) if crop else None  # type: ignore[assignment]
         self.latest_arr = None
         self.retries = lib.start_with_retry(start, self.picam2.stop_recording, self.first_frame)
         self.running = True
-        if self.full_crop is None:
-            # 未放大時的 ScalerCrop（感光元件座標）；之後放大 / 取消放大都以它為準
-            crop = self.latest_md.get("ScalerCrop")
-            self.full_crop = tuple(int(v) for v in crop) if crop else None  # type: ignore[assignment]
 
     def _stop(self) -> None:
         if self.running:
