@@ -12,7 +12,8 @@
   ② 移植自原資料夾 S6/ingest.py 的 main()（2026-12-12，行為不變）；
      core/capture.py（HISTORY_DIR、SUMS_NAME、sha256_file）；runtime（StepContext、read_json）
   ③ 自行撰寫：M6a（2026-12-13）從 steps/ingest.py 拆出成函式，讓錄影模式共用（行為不變）；
-     load_session 接受 mode: video
+     load_session 接受 mode: video；
+     M9a（2026-12-18）：calib_checks 可以不做對焦的檢查（B0397）、可以指定沒有標定時的說明
 """
 
 from __future__ import annotations
@@ -54,18 +55,25 @@ def cam_calib(prof: Mapping[str, Any], cam_id: int) -> Mapping[str, Any]:
 
 
 def calib_checks(ctx: StepContext, P: IngestParams, prof: Mapping[str, Any] | None, profile: str | None,
-                 scene_profile: str | None, want_wh: tuple[Any, Any], focus_mismatch: Sequence[str]) -> None:
-    """解析度、對焦、設定檔與標定的比對（照片、錄影共用；require_calib_match = false 時只警告）。"""
+                 scene_profile: str | None, want_wh: tuple[Any, Any], focus_mismatch: Sequence[str] | None,
+                 no_calib: str | None = None) -> None:
+    """解析度、對焦、設定檔與標定的比對（照片、錄影共用；require_calib_match = false 時只警告）。
+
+    focus_mismatch 為 None 時不做對焦的檢查（B0397 讀不到對焦，M9a 決定 3）；
+    no_calib：沒有標定時的說明（省略時用預設）。
+    """
     strict = P.require_calib_match
     if prof:
         calib_wh = tuple(prof.get("image_size") or [])
         ctx.check("解析度與標定相同", tuple(want_wh) == calib_wh,
                   f"session {want_wh[0]}x{want_wh[1]}、rig.yaml {calib_wh}", warn_only=not strict)
-        ctx.check("對焦讀回與標定相同", not focus_mismatch,
-                  f"不同 {len(focus_mismatch)} 張" + (f"，例：{focus_mismatch[:3]}" if focus_mismatch else ""),
-                  warn_only=not strict)
+        if focus_mismatch is not None:
+            ctx.check("對焦讀回與標定相同", not focus_mismatch,
+                      f"不同 {len(focus_mismatch)} 張" + (f"，例：{focus_mismatch[:3]}" if focus_mismatch else ""),
+                      warn_only=not strict)
     else:
-        ctx.check("設定檔已標定", False, f"configs/rig.yaml 沒有 {profile!r} 的標定結果，sfm 會讓 COLMAP 自行估內參",
+        ctx.check("設定檔已標定", False,
+                  no_calib or f"configs/rig.yaml 沒有 {profile!r} 的標定結果，sfm 會讓 COLMAP 自行估內參",
                   warn_only=True)
     ctx.check("session 設定檔 = 場景設定檔", profile == scene_profile,
               f"session {profile!r}、configs/scenes/{ctx.scene}.yaml {scene_profile!r}", warn_only=not strict)

@@ -19,7 +19,8 @@
      core/images.py（imread）、core/charuco.py（CharucoBoard：外框、中心）、core/geometry.py（BOARD_TO_YUP）、
      core/colmap_model.py（Model）
   ③ 自行撰寫（原資料夾撰寫）：各檢查圖的排版；draw_timeline（M6a，2026-12-13：錄影模式的清晰度時間軸）；
-     M7b（2026-12-16）：draw_align_check 的範圍包含超出的裁切框（教室）、比例尺依範圍改 10 cm / 1 m
+     M7b（2026-12-16）：draw_align_check 的範圍包含超出的裁切框（教室）、比例尺依範圍改 10 cm / 1 m；
+     M9a（2026-12-18）：draw_contact_sheets 的組可以沒有 skew_ms（B0397）
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ def draw_contact_sheets(groups: Sequence[Mapping[str, Any]], thumbs: Mapping[tup
                         cam_ids: Sequence[int], thumb_w: int, per_page: int, per_row: int = 4) -> list[np.ndarray]:
     """每組一格（cam0 | cam1 橫排），每列 per_row 組；邊框：綠 = 正常、橘 = 待重拍、紅 = 檔案有問題。
 
-    groups 的每一項需要 group、status、skew_ms；回傳每頁一張影像（第 1 頁在前）。
+    groups 的每一項需要 group、status；有 skew_ms 時標在組名後（B0397 沒有，M9a）。回傳每頁一張影像（第 1 頁在前）。
     """
     import cv2
 
@@ -78,7 +79,7 @@ def draw_contact_sheets(groups: Sequence[Mapping[str, Any]], thumbs: Mapping[tup
                     sheet[y0:y0 + hh, x0 + j * thumb_w:x0 + (j + 1) * thumb_w] = t[:hh]
             kind = "bad" if g["status"] == "bad" else ("retake" if g["status"] == "retake" else "ok")
             cv2.rectangle(sheet, (x0 + 1, y0 + 1), (x0 + cell_w - 2, y0 + cell_h - 2), colors[kind], 3)  # [引用] OpenCV
-            label = (f"{g['group'].replace('group_', 'g')}  {g['skew_ms']} ms" if g["skew_ms"] is not None
+            label = (f"{g['group'].replace('group_', 'g')}  {g['skew_ms']} ms" if g.get("skew_ms") is not None
                      else g["group"])
             for color, width in (((0, 0, 0), 4), ((255, 255, 255), 1)):          # 黑底白字，任何背景都看得到
                 cv2.putText(sheet, label, (x0 + 8, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, width,

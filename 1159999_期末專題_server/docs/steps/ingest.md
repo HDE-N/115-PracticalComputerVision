@@ -70,6 +70,32 @@ docs/pipeline.md 第 2 節）：有影像組、影像檔案完整、匯入後 SH
 
 JPEG 結構：這批 UVC 相機的影像在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常；EOI 之後有非 0 資料才算損壞。
 
+### B0397 四鏡頭相機（M9a，2026-12-18；PLAN.md 第 5.23 節）
+
+`session.json` 有 `format_version: 2` 時是 B0397 的照片 session（格式見 [data_contracts.md](../data_contracts.md) 第 22 節）；
+沒有這個欄位是 USB 相機（上面的說明，輸出與檢查不變）；其他值直接停止（結束碼 1）。
+
+每組只有一張 4 合 1 的 `quad.jpg`，cam0–cam3（= RX0–RX3）各是其中 `cameras[].rect` 的那一格。ingest 不切格（raw 只保存 Pi 的原檔），
+切格在 preprocess。和 USB 不同的地方：
+- 輸入：`group_xxxxx/{quad.jpg, group.json}`；`session.json` 的 `quad`、`cameras[].rect` 不完整時停止（結束碼 1）。
+- 每組檢查 `quad.jpg` 一次：大小 = group.json、SHA-256、JPEG 結構、可解碼、解析度 = `quad.size`。
+- `manifest.csv`：每組 4 列（cam 0–3），`file` 都是 `group_xxxxx/quad.jpg`，最後多一欄 `crop`（`x,y,寬,高`）；
+  `width, height` 是 `quad.jpg` 的解析度；`skew_ms, focus_readback, focus_calib` 空白（B0397 沒有）。
+- `groups.csv`：沒有 `skew_ms, skew_ok`；最後多三欄 Pi 讀回的 `exposure_us, analogue_gain, colour_gains`（只記錄，不檢查，
+  決定 4；Pi 已依讀回標記待重拍）。
+- 完全相同的影像：以 `quad.jpg` 計（同一檔案的 4 格不算重複）。
+- 縮圖總覽：每組 4 格依 `display_rotation` 順時針轉正（只給人看），各放在 `contact_thumb_width` 見方的格子中央。
+- 標定：rig.yaml 的設定檔要有 cam0–cam3、解析度 = 格的大小，才算已標定（同 sfm 的判斷）；
+  否則「設定檔已標定」只警告，sfm 讓 COLMAP 自行估內參（M9b 之前都是這樣）。
+- stats.json：`camera: "B0397"`、`quad{size, tile, rects{cam<i>: [x, y, 寬, 高]}, display_rotation}`；`image_size` = 格的大小；
+  沒有 `skew_ms`。其他鍵同 USB。
+  - `n_images` 與有問題 / 缺少的張數以相機計（一個 `quad.jpg` = 4 張）；`total_mb`、`mean_kb_per_image` 以檔案計（每個 `quad.jpg`）。
+
+檢查（決定 3）：
+- 不做「時間差 ≤ `max_skew_ms` 的組比例」（4 格是同一張畫面）與「對焦讀回與標定相同」（B0397 讀不到對焦），checks.json 不列。
+- 新增「4 格的位置（session.json 的 rect）」：每格在畫面內、大小 = `quad.tile`、4 格不重複。必要條件（`required`）。
+- 其他檢查與門檻同 USB。
+
 ## 2. 錄影模式（M6a）
 
 ### 目的
@@ -143,7 +169,7 @@ stats.json 的鍵：
 ## 程式來源
 
 - 照片模式移植自原資料夾 `S6/ingest.py`。
-- 計算的部分在 `core/capture.py`（檔案檢查）與 `core/plots.py`（縮圖總覽）；
+- 計算的部分在 `core/capture.py`（檔案檢查）與 `core/plots.py`（縮圖總覽）；B0397 的 4 格位置與轉正在 `core/quad.py`（M9a）；
   錄影的索引、掉幀、重疊在 `core/video.py`，GPU 解碼在 `core/jpeg_gpu.py`。
 - 流程在 `steps/ingest.py`（照片）、`steps/ingest_video.py`（錄影）；共用的匯入與標定比對在 `steps/_import.py`。
 - 掉幀算法同 Pi 專案 `pi_rig/recorder.py`。

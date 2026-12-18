@@ -26,7 +26,8 @@ GPU：物品場景不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 
      來源寫進 summary.md；
      M6e（2026-12-16）錄影模式的 S6 / S7 摘要、多段錄影列出每一段的 ingest run、「流程自動採用」的狀態文字；
      M7d（2026-12-16）教室模式 run_room（房間量測、平面圖、可走範圍、三項檢查）、build_targets 的 room、
-     summary.md 的房間一節（物品場景的 summary 由 object_section 產生，內容不變）
+     summary.md 的房間一節（物品場景的 summary 由 object_section 產生，內容不變）；
+     M9a（2026-12-18）B0397 的 S6 摘要不寫時間差
      （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
@@ -136,6 +137,9 @@ def step_metrics(tag: str, s: Mapping[str, Any]) -> str:
         return (f"{g('session')}：{g('n_segments')} 個片段 / {g('n_frames')} 張影格"
                 f"（{fmt(g('duration_s'), '.1f')} 秒），有問題 {g('n_frames_bad')}，"
                 f"兩台重疊 {fmt(g('overlap_ratio'), '.1%')}")
+    if tag == "S6" and g("camera") == "B0397":    # M9a：4 格是同一張畫面，沒有時間差
+        return (f"{g('n_groups')} 組 / {g('n_images')} 張（B0397 4 合 1），"
+                f"損壞 {g('n_images_bad')}、缺漏 {g('n_images_missing')}")
     if tag == "S6":
         return (f"{g('n_groups')} 組 / {g('n_images')} 張，損壞 {g('n_images_bad')}、缺漏 {g('n_images_missing')}，"
                 f"時間差最大 {fmt((g('skew_ms') or {}).get('max'))} ms")

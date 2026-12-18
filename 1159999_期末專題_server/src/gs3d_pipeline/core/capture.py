@@ -14,7 +14,8 @@
   ② 移植自原資料夾（2026-12-12，判斷與數值不變，只補型別）：
      S6/ingest.py 的 sha256_file、check_jpeg_structure、analyze_image、read_sums、list_files、SUMS_NAME、HISTORY_DIR；
      S7/preprocess.py 的 measure（改名 measure_image）
-  ③ 自行撰寫（原資料夾撰寫）：JPEG 結構與 0 填充的判斷、session 檔案清單規則
+  ③ 自行撰寫（原資料夾撰寫）：JPEG 結構與 0 填充的判斷、session 檔案清單規則；
+     M9a（2026-12-18）：measure_image 的計算拆成 measure_gray（B0397 的每格共用；算法、數值不變）
 """
 
 from __future__ import annotations
@@ -113,6 +114,13 @@ def measure_image(path: Path, thumb_w: int) -> dict[str, Any]:
     gray = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)  # [引用] OpenCV：JPEG 解碼為灰階
     if gray is None:
         return {"error": "無法解碼"}
+    return measure_gray(gray, thumb_w)
+
+
+def measure_gray(gray: np.ndarray, thumb_w: int) -> dict[str, Any]:
+    """measure_image 的計算部分（灰階影像；M9a 拆出，B0397 的每格共用，算法不變）。"""
+    import cv2
+
     h, w = gray.shape
     th = max(1, round(h * thumb_w / w))
     small = cv2.resize(gray, (thumb_w, th), interpolation=cv2.INTER_AREA)  # [引用] OpenCV：面積平均縮圖

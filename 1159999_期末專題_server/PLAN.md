@@ -65,6 +65,9 @@
 > parity 的 `site/index.html` 比法改成「原版的每一行依原順序出現在新版」（2026-12-18 使用者同意）。
 > **M9（讀取 B0397 四鏡頭相機的資料，第 5.23 節）：使用者同意（2026-12-18：「都照建議」）**。分成 M9a 照片、
 > M9b 4 顆標定（Pi P5c 後）、M9c 錄影（Pi P5d 後）。決定 5：先完成 M7e 的驗收與 commit，再開始 M9a。
+> M7e 已 commit 並 push（cace065，2026-12-18，使用者授權：「可以commit並push，然後開始M9a」）。
+> **M9a（B0397 照片的 ingest、preprocess）：驗收通過（2026-12-18，p5b_test：ingest 6 組必要條件全過、
+> preprocess 保留 5/6 組、切格 PSNR ≥ 54.8 dB）**（實作說明、驗收紀錄見第 5.23 節末）。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -3171,6 +3174,57 @@ session_summary.json、SHA256SUMS、notes.txt：同 USB
 3. B0397 的 session 不做「時間差比例」與「對焦讀回與標定相同」兩項，checks.json 不列。
 4. Pi 讀回的曝光、增益只記錄在 `groups.csv`，不另加檢查。
 5. 先完成 M7e 的驗收與 commit，再開始 M9a。
+
+**M9a 實作說明**（2026-12-18；沒有執行任何程式）
+- 新模組 `core/quad.py`：版面解析（`parse_layout`）與檢查（`layout_problems`）、縮圖總覽的轉正（`tile_thumbs`）、
+  切格量測（`measure_tiles`）、重新壓縮與 PSNR（`split_tiles`：OpenCV `IMWRITE_JPEG_QUALITY` 100 +
+  `IMWRITE_JPEG_SAMPLING_FACTOR_444`，名稱已查 gs3d 環境 cv2 的 `__init__.pyi`）。
+- `core/capture.py`：`measure_image` 的計算拆成 `measure_gray`（USB 的算法、數值不變；B0397 每格共用）。
+- ingest（`steps/ingest.py`）：
+  - `format_version: 2` → `collect_quad_groups`；其他值或 `mode: video` 加 `format_version` → 結束碼 1（錄影在 M9c）。
+  - 標定的判斷用 sfm 的 `select_rig_profile`（設定檔要有 cam0–3、解析度 = 格），目前的 rig.yaml 不符 → 只警告。
+  - **新增一項檢查**「4 格的位置（session.json 的 rect）」（必要條件）：細節第 4 項的「rect 超出畫面」做成檢查；
+    另外也檢查大小 = tile、編號與位置不重複。門檻沒有數值，不影響 USB。
+  - `_import.calib_checks`：`focus_mismatch` 給 None 時不做對焦的檢查；可以指定沒有標定時的說明（USB 呼叫不變）。
+  - `total_mb`、`mean_kb_per_image` 以檔案計（4 列是同一個 quad.jpg）；`n_images` 以相機計。
+- preprocess（`steps/preprocess.py`）：`measure_quad_groups`（每組灰階解碼一次）、`write_quad_tiles`（保留的組彩色解碼一次、
+  寫 4 個新檔；8 個執行緒）。解碼與編碼用 CPU：照片組數少；4:4:4 只有 OpenCV 能設定（docs/steps/preprocess.md）。
+- evaluate 的 summary：B0397 的 S6 一行不寫時間差。`core/plots.draw_contact_sheets`：組可以沒有 `skew_ms`。
+- 測試：`tests/unit/test_core_quad.py`（版面、轉正方向逐像素、4:4:4 取樣係數、PSNR）、
+  `tests/unit/test_steps_quad.py`（合成 4 組的 session → ingest → preprocess → sfm --dry-run；缺檔、大小、解析度、rect 四種問題；
+  不支援的 format_version）。USB 的測試與 parity 沒有改。
+- `configs/scenes/p5b_test.yaml`：驗收用（profile: object，要和 Pi 拍攝時相同），驗收後可刪。
+
+**M9a 驗收紀錄**
+- 第一次執行（2026-12-18，`workspace/m9a_*.log`）：單元測試 695 passed，但 ruff 1 項（測試的 SIM300 比較順序）、
+  mypy 1 項（ingest.py 的 `frame` 要標型別）未過，已修正（只改寫法）；parity 20 passed。
+  `gs3d pi list`：`pi.host` 沒有設定，讀不到 Pi；指令中的 `<S>` 被照字面執行，ingest 沒有執行，preprocess、sfm 因此找不到上游。
+  驗收指令改成 rsync 下載整個場景資料夾、session 名稱用 `ls` 取得。
+- 第二次執行（2026-12-18，使用者執行；Claude 讀 log 與 run 確認）：
+  - 第 1 項：`check.sh` 全部通過（695 passed，`m9a_check.log`）；parity 第一次已 20 passed（修正只改寫法，未重跑）。
+  - 第 3 項 ingest（run_20261218_093616，session 20261218_154336）：6 組 / 24 張，必要條件全過，結束碼 0；
+    「4 格的位置」4 格各 2028×1520；SHA256SUMS 14 個檔案相符；待重拍 0；「設定檔已標定」警告
+    （rig.yaml 的 object 缺 cam2、cam3 → COLMAP 自行估內參，同計劃）。`groups.csv` 讀回曝光 8317 µs、增益 5.99、
+    白平衡 2.469 / 2.213（6 組相同）。縮圖總覽（Claude 看過 contact_sheet_p01.jpg）：每組 4 格都轉正、場景方向正確。
+  - 第 4 項 preprocess（run_20261218_093616）：保留 5/6 組、各相機 5 張（group_00002 的 cam0、cam2 模糊 → 整組剔除，
+    規則與門檻不變）；切格 JPEG 品質 100、4:4:4，共 46.14 MB（每張約 2.3 MB）；與原圖切格的 PSNR 最低 54.8 dB、平均 55.41 dB。
+  - 第 5 項（選做、只當觀察）sfm（run_20261218_093617）：註冊 8/20（每台 2 張），重投影 0.854 px，1 個模型；
+    「註冊比例」未過門檻（latest 未更新）。這 6 組是在房間裡朝不同方向拍的測試照片（縮圖總覽可見重疊很少），
+    不是重建用的拍法；依規定不為測試資料調整程式或門檻。
+  - **M9a 驗收通過**（第 1–4 項）。
+
+**M9a 驗收指令**（使用者執行）
+```bash
+cd ~/115-PracticalComputerVision/1159999_期末專題_server && conda activate gs3d
+bash scripts/check.sh 2>&1 | tee workspace/m9a_check.log
+python -m pytest -m parity 2>&1 | tee workspace/m9a_parity.log
+# pipeline.yaml 的 pi.host 沒有設定（2026-12-18 第一次執行時 gs3d pi list 提示），改用 rsync 下載整個 p5b_test 場景
+rsync -av --progress -e "ssh -p 22" piuser@<Pi 的 IP>:/mnt/ssd/3dgs_capture/photo/p5b_test/ workspace/incoming/p5b_test/
+S=$(ls workspace/incoming/p5b_test | tail -1)       # session 資料夾名稱
+gs3d run ingest --scene p5b_test --source workspace/incoming/p5b_test/$S 2>&1 | tee workspace/m9a_ingest.log
+gs3d run preprocess --scene p5b_test 2>&1 | tee workspace/m9a_preprocess.log
+gs3d run sfm --scene p5b_test 2>&1 | tee workspace/m9a_sfm.log      # 選做，只當觀察
+```
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 
