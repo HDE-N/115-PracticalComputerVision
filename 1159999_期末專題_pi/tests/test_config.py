@@ -64,16 +64,17 @@ def test_quadcam_keys_normalized(tmp_path: Path) -> None:
 def test_quad_controls() -> None:
     cfg = load_config()
     fixed = {"AeEnable": False, "Sharpness": 0.0}
-    assert quad_controls(cfg, None) == {**fixed, "ExposureTime": 10000, "AnalogueGain": 1.0, "AwbEnable": True}
+    assert cfg["quadcam"]["default_controls"]["ExposureTime"] == 8333      # 60 Hz 燈光不產生光柵（2026-12-18）
+    assert quad_controls(cfg, None) == {**fixed, "ExposureTime": 8333, "AnalogueGain": 1.0, "AwbEnable": True}
     assert quad_controls(cfg, "room") == quad_controls(cfg, None)          # 沒有 controls：預設值
     obj = cfg["profiles"]["object"]["controls"]
-    assert quad_controls(cfg, "object") == {**fixed, "ExposureTime": 10000, "AnalogueGain": 1.0, **obj,
+    assert quad_controls(cfg, "object") == {**fixed, "ExposureTime": 8333, "AnalogueGain": 1.0, **obj,
                                             "AwbEnable": "ColourGains" not in obj,
                                             **({"ColourGains": tuple(obj["ColourGains"])} if "ColourGains" in obj
                                                else {})}
     c2 = copy.deepcopy(cfg)
     c2["profiles"]["object"]["controls"] = {"AnalogueGain": 2.0, "ColourGains": [1.8, 1.6]}
-    assert quad_controls(c2, "object") == {**fixed, "ExposureTime": 10000, "AnalogueGain": 2.0,
+    assert quad_controls(c2, "object") == {**fixed, "ExposureTime": 8333, "AnalogueGain": 2.0,
                                            "ColourGains": (1.8, 1.6), "AwbEnable": False}
     with pytest.raises(ConfigError, match="nope"):
         quad_controls(cfg, "nope")
@@ -179,6 +180,7 @@ def test_write_camera_controls_merges_and_keeps_comments(pi_yaml: Path) -> None:
     assert cfg["profiles"]["object"]["focus_absolute"] == 300
     assert cfg["profiles"]["room"] == {"focus_absolute": 100}
     assert "# 各相機個別覆寫（測試）" in after
+    assert "    # B0397（2026-12-18 P5a 驗收" in after                 # cameras 區塊後、controls 前的註解保留
     # 其他行（含註解）不變：只有 cameras 區塊的 3 行不同
     diff = [(a, b) for a, b in zip(before.splitlines(), after.splitlines(), strict=True) if a != b]
     assert len(diff) == 3

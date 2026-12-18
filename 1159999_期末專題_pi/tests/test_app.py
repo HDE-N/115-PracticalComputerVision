@@ -50,7 +50,12 @@ def test_index(client: Any) -> None:
     assert r.headers["Cache-Control"] == "no-store"
 
 
-def test_status(client: Any) -> None:
+def _rotation(cfg: dict[str, Any]) -> dict[str, int]:
+    """設定檔的顯示旋轉（JSON 的鍵是字串）。測試不假設全為 0：pi.yaml 存的是實機調整後的值。"""
+    return {str(k): v for k, v in cfg["quadcam"]["display_rotation"].items()}
+
+
+def test_status(client: Any, cfg: dict[str, Any]) -> None:
     s = client.get("/api/status").get_json()
     assert s["profile"] == "object" and "object" in s["profiles"]
     assert s["busy"] is None
@@ -62,7 +67,7 @@ def test_status(client: Any) -> None:
     assert {"brightness", "saturated_pct", "sharpness"} == set(st)
     q = s["quad"]
     assert s["legacy"] is True and s["not_yet"] is None
-    assert q["model"] == "B0397" and q["size"] == QUAD_SENSOR and q["rotation"] == {"0": 0, "1": 0, "2": 0, "3": 0}
+    assert q["model"] == "B0397" and q["size"] == QUAD_SENSOR and q["rotation"] == _rotation(cfg)
     assert set(q["tiles"]) == {"0", "1", "2", "3"}
     assert set(q["tiles"]["0"]) == {"brightness", "saturated_pct", "sharpness"}
     assert set(q["peaks"]) == {"0", "1", "2", "3"} and q["peaks"]["0"] > 0
@@ -103,18 +108,20 @@ def test_quad_control(client: Any, fake_quad: FakeQuad) -> None:
         assert r.status_code == 400 and r.get_json()["ok"] is False, body
 
 
-def test_quad_awb_rotation_peaks(client: Any, rig: Rig, fake_quad: FakeQuad) -> None:
+def test_quad_awb_rotation_peaks(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: dict[str, Any]) -> None:
     j = client.post("/api/quad/awb", json={"mode": "lock"}).get_json()
     assert j["ok"] and j["wanted"]["AwbEnable"] is False and j["wanted"]["ColourGains"] == [1.9, 1.5]
     j = client.post("/api/quad/awb", json={"mode": "auto"}).get_json()
     assert j["ok"] and j["wanted"]["AwbEnable"] is True and "ColourGains" not in j["wanted"]
     assert client.post("/api/quad/awb", json={"mode": "x"}).status_code == 400
 
-    j = client.post("/api/quad/rotation", json={"rx": 2, "deg": 180}).get_json()
-    assert j["ok"] and j["rotation"] == {"0": 0, "1": 0, "2": 180, "3": 0}
+    old = _rotation(cfg)
+    deg = (old["2"] + 90) % 360                                                # 和原值不同
+    j = client.post("/api/quad/rotation", json={"rx": 2, "deg": deg}).get_json()
+    assert j["ok"] and j["rotation"] == {**old, "2": deg}
     for body in ({"rx": 2, "deg": 45}, {"rx": 7, "deg": 90}, {"rx": 1}):
         assert client.post("/api/quad/rotation", json=body).status_code == 400, body
-    assert load_yaml(rig.config_path)["quadcam"]["display_rotation"][2] == 0   # 按儲存前不寫入
+    assert load_yaml(rig.config_path)["quadcam"]["display_rotation"][2] == old["2"]   # 按儲存前不寫入
 
     rig.quad_stats()
     assert set(rig.peaks) == {0, 1, 2, 3}
@@ -165,13 +172,15 @@ def test_tune_and_save(client: Any, rig: Rig, pi_yaml: Path, cfg: dict[str, Any]
     assert json.loads(rec.read_text(encoding="utf-8"))["result"]["gain"] == 3.0
     assert s["quad"]["wanted"]["AnalogueGain"] == 3.0 and s["quad"]["wanted"]["AwbEnable"] is False
 
-    assert client.post("/api/quad/rotation", json={"rx": 3, "deg": 270}).get_json()["ok"]
+    deg3 = (before["quadcam"]["display_rotation"][3] + 90) % 360                     # 和原值不同
+    assert client.post("/api/quad/rotation", json={"rx": 3, "deg": deg3}).get_json()["ok"]
     r = client.post("/api/save")
     assert r.status_code == 200, r.get_json()
     after = load_yaml(pi_yaml)
-    assert after["profiles"]["object"]["controls"] == {"ExposureTime": 10000, "AnalogueGain": 3.0,
+    exposure = before["profiles"]["object"]["controls"]["ExposureTime"]          # 自動調整不改曝光
+    assert after["profiles"]["object"]["controls"] == {"ExposureTime": exposure, "AnalogueGain": 3.0,
                                                        "ColourGains": [1.9, 1.5]}
-    assert after["quadcam"]["display_rotation"] == {0: 0, 1: 0, 2: 0, 3: 270}
+    assert after["quadcam"]["display_rotation"] == {**before["quadcam"]["display_rotation"], 3: deg3}
     assert after["profiles"]["object"]["cameras"] == before["profiles"]["object"]["cameras"]   # USB 的值不動
     assert after["profiles"]["room"] == before["profiles"]["room"]
     assert "# 每個 RX 在 4 合 1 畫面的位置" in pi_yaml.read_text(encoding="utf-8")                 # 註解保留

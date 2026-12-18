@@ -31,14 +31,14 @@
 | 項目 | 事實 |
 |------|------|
 | 主機 | **2026-12-13 起：Raspberry Pi 4 Model B Rev 1.5（8 GB），主機名稱 `res4`**（使用者確認）。原資料夾實測時用的是 Pi 5（2 GB，`immich-vv202`），本表其他列若是 Pi 5 時的紀錄會註明。作業系統版本待確認 |
-| Python | **P5a 起 pi_rig 用系統 Python 3.13**（picamera2 只在系統 Python）；Flask、OpenCV、PyYAML 以 `apt` 安裝（python3-flask、python3-opencv、python3-yaml；實際版本待使用者在 Pi 上查）。P4 之前用 conda 環境 `rig`（OpenCV 5.x、numpy、PyYAML、Flask；沒有 scipy），只剩 USB 相機時使用 |
+| Python | **P5a 起 pi_rig 用系統 Python 3.13**（picamera2 只在系統 Python）；Flask、OpenCV、PyYAML 以 `apt` 安裝（python3-flask、python3-opencv、python3-yaml；2026-12-18 使用者在 Pi 上查：Flask 3.1.1、OpenCV 4.10.0、PyYAML 6.0.2）。P4 之前用 conda 環境 `rig`（OpenCV 5.x、numpy、PyYAML、Flask；沒有 scipy），只剩 USB 相機時使用 |
 | 相機 | 通用 USB 相機（USB ID `5843:e603`，「WebCamera」），預設 2 台，USB 2.0 |
 | 格式 | MJPG 2048×1536 / 1920×1080 / 1280×720 皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG 2048×1536，保存原始 JPEG bytes** |
 | 相機路徑 | Pi 4（2026-12-13 `ls -l /dev/v4l/by-path/`）：cam0 `/dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.3:1.0-video-index0`、cam1 `…-usb-0:1.4:1.0-video-index0`（左右待網頁畫面確認）。**一律用 by-path**，`/dev/videoN` 會互換；換主機或換 USB 孔路徑就會變，要請使用者重新查 |
 | USB 頻寬 | Pi 4 的 4 個 USB 孔都經過同一顆 VL805；兩台相機都在同一條 USB 2.0 匯流排（`lsusb` Bus 001），SSD 在 USB 3.0（Bus 002）。Pi 5 時兩台在不同控制器。**兩台同時 2048×1536@30 是否跑得動，以 P0 驗收的 fps 為準** |
 | 配置 | 左右並排。**2026-12-14 重新標定**：間距實測 370.0 mm（標定 371.0 mm）；對焦 cam0 130、cam1 145（object）。原本的 341 mm 與 2026-12-02 的外參已作廢 |
 | 控制項 | `focus_absolute` 0–1023（只能軟體對焦；內建 AF 不可靠、不回報位置）；**曝光控制項實際無作用**（寫入值不改變亮度），亮度只能靠 `gain` 與照明；`white_balance_temperature` 只有 1–5；`power_line_frequency` 要設 2（60 Hz，台灣）；`sharpness` 0 |
-| 燈光閃爍 | 2026-12-14 使用者回報：串流畫面兩台都有往上浮動的暗色橫帶（燈光閃爍 + 捲簾快門）；**關掉部分燈具後正常**。曝光控制無作用，`power_line_frequency` 無法完全消除，**拍攝、標定、錄影時要關掉會閃爍的燈** |
+| 燈光閃爍 | 2026-12-14 使用者回報：串流畫面兩台都有往上浮動的暗色橫帶（燈光閃爍 + 捲簾快門）；**關掉部分燈具後正常**。曝光控制無作用，`power_line_frequency` 無法完全消除，**拍攝、標定、錄影時要關掉會閃爍的燈**（USB 相機）。**B0397（2026-12-18 實測）**：曝光 10000 µs 時同樣有光柵、調燈沒用；**曝光設成 8333 µs（60 Hz 電網的燈光閃爍週期 1/120 秒）後光柵消失**。曝光要用 8333 的整數倍 |
 | 同步 | 兩台沒有硬體同步；同時刻的影格最多差約半個影格時間（約 17 ms） |
 | 原始檔 | JPEG 在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常，**不可裁掉**（會改變 SHA-256） |
 | 供電 | Pi 5 時：行動電源 Aukey PB-Y37（5V 3A）、`config.txt` 加 `usb_max_current_enable=1`（Pi 5 專用設定）。Pi 4 的供電待確認；都以 `vcgencmd get_throttled` 檢查電壓不足 |
