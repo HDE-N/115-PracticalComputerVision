@@ -1,14 +1,16 @@
 """共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本、合成的標定照片。
 
-假相機產生棋盤格影像：
+假 USB 相機（FakeCamera，P5d 前的拍照、標定、錄影用）產生棋盤格影像：
 - 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
 - 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
 ImageCamera：拍照時依序送出指定的 JPEG（合成的 ChArUco 照片，標定測試用）。
 錄影：假相機不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
+FakeQuad（P5a）：與 quadcam.QuadCamera 介面相同的假 B0397；4 格棋盤格，各格亮度 = 基準亮度 × 類比增益；
+  控制項立即生效；曝光讀回值依感光元件的行時間量化（10000 → 9976，同實機）；白平衡自動時讀回固定的 AWB_GAINS。
 
 程式來源：
   ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
-  ② synth_calib（合成標定照片）
+  ② synth_calib（合成標定照片）；pi_rig.quadcam（tile_rect、controls_mismatch、控制項範圍）
   ③ 自行撰寫
 """
 
@@ -24,9 +26,11 @@ import numpy as np
 import pytest
 
 from pi_rig.cameras import Frame
-from pi_rig.config import DEFAULT_CONFIG, load_config
+from pi_rig.config import DEFAULT_CONFIG, QUAD_RX, load_config
+from pi_rig.quadcam import EXPOSURE_MIN_US, GAIN_RANGE, controls_mismatch, tile_rect, tile_size
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+QUAD_SENSOR = [512, 384]          # 測試用的小畫面（每格 256×192）
 
 
 def checker(w: int = 256, h: int = 192, block: int = 8) -> np.ndarray:
@@ -139,6 +143,111 @@ class ImageCamera(FakeCamera):
         return [Frame(base + (k + 1) * 1e-3, time.time(), data, True) for k in range(n)]
 
 
+class FakeQuad:
+    """與 quadcam.QuadCamera 介面相同的假 B0397（見模組說明）。"""
+
+    cam_id = "quad"
+    AWB_GAINS = (1.9, 1.5)
+
+    def __init__(self, cfg: dict[str, Any], base: tuple[float, ...] = (30.0, 35.0, 40.0, 45.0)):
+        q = cfg["quadcam"]
+        self.size = (int(q["sensor"][0]), int(q["sensor"][1]))
+        self.tile = tile_size(self.size)
+        self.tiles = {int(k): tuple(v) for k, v in q["tiles"].items()}
+        self.frame_duration_us = int(q["frame_duration_us"])
+        self.base = dict(zip(QUAD_RX, base, strict=True))
+        self.tex = checker(*self.tile)
+        self._wanted: dict[str, Any] = {}
+        self.set_log: list[dict[str, Any]] = []
+        self.frames = 0
+        self.t_sensor = 100.0
+        self.stopped = False
+        self.subs: list[Any] = []
+
+    # -- 控制項
+    def control_range(self, name: str) -> tuple[float, float]:
+        if name == "ExposureTime":
+            return EXPOSURE_MIN_US, self.frame_duration_us
+        if name == "AnalogueGain":
+            return GAIN_RANGE
+        raise ValueError(f"只能手動設定 ExposureTime、AnalogueGain（收到 {name}）")
+
+    def set_controls(self, controls: dict[str, Any]) -> list[str]:
+        self.set_log.append(dict(controls))
+        if controls.get("AwbEnable") is True:
+            self._wanted.pop("ColourGains", None)
+        self._wanted.update({k: (tuple(v) if isinstance(v, list) else v) for k, v in controls.items()})
+        return []
+
+    @property
+    def wanted(self) -> dict[str, Any]:
+        return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self._wanted.items()}
+
+    def gain(self) -> float:
+        return float(self._wanted.get("AnalogueGain", 1.0))
+
+    def readback(self, md: dict[str, Any] | None = None) -> dict[str, Any]:
+        w = self._wanted
+        cg = w.get("ColourGains") if w.get("AwbEnable") is False else self.AWB_GAINS
+        return {"ExposureTime": int(int(w.get("ExposureTime", 10000)) * 0.9976), "AnalogueGain": self.gain(),
+                "ColourGains": [float(x) for x in cg], "Lux": 300.0, "ColourTemperature": 4500}
+
+    def wait_controls(self, wanted: dict[str, Any], timeout: float = 3.0
+                      ) -> tuple[dict[str, Any], float | None, list[str]]:
+        rb = self.readback()
+        bad = controls_mismatch(wanted, rb)
+        return rb, (None if bad else self.t_sensor), bad
+
+    # -- 影格
+    def image(self) -> np.ndarray:
+        w, h = self.size
+        img = np.zeros((h, w), np.uint8)
+        for rx, pos in self.tiles.items():
+            x, y, tw, th = tile_rect(pos, self.size)
+            img[y:y + th, x:x + tw] = np.clip(self.tex * 2.0 * self.base[rx] * self.gain(), 0, 255).astype(np.uint8)
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+    def _frame(self) -> Frame:
+        ok, buf = cv2.imencode(".jpg", self.image(), [cv2.IMWRITE_JPEG_QUALITY, 95])
+        assert ok
+        self.frames += 1
+        self.t_sensor += 0.2
+        return Frame(time.monotonic(), time.time(), buf.tobytes(), True, self.t_sensor)
+
+    def frames_after(self, t_mono: float, n: int, timeout: float, min_t_buf: float | None = None) -> list[Frame]:
+        return [self._frame() for _ in range(n)]
+
+    def latest(self) -> Frame | None:
+        return self._frame()
+
+    def recent(self) -> list[Frame]:
+        return [self._frame() for _ in range(3)]
+
+    def subscribe(self, fn: Any) -> None:
+        self.subs.append(fn)
+
+    def unsubscribe(self, fn: Any) -> None:
+        if fn in self.subs:
+            self.subs.remove(fn)
+
+    def fps(self) -> float:
+        return 5.0
+
+    def info(self) -> dict[str, Any]:
+        return {"model": "B0397", "size": list(self.size), "tile": list(self.tile), "bit_depth": 12,
+                "frame_duration_us": self.frame_duration_us, "expected_fps": 5.0, "jpeg_quality": 90, "fps": 5.0,
+                "frames": self.frames, "running": not self.stopped, "start_retries": 0, "restarts": 0,
+                "md_missing": 0, "error": None, "events": []}
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+@pytest.fixture
+def fake_quad(cfg: dict[str, Any]) -> FakeQuad:
+    return FakeQuad(cfg)
+
+
 @pytest.fixture
 def fake_cams() -> list[FakeCamera]:
     """cam0：對焦目標 437、基準亮度 60（預期 gain 48）；cam1：對焦目標 612、基準亮度 90（預期 gain 16）。"""
@@ -172,10 +281,12 @@ def synth() -> Any:
 
 @pytest.fixture
 def cfg(pi_yaml: Path, tmp_path: Path) -> dict[str, Any]:
-    """讀入副本，資料根目錄改到 tmp（允許和根檔案系統同一個裝置），自動調整的等待時間改成 0。"""
+    """讀入副本，資料根目錄改到 tmp（允許和根檔案系統同一個裝置），自動調整的等待時間改成 0，
+    B0397 的畫面改成 QUAD_SENSOR（小畫面，測試快）。"""
     c = load_config(pi_yaml)
     root = tmp_path / "ssd"
     root.mkdir()
     c["storage"].update(root=str(root), allow_sd_card=True, min_free_gb=0)
-    c["tuning"].update(gain_settle_s=0.0, focus_settle_s=0.0)
+    c["tuning"].update(gain_settle_s=0.0, awb_settle_s=0.0)
+    c["quadcam"]["sensor"] = list(QUAD_SENSOR)
     return c

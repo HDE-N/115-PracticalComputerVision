@@ -1,6 +1,8 @@
 """app.py：Rig 與網址（Flask 測試用戶端，假相機）。
 
 程式來源：① pytest、Flask test_client ③ 自行撰寫
+P5a（2026-12-18）：相機設定、自動調整、儲存、預覽改用假 B0397（FakeQuad）；拍照、標定、錄影仍用假 USB 相機
+  （legacy_cams）；沒有 USB 相機時這些 API 回覆尚未改成 B0397。
 """
 
 from __future__ import annotations
@@ -14,17 +16,17 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import FakeCamera, ImageCamera
-from pi_rig.app import BusyError, Rig, create_app
+from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageCamera
+from pi_rig.app import NOT_YET, BusyError, Rig, create_app
 from pi_rig.cameras import Frame
-from pi_rig.config import load_yaml, wanted_controls
+from pi_rig.config import load_config, load_yaml, quad_controls, wanted_controls
 
 pytest.importorskip("flask")   # create_app 在函式內才匯入 Flask；沒有安裝時略過本檔
 
 
 @pytest.fixture
-def rig(cfg: dict[str, Any], pi_yaml: Path, fake_cams: list[FakeCamera]) -> Rig:
-    return Rig(cfg, pi_yaml, fake_cams, "object")
+def rig(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> Rig:
+    return Rig(cfg, pi_yaml, fake_quad, "object", legacy_cams=fake_cams)
 
 
 @pytest.fixture
@@ -58,6 +60,13 @@ def test_status(client: Any) -> None:
     assert [c["id"] for c in s["cameras"]] == [0, 1]
     st = s["cameras"][0]["stats"]
     assert {"brightness", "saturated_pct", "sharpness"} == set(st)
+    q = s["quad"]
+    assert s["legacy"] is True and s["not_yet"] is None
+    assert q["model"] == "B0397" and q["size"] == QUAD_SENSOR and q["rotation"] == {"0": 0, "1": 0, "2": 0, "3": 0}
+    assert set(q["tiles"]) == {"0", "1", "2", "3"}
+    assert set(q["tiles"]["0"]) == {"brightness", "saturated_pct", "sharpness"}
+    assert set(q["peaks"]) == {"0", "1", "2", "3"} and q["peaks"]["0"] > 0
+    assert q["ranges"] == {"ExposureTime": [100, 100000], "AnalogueGain": [1.0, 16.0]}
 
 
 def test_stream_route(client: Any, rig: Rig) -> None:
@@ -73,25 +82,51 @@ def test_render_preview(rig: Rig) -> None:
     jpg = rig.render_preview()
     assert jpg is not None
     img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
-    w, h = 2048 // 4, 1536 // 4                 # 依 pi.yaml 的解析度與 preview_reduce
-    assert img.shape == (h, 2 * w + 4, 3)
+    side = QUAD_SENSOR[0] // 2 // 4             # 每格的長邊（依 quadcam.sensor 與 preview_reduce）
+    assert img.shape == (2 * side + 4, 2 * side + 4, 3)
+    rig.set_rotation(1, 90)                     # 旋轉後大小不變（正方形格子）
+    assert cv2.imdecode(np.frombuffer(rig.render_preview(), np.uint8), cv2.IMREAD_COLOR).shape == img.shape
 
 
-def test_control(client: Any, fake_cams: list[FakeCamera]) -> None:
-    r = client.post("/api/control", json={"cam": 1, "name": "gain", "value": 32})
-    assert r.status_code == 200 and r.get_json()["readback"]["gain"] == 32
-    assert fake_cams[1].controls["gain"] == 32
-    for body in ({"cam": 0, "name": "sharpness", "value": 1}, {"cam": 0, "name": "gain", "value": 999},
-                 {"cam": 5, "name": "gain", "value": 1}, {"cam": 0}):
-        r = client.post("/api/control", json=body)
+def test_quad_control(client: Any, fake_quad: FakeQuad) -> None:
+    r = client.post("/api/quad/control", json={"name": "ExposureTime", "value": 20000})
+    j = r.get_json()
+    assert r.status_code == 200 and j["mismatch"] == []
+    assert abs(j["readback"]["ExposureTime"] - 19952) <= 1          # 讀回值量化（相差 < 2% 視為相同）
+    assert fake_quad.wanted["ExposureTime"] == 20000
+    r = client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2.5})
+    assert r.status_code == 200 and fake_quad.wanted["AnalogueGain"] == 2.5
+    for body in ({"name": "Sharpness", "value": 1}, {"name": "ExposureTime", "value": 200000},
+                 {"name": "ExposureTime", "value": 50}, {"name": "AnalogueGain", "value": 0.5},
+                 {"name": "AnalogueGain", "value": "x"}, {}):
+        r = client.post("/api/quad/control", json=body)
         assert r.status_code == 400 and r.get_json()["ok"] is False, body
+
+
+def test_quad_awb_rotation_peaks(client: Any, rig: Rig, fake_quad: FakeQuad) -> None:
+    j = client.post("/api/quad/awb", json={"mode": "lock"}).get_json()
+    assert j["ok"] and j["wanted"]["AwbEnable"] is False and j["wanted"]["ColourGains"] == [1.9, 1.5]
+    j = client.post("/api/quad/awb", json={"mode": "auto"}).get_json()
+    assert j["ok"] and j["wanted"]["AwbEnable"] is True and "ColourGains" not in j["wanted"]
+    assert client.post("/api/quad/awb", json={"mode": "x"}).status_code == 400
+
+    j = client.post("/api/quad/rotation", json={"rx": 2, "deg": 180}).get_json()
+    assert j["ok"] and j["rotation"] == {"0": 0, "1": 0, "2": 180, "3": 0}
+    for body in ({"rx": 2, "deg": 45}, {"rx": 7, "deg": 90}, {"rx": 1}):
+        assert client.post("/api/quad/rotation", json=body).status_code == 400, body
+    assert load_yaml(rig.config_path)["quadcam"]["display_rotation"][2] == 0   # 按儲存前不寫入
+
+    rig.quad_stats()
+    assert set(rig.peaks) == {0, 1, 2, 3}
+    assert client.post("/api/quad/peaks/reset").get_json()["ok"] and rig.peaks == {}
 
 
 def test_busy_rejects(client: Any, rig: Rig) -> None:
     rig.begin("錄影")
     try:
-        r = client.post("/api/control", json={"cam": 0, "name": "gain", "value": 1})
+        r = client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2})
         assert r.status_code == 409 and "錄影" in r.get_json()["error"]
+        assert client.post("/api/quad/awb", json={"mode": "auto"}).status_code == 409
         assert client.post("/api/tune").status_code == 409
         assert client.post("/api/save").status_code == 409
         with pytest.raises(BusyError):
@@ -100,37 +135,80 @@ def test_busy_rejects(client: Any, rig: Rig) -> None:
         rig.end()
 
 
-def test_apply_profile(client: Any, rig: Rig, fake_cams: list[FakeCamera]) -> None:
+def test_apply_profile(client: Any, rig: Rig, fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> None:
     r = client.post("/api/profile", json={"profile": "room"})
-    assert r.status_code == 200
-    for c in fake_cams:
+    assert r.status_code == 200 and r.get_json()["result"]["mismatch"] == []
+    assert fake_quad.set_log[-1] == quad_controls(rig.cfg, "room")
+    assert fake_quad.wanted["AnalogueGain"] == 1.0 and fake_quad.wanted["AwbEnable"] is True
+    for c in fake_cams:                         # P5d 前 USB 相機也套用
         want = {k: int(v) for k, v in wanted_controls(rig.cfg, "room", c.cam_id).items() if v is not None}
         assert want["focus_absolute"] == 100
         assert all(c.controls[k] == v for k, v in want.items())
     assert rig.profile == "room"
+    assert client.post("/api/profile", json={"profile": "object"}).status_code == 200
+    assert fake_quad.wanted["AnalogueGain"] == rig.cfg["profiles"]["object"]["controls"]["AnalogueGain"]
     assert client.post("/api/profile", json={"profile": "nope"}).status_code == 400
 
 
 def test_tune_and_save(client: Any, rig: Rig, pi_yaml: Path, cfg: dict[str, Any]) -> None:
+    assert client.post("/api/profile", json={"profile": "object"}).get_json()["ok"]
+    before = load_yaml(pi_yaml)
     assert client.post("/api/tune").get_json()["ok"] is True
     s = _wait_tune(client)
     t = s["tune"]
     assert t["error"] is None, t["error"]
     res = t["result"]
-    assert res["0"]["gain"]["best"] == 48 and abs(res["0"]["focus"]["best"] - 437) <= 5
-    assert res["1"]["gain"]["best"] == 16 and abs(res["1"]["focus"]["best"] - 612) <= 5
+    assert res["gain"] == 3.0 and res["colour_gains"] == [1.9, 1.5] and res["warnings"] == []
     # 掃描紀錄存在資料根目錄的 tuning/ 下
     rec = Path(t["record"])
     assert rec.parent.resolve() == Path(cfg["storage"]["root"]).resolve() / "tuning" and rec.exists()
-    # 狀態列的讀回值已更新
-    assert s["cameras"][0]["controls"] == {"focus_absolute": res["0"]["focus"]["best"], "gain": 48}
+    assert json.loads(rec.read_text(encoding="utf-8"))["result"]["gain"] == 3.0
+    assert s["quad"]["wanted"]["AnalogueGain"] == 3.0 and s["quad"]["wanted"]["AwbEnable"] is False
 
+    assert client.post("/api/quad/rotation", json={"rx": 3, "deg": 270}).get_json()["ok"]
     r = client.post("/api/save")
     assert r.status_code == 200, r.get_json()
-    cams = load_yaml(pi_yaml)["profiles"]["object"]["cameras"]
-    assert cams[0] == {"focus_absolute": res["0"]["focus"]["best"], "gain": 48}
-    assert cams[1] == {"focus_absolute": res["1"]["focus"]["best"], "gain": 16}
+    after = load_yaml(pi_yaml)
+    assert after["profiles"]["object"]["controls"] == {"ExposureTime": 10000, "AnalogueGain": 3.0,
+                                                       "ColourGains": [1.9, 1.5]}
+    assert after["quadcam"]["display_rotation"] == {0: 0, 1: 0, 2: 0, 3: 270}
+    assert after["profiles"]["object"]["cameras"] == before["profiles"]["object"]["cameras"]   # USB 的值不動
+    assert after["profiles"]["room"] == before["profiles"]["room"]
+    assert "# 每個 RX 在 4 合 1 畫面的位置" in pi_yaml.read_text(encoding="utf-8")                 # 註解保留
+    assert rig.cfg["profiles"]["object"]["controls"]["AnalogueGain"] == 3.0                         # 重新讀入
+    assert quad_controls(load_config(pi_yaml), "object")["AwbEnable"] is False
     assert client.get("/api/status").get_json()["tune"]["saved"] is True
+
+    # 白平衡改回自動後儲存：不寫 ColourGains
+    assert client.post("/api/quad/awb", json={"mode": "auto"}).get_json()["ok"]
+    assert client.post("/api/save").status_code == 200
+    assert "ColourGains" not in load_yaml(pi_yaml)["profiles"]["object"]["controls"]
+
+
+def test_save_requires_exposure_and_gain(client: Any, rig: Rig, pi_yaml: Path) -> None:
+    before = pi_yaml.read_text(encoding="utf-8")
+    r = client.post("/api/save")                # 還沒套用設定檔：沒有曝光與增益的設定值
+    assert r.status_code == 400 and "不寫入" in r.get_json()["error"]
+    assert pi_yaml.read_text(encoding="utf-8") == before
+
+
+def test_legacy_disabled_without_usb(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad) -> None:
+    """Pi 上沒有 USB 相機：拍照、標定、錄影回覆尚未改成 B0397；相機設定與自動調整照常。"""
+    rig = Rig(cfg, pi_yaml, fake_quad, "object")
+    client = create_app(rig).test_client()
+    for url, js in [("/api/photo/start", {"scene": "box"}), ("/api/photo/resume", {"scene": "box", "session": "x"}),
+                    ("/api/calib/start", {}), ("/api/calib/resume", {"scene": "object", "session": "x"}),
+                    ("/api/record/start", {"scene": "box"})]:
+        r = client.post(url, json=js)
+        assert r.status_code == 400 and r.get_json()["error"] == NOT_YET, url
+    s = client.get("/api/status").get_json()
+    assert s["legacy"] is False and s["not_yet"] == NOT_YET and s["cameras"] == []
+    assert s["rig"] == {"state": "none", "text": "B0397 尚未標定（P5c）"}
+    assert client.post("/api/profile", json={"profile": "object"}).status_code == 200
+    assert client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2}).status_code == 200
+    assert rig.render_preview() is not None
+    rig.stop()
+    assert fake_quad.stopped
 
 
 def test_tune_record_skipped_when_storage_bad(client: Any, rig: Rig, tmp_path: Path) -> None:
@@ -155,7 +233,7 @@ def test_photo_and_files_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera]
     # session 開著時鎖定相機設定
     assert client.post("/api/tune").status_code == 409
     assert client.post("/api/profile", json={"profile": "room"}).status_code == 409
-    r = client.post("/api/control", json={"cam": 0, "name": "gain", "value": 5})
+    r = client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2})
     assert r.status_code == 409 and "拍照 session" in r.get_json()["error"]
 
     shots = [client.post("/api/photo/capture").get_json() for _ in range(2)]
@@ -218,7 +296,7 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     cams = [ImageCamera(0, [g[0] for g in synth.groups]), ImageCamera(1, [g[1] for g in synth.groups])]
     for c in cams:
         c.set_controls(wanted_controls(cfg, "object", c.cam_id))
-    rig = Rig(cfg, pi_yaml, cams, "object")
+    rig = Rig(cfg, pi_yaml, FakeQuad(cfg), "object", legacy_cams=cams)
     client = create_app(rig).test_client()
 
     s = client.get("/api/status").get_json()
@@ -234,7 +312,7 @@ def test_calib_flow(cfg: dict[str, Any], pi_yaml: Path, synth: Any) -> None:
     sdir = Path(cfg["storage"]["root"]).resolve() / r["path"]
     assert client.post("/api/photo/start", json={"scene": "box"}).status_code == 409   # 同時只能開一個 session
     assert client.post("/api/photo/capture").status_code == 400
-    r = client.post("/api/control", json={"cam": 0, "name": "gain", "value": 5})
+    r = client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2})
     assert r.status_code == 409 and "標定 session" in r.get_json()["error"]
     st = client.get("/api/status").get_json()
     assert st["photo"] is None and st["calib"]["session"]["session"] == sess
@@ -336,7 +414,7 @@ def test_stop_ends_open_session(rig: Rig, fake_cams: list[FakeCamera], cfg: dict
     d = Path(cfg["storage"]["root"]).resolve() / info["path"]
     summary = (d / "session_summary.json").read_text(encoding="utf-8")
     assert "程式結束" in summary and (d / "SHA256SUMS").is_file()
-    assert rig.photo is None and all(c.stopped for c in fake_cams)
+    assert rig.photo is None and all(c.stopped for c in fake_cams) and rig.quad.stopped
 
 
 # ---------------------------------------------------------------- 錄影（P3）
@@ -369,7 +447,8 @@ def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: di
     # 錄影中不能拍照、標定、改相機設定、自動調整
     for url, js in [("/api/photo/start", {"scene": "x"}), ("/api/calib/start", {}), ("/api/tune", {}),
                     ("/api/profile", {"profile": "object"}),
-                    ("/api/control", {"cam": 0, "name": "gain", "value": 3})]:
+                    ("/api/quad/control", {"name": "AnalogueGain", "value": 3}),
+                    ("/api/quad/awb", {"mode": "auto"})]:
         resp = client.post(url, json=js)
         assert resp.status_code == 409 and "正在錄影" in resp.get_json()["error"], url
     q = {"kind": "video", "scene": "desk_rec", "session": sess}
@@ -386,7 +465,7 @@ def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: di
     assert r["ok"] and r["summary"]["segments"] == 2 and r["summary"]["cameras"]["cam0"]["frames"] == 75
     s = client.get("/api/status").get_json()
     assert not s["recording"] and s["record"]["state"] == "stopped"
-    assert rig.preview_fps() == 10.0
+    assert rig.preview_fps() == float(cfg["web"]["preview_fps"])
     assert client.post("/api/record/stop").status_code == 400
 
     v = next(x for x in client.get("/api/files").get_json()["sessions"] if x["kind"] == "video")

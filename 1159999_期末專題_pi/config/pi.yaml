@@ -1,8 +1,25 @@
-# 拍攝端（Raspberry Pi）設定：python -m pi_rig 讀取本檔
-# 相機、控制項、對焦設定檔的數值複製自原資料夾 ../1159999_期末專題/config/pi.yaml（2026-12-13）。
-# 相機一律以「實體 USB 孔」路徑（/dev/v4l/by-path/...）開啟，避免 /dev/videoN 重新開機後互換。
+# 拍攝端（Raspberry Pi）設定：python3 -m pi_rig 讀取本檔
+# P5a 起相機是 B0397（quadcam 區塊，PLAN.md 第 10 節）。下面 cameras / stream / controls 是 USB 相機的設定，
+# 拍照、標定、錄影改寫完成（P5d）前保留給舊程式與單元測試；Pi 上不再開啟 USB 相機。
 
-cameras:                               # 2 台相機（左右並排，間距約 341 mm）
+quadcam:                               # B0397：4 顆 IMX477 + Camarray HAT，4 合 1 畫面（PLAN.md 第 9.3.1、10.4 節）
+  sensor: [4056, 3040]                 # 感光元件模式 = 4 合 1 畫面；每格 2028×1520（標定後不可改：內參綁定解析度）
+  bit_depth: 12                        # 12-bit 模式（上限 11.72 fps）；10-bit 14 fps 啟動時逾時（bench 實測）
+  frame_duration_us: 100000            # FrameDurationLimits 固定 10 fps；HAT 輸出減半，實際收到 5 fps
+  expected_fps: 5                      # 實際的影格速率（判斷掉幀、狀態顯示用）
+  jpeg_quality: 90                     # picamera2 JpegEncoder（軟體）；mjpeg 硬體編碼器寬度上限 1920，不能用
+  jpeg_threads: 4
+  buffer_count: 4                      # 全解析度 YUV420 每張約 18 MB
+  i2c_bus: 10                          # HAT 模式：i2cset -y 10 0x24 0x24 0x00（4 合 1）
+  start_tries: 3                       # 啟動後 first_frame_wait_s 秒沒有影格就停止再啟動，最多幾次
+  first_frame_wait_s: 3.0
+  # 每個 RX 在 4 合 1 畫面的位置 [列, 行]（0 = 上 / 左）。預設值未確認：P5a 驗收時用 tools/b0397_preview 的單顆畫面確認
+  tiles: {0: [0, 0], 1: [0, 1], 2: [1, 0], 3: [1, 1]}
+  display_rotation: {0: 0, 1: 0, 2: 0, 3: 0}   # 每個 RX 的顯示旋轉（順時針 0 / 90 / 180 / 270；只影響畫面）
+  fixed_controls: {AeEnable: false, Sharpness: 0.0}   # 手動曝光；不銳化（避免光暈影響 3DGS，同 USB 時的原則）
+  default_controls: {ExposureTime: 10000, AnalogueGain: 1.0}   # 設定檔沒有 controls 時使用
+
+cameras:                               # USB 相機（P0–P3；P5d 後刪除）：2 台（左右並排）
   # 2026-12-13 Pi 上 ls -l /dev/v4l/by-path/ 的結果（USB 孔 1.3、1.4）；哪一台是左、哪一台是右待網頁畫面確認
   - id: 0
     name: left                         # 左側相機（rig 參考相機）
@@ -39,6 +56,7 @@ profiles:
     cameras:                           # 各相機個別覆寫（pi_rig 儲存 2026-12-14 13:46）
       0: {focus_absolute: 130, gain: 0}
       1: {focus_absolute: 145, gain: 0}
+    controls: {ExposureTime: 10000, AnalogueGain: 4.0}  # B0397（bench 2026-12-18 的值；沒有 ColourGains = 白平衡自動）
   room:                                # 教室（約 2–3 m）
     focus_absolute: 100
   outdoor:                             # 建築外觀（遠景）
@@ -80,26 +98,18 @@ record:                                # 錄影（PLAN.md 第 8 節；2026-12-13
 web:                                   # 筆電以瀏覽器連到 http://<Pi 的 IP>:8000
   host: 0.0.0.0
   port: 8000
-  preview_fps: 10                      # 串流的更新頻率
-  preview_reduce: 4                    # 串流以 1/4 尺寸解碼（2048×1536 → 512×384）
+  preview_fps: 5                       # 串流的更新頻率（B0397 只有 5 fps）
+  preview_reduce: 4                    # 串流以 1/4 尺寸解碼（4056×3040 → 1014×760，每格 507×380）
   preview_jpeg_quality: 75
 
-tuning:                                # 自動調整相機參數（PLAN.md 第 2.4 節）
-  # gain：亮度在 brightness_min–max 且過曝 < saturated_max_pct 的 gain 中取最小（原資料夾 S1/README.md 第 4 步的規則）
-  gain_values: [0, 16, 32, 48, 64, 96, 128]
+tuning:                                # 自動調整（PLAN.md 第 10.5 節；B0397 的增益與白平衡）
+  # 增益：亮度在 brightness_min–max 且過曝 < saturated_max_pct 中取最小（原資料夾 S1/README.md 第 4 步的規則）；
+  # 4 格合成：亮度 = 4 格的中位數、過曝 = 4 格中最大的（2026-12-18 使用者同意）
+  analogue_gains: [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
   brightness_min: 100
   brightness_max: 150
   saturated_max_pct: 1.0               # 過曝 = 任一通道 >= 250 的像素比例（%）
-  gain_settle_s: 0.7                   # 設定 gain 後等多久再取影格
-  gain_frames: 3                       # 每個 gain 取幾張影格的中位數
-  min_brightness_span: 5.0             # 各 gain 的亮度差小於此值時警告（相機可能仍在自動曝光）
-  # 對焦：粗掃 → 在最佳值附近細掃 → 固定並驗證（同原資料夾 software_autofocus）
-  focus_min: 0
-  focus_max: 1023
-  focus_coarse_step: 50
-  focus_fine_half: 40
-  focus_fine_step: 5
-  focus_settle_s: 0.7
-  focus_frames: 2                      # 每個對焦值取幾張影格清晰度的中位數
-  final_min_ratio: 0.85                # 固定後清晰度低於峰值的此比例時警告（物體或相機移動）
-  flat_curve_ratio: 3.0                # 峰值 < 粗掃最小值 × 此倍數時警告（畫面缺少紋理）
+  gain_settle_s: 3.0                   # 設定增益後最多等幾秒，直到影格的 metadata 顯示新的增益
+  gain_frames: 3                       # 每個增益取幾張影格的中位數
+  min_brightness_span: 5.0             # 各增益的亮度差小於此值時警告（可能仍在自動曝光）
+  awb_settle_s: 2.0                    # 白平衡自動幾秒後鎖定

@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <!--
   拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）；標定（P2）；錄影（P3）。
+  P5a（2026-12-18）：相機改成 B0397（4 格）：相機設定區改成曝光、增益、白平衡、每格的顯示旋轉與清晰度；
+  自動調整改成增益與白平衡；拍照、標定、錄影在改寫前（P5b–P5d）停用。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -38,7 +40,6 @@
   progress { width: 100%; }
   ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
   #messages { font-family: ui-monospace, monospace; font-size: 12px; max-height: 180px; overflow-y: auto; white-space: pre-wrap; }
-  canvas { width: 100%; height: 110px; background: #1e1f22; border-radius: 4px; }
   .muted { color: #9aa0a6; font-size: 12px; }
   input[type=text], textarea { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
   #btnShot, #btnCalShot { font-size: 18px; padding: 10px 28px; background: #2f9e44; }
@@ -83,9 +84,11 @@
         <button id="btnReclaim">在這裡開啟</button>
       </div>
     </div>
-    <p class="muted">黃色框：計算清晰度的中央區域。自動調整時，把 ChArUco 板或有紋理的物體放在拍攝距離、兩台畫面的框內，掃描期間不要移動。</p>
+    <p class="muted">4 格依 RX 編號排列（RX0 RX1 / RX2 RX3），只在畫面上旋轉，存檔不旋轉。黃色框：計算清晰度的中央區域。
+      對焦：轉鏡頭直到該格的清晰度最高（sharp / max），換一顆前按「清除最高值」。</p>
     <div class="panel">
       <h2>拍照</h2>
+      <div class="warn notYet"></div>
       <div id="photoRig" class="muted"></div>
       <div class="row">
         <label style="width:auto">場景</label>
@@ -100,6 +103,7 @@
     </div>
     <div class="panel">
       <h2>錄影</h2>
+      <div class="warn notYet"></div>
       <div id="recRig" class="muted"></div>
       <div class="row">
         <label style="width:auto">場景</label>
@@ -116,6 +120,7 @@
     </div>
     <div class="panel">
       <h2>標定（ChArUco，目前的設定檔）</h2>
+      <div class="warn notYet"></div>
       <div id="calRig" class="muted"></div>
       <div class="row">
         <button id="btnCalStart">開始標定</button>
@@ -144,17 +149,33 @@
   </section>
   <section>
     <div class="panel">
-      <h2>相機設定</h2>
+      <h2>相機設定（B0397，4 顆共用）</h2>
       <div class="row">
         <label>設定檔</label>
         <select id="profileSel"></select>
         <button id="btnProfile">套用設定檔</button>
       </div>
-      <div id="cams"></div>
+      <div class="muted" id="quadInfo"></div>
+      <div class="row"><label>曝光 µs</label>
+        <input type="range" id="expR" step="100">
+        <input type="number" id="expN" step="100">
+        <button class="qctl" data-name="ExposureTime">設定</button></div>
+      <div class="row"><label>增益</label>
+        <input type="range" id="gainR" min="1" max="16" step="0.1">
+        <input type="number" id="gainN" min="1" max="16" step="0.1">
+        <button class="qctl" data-name="AnalogueGain">設定</button></div>
+      <div class="row"><label>白平衡</label>
+        <span id="awbText" class="muted"></span>
+        <button class="qawb" data-mode="auto">自動</button>
+        <button class="qawb" data-mode="lock">固定目前的值</button></div>
+      <div class="muted" id="quadRb"></div>
+      <table id="quadTiles"></table>
+      <div class="row"><button id="btnPeaks">清除清晰度最高值</button>
+        <span class="muted">顯示旋轉立即生效，按「儲存到 pi.yaml」才保存</span></div>
     </div>
     <div class="panel">
       <h2>自動調整相機參數</h2>
-      <p class="muted">每台各自調整：gain 取亮度 100–150、過曝 &lt; 1% 的最小值；對焦取清晰度最高的值。約 1–2 分鐘。</p>
+      <p class="muted">白平衡自動 2 秒後固定；曝光不變，增益取 4 格亮度中位數 100–150、4 格過曝都 &lt; 1% 的最小值。約 30 秒，期間不要移動相機與物體。</p>
       <div class="row">
         <button id="btnTune">自動調整</button>
         <button id="btnSave" class="danger">儲存到 pi.yaml</button>
@@ -178,7 +199,6 @@ const $ = (id) => document.getElementById(id);
 const stream = $("stream");
 const KIND_TEXT = {photo: "照片", calib: "標定", video: "錄影"};
 let lastStatus = null;
-let camsBuilt = false;
 let mismatch = 0;
 
 function openStream() {
@@ -220,61 +240,65 @@ function tone(f, ms) {
 function cls(el, c) { el.classList.remove("ok", "warn", "bad"); if (c) el.classList.add(c); }
 function fmt(v, d = 1) { return (v === null || v === undefined) ? "—" : Number(v).toFixed(d); }
 
-function buildCams(cams) {
-  const box = $("cams");
-  box.innerHTML = "";
-  for (const c of cams) {
-    const div = document.createElement("div");
-    div.className = "cam";
-    div.innerHTML = `
-      <b>cam${c.id} ${c.name || ""}</b> <span class="muted" id="camInfo${c.id}"></span>
-      <div class="muted" id="camStats${c.id}"></div>
-      <div class="row"><label>對焦</label>
-        <input type="range" min="0" max="1023" id="focusR${c.id}">
-        <input type="number" min="0" max="1023" id="focusN${c.id}">
-        <button data-cam="${c.id}" data-name="focus_absolute">設定</button></div>
-      <div class="row"><label>gain</label>
-        <input type="range" min="0" max="255" id="gainR${c.id}">
-        <input type="number" min="0" max="255" id="gainN${c.id}">
-        <button data-cam="${c.id}" data-name="gain">設定</button></div>`;
-    box.appendChild(div);
-    for (const k of ["focus", "gain"]) {
-      const r = $(k + "R" + c.id), n = $(k + "N" + c.id);
-      r.oninput = () => { n.value = r.value; };
-      n.oninput = () => { r.value = n.value; };
-    }
-  }
-  box.querySelectorAll("button[data-cam]").forEach((b) => {
-    b.onclick = async () => {
-      const cam = Number(b.dataset.cam), name = b.dataset.name;
-      const input = $((name === "gain" ? "gainN" : "focusN") + cam);
-      await post("/api/control", {cam, name, value: Number(input.value)});
-    };
-  });
-  camsBuilt = true;
+// ---------------------------------------------------------------- 相機設定（B0397）
+for (const k of ["exp", "gain"]) {
+  const r = $(k + "R"), n = $(k + "N");
+  r.oninput = () => { n.value = r.value; };
+  n.oninput = () => { r.value = n.value; };
 }
+document.querySelectorAll("button.qctl").forEach((b) => {
+  b.onclick = () => post("/api/quad/control", {name: b.dataset.name,
+    value: Number($(b.dataset.name === "ExposureTime" ? "expN" : "gainN").value)});
+});
+document.querySelectorAll("button.qawb").forEach((b) => { b.onclick = () => post("/api/quad/awb", {mode: b.dataset.mode}); });
+$("btnPeaks").onclick = () => postQuiet("/api/quad/peaks/reset");
 
 function setIfIdle(id, v) {
   const el = $(id);
   if (el && document.activeElement !== el && v !== undefined && v !== null) el.value = v;
 }
+function cg(v) { return v ? v.map((x) => fmt(x, 2)).join(" / ") : "—"; }
 
-function drawCurve(canvas, f) {
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width = canvas.clientWidth, H = canvas.height = canvas.clientHeight;
-  ctx.clearRect(0, 0, W, H);
-  const pts = [...f.coarse, ...f.fine].filter((p) => p[1] !== null);
-  if (!pts.length) return;
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys) || 1;
-  const X = (x) => 6 + (W - 12) * (x - x0) / Math.max(1, x1 - x0);
-  const Y = (y) => H - 6 - (H - 12) * y / y1;
-  for (const [list, color] of [[f.coarse, "#4c6ef5"], [f.fine, "#7ee787"]]) {
-    ctx.fillStyle = color;
-    for (const [x, y] of list) if (y !== null) ctx.fillRect(X(x) - 2, Y(y) - 2, 4, 4);
+let tilesBuilt = false;
+function buildTiles(q) {
+  const opts = [0, 90, 180, 270].map((d) => `<option value="${d}">${d}°</option>`).join("");
+  $("quadTiles").innerHTML = `<tr><th>RX</th><th>顯示旋轉</th><th>亮度</th><th>過曝</th><th>清晰度</th><th>最高</th></tr>` +
+    Object.keys(q.rotation).map((rx) => `<tr><td>RX${rx}</td><td><select data-rx="${rx}">${opts}</select></td>` +
+      `<td id="tB${rx}"></td><td id="tS${rx}"></td><td id="tSh${rx}"></td><td id="tP${rx}"></td></tr>`).join("");
+  $("quadTiles").querySelectorAll("select[data-rx]").forEach((s) => {
+    s.value = q.rotation[s.dataset.rx];
+    s.onchange = () => post("/api/quad/rotation", {rx: Number(s.dataset.rx), deg: Number(s.value)});
+  });
+  tilesBuilt = true;
+}
+function renderQuad(q, locked) {
+  if (!tilesBuilt) buildTiles(q);
+  const [e0, e1] = q.ranges.ExposureTime;
+  for (const id of ["expR", "expN"]) { $(id).min = e0; $(id).max = e1; }
+  const w = q.wanted || {}, rb = q.readback || {};
+  $("quadInfo").innerHTML = `${q.model} ${q.size[0]}×${q.size[1]}（每格 ${q.tile[0]}×${q.tile[1]}）${q.bit_depth}-bit・` +
+    `<span class="${q.fps && q.fps < q.expected_fps * 0.9 ? "warn" : ""}">${fmt(q.fps)} fps</span>（預期 ${q.expected_fps}）・` +
+    `影格 ${q.frames}・啟動重試 ${q.start_retries}・` +
+    `<span class="${q.restarts ? "warn" : ""}">執行中重新啟動 ${q.restarts}</span>` +
+    (q.md_missing ? `・<span class="warn">metadata 對不到 ${q.md_missing}</span>` : "") +
+    (q.error ? `<br><span class="bad">${esc(q.error)}</span>` : "") +
+    (q.events.length ? `<br>${esc(q.events.join("；"))}` : "");
+  setIfIdle("expR", w.ExposureTime); setIfIdle("expN", w.ExposureTime);
+  setIfIdle("gainR", w.AnalogueGain); setIfIdle("gainN", w.AnalogueGain);
+  $("awbText").textContent = w.AwbEnable === false ? `固定 ${cg(w.ColourGains)}` : "自動";
+  $("quadRb").textContent = `讀回：曝光 ${rb.ExposureTime ?? "—"} µs・增益 ${fmt(rb.AnalogueGain, 2)}・` +
+    `白平衡增益 ${cg(rb.ColourGains)}・色溫 ${rb.ColourTemperature ?? "—"} K・Lux ${fmt(rb.Lux, 0)}`;
+  for (const rx of Object.keys(q.rotation)) {
+    const s = q.tiles[rx] || {};
+    $("tB" + rx).textContent = fmt(s.brightness, 0);
+    $("tS" + rx).textContent = s.saturated_pct === undefined ? "—" : fmt(s.saturated_pct, 2) + "%";
+    cls($("tS" + rx), s.saturated_pct >= 1 ? "bad" : null);
+    $("tSh" + rx).textContent = fmt(s.sharpness, 0);
+    $("tP" + rx).textContent = fmt(q.peaks[rx], 0);
+    const sel = $("quadTiles").querySelector(`select[data-rx="${rx}"]`);
+    if (document.activeElement !== sel) sel.value = q.rotation[rx];
   }
-  ctx.strokeStyle = "#f2cc60";
-  ctx.beginPath(); ctx.moveTo(X(f.best), 0); ctx.lineTo(X(f.best), H); ctx.stroke();
+  document.querySelectorAll("button.qctl, button.qawb").forEach((b) => { b.disabled = locked; });
 }
 
 function renderTune(t) {
@@ -286,19 +310,14 @@ function renderTune(t) {
   const box = $("tuneResult");
   if (!t.result || box.dataset.key === JSON.stringify(t.result).length + ":" + t.saved) return;
   box.dataset.key = JSON.stringify(t.result).length + ":" + t.saved;
-  box.innerHTML = "";
-  for (const [cid, r] of Object.entries(t.result)) {
-    const div = document.createElement("div");
-    div.className = "cam";
-    const warns = r.warnings.length ? `<ul class="warn">${r.warnings.map((w) => `<li>${w}</li>`).join("")}</ul>`
-                                    : `<div class="ok">沒有警告</div>`;
-    div.innerHTML = `<b>cam${cid}</b>：對焦 ${r.focus.best}（清晰度峰值 ${fmt(r.focus.peak_sharpness, 0)}、
-      固定後 ${fmt(r.focus.final_sharpness, 0)}）、gain ${r.gain.best}（亮度 ${fmt(r.final && r.final.brightness, 0)}、
-      過曝 ${fmt(r.final && r.final.saturated_pct, 2)}%）${warns}<canvas id="curve${cid}"></canvas>
-      <div class="muted">藍：粗掃；綠：細掃；黃線：選定的對焦值</div>`;
-    box.appendChild(div);
-    drawCurve($("curve" + cid), r.focus);
-  }
+  const r = t.result, f = r.final || {};
+  const warns = r.warnings.length ? `<ul class="warn">${r.warnings.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+                                  : `<div class="ok">沒有警告</div>`;
+  box.innerHTML = `<div>增益 <b>${r.gain}</b>・白平衡 ${cg(r.colour_gains)}・亮度 ${fmt(f.brightness, 0)}・` +
+    `過曝 ${fmt(f.saturated_pct, 2)}%</div>${warns}` +
+    `<table><tr><th>增益</th><th>亮度（4 格中位數）</th><th>過曝（4 格最大）</th></tr>` +
+    r.samples.map((s) => `<tr class="${s.gain === r.gain ? "ok" : ""}"><td>${s.gain}</td><td>${fmt(s.brightness, 0)}</td>` +
+      `<td>${s.saturated_pct === null ? "—" : fmt(s.saturated_pct, 2) + "%"}</td></tr>`).join("") + `</table>`;
 }
 
 const RIG_CLASS = {ok: "ok", mismatch: "warn", none: "warn", error: "bad"};
@@ -336,23 +355,12 @@ function render(s) {
   }
   if (document.activeElement !== sel && s.profile) sel.value = s.profile;
 
-  if (!camsBuilt) buildCams(s.cameras);
-  for (const c of s.cameras) {
-    $("camInfo" + c.id).textContent = `${fmt(c.fps)} fps・影格 ${c.frames}` +
-      (c.invalid ? `・無效 ${c.invalid}` : "") + (c.reconnects ? `・重連 ${c.reconnects}` : "") +
-      (c.raw_mjpeg === false ? "・非原始 MJPEG" : "");
-    const st = c.stats || {};
-    $("camStats" + c.id).textContent = `亮度 ${fmt(st.brightness, 0)}・過曝 ${fmt(st.saturated_pct, 2)}%・` +
-      `清晰度 ${fmt(st.sharpness, 0)}・讀回 對焦 ${c.controls.focus_absolute ?? "—"} / gain ${c.controls.gain ?? "—"}`;
-    for (const [k, name] of [["focus", "focus_absolute"], ["gain", "gain"]]) {
-      setIfIdle(k + "R" + c.id, c.controls[name]);
-      setIfIdle(k + "N" + c.id, c.controls[name]);
-    }
-  }
   const busy = !!s.busy, open = !!s.photo || !!s.calib.session || !!s.recording;
+  renderQuad(s.quad, busy || open);
   $("btnSave").disabled = busy || !!s.recording;
   for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著或錄影中時鎖定相機設定
-  document.querySelectorAll("button[data-cam]").forEach((b) => { b.disabled = busy || open; });
+  // 拍照、標定、錄影改寫成 B0397 之前（P5b–P5d）停用
+  document.querySelectorAll(".notYet").forEach((el) => { el.textContent = s.not_yet || ""; });
 
   renderTune(s.tune);
   renderPhoto(s.photo);
@@ -365,7 +373,8 @@ function render(s) {
 let shooting = false;
 function renderPhoto(p) {
   const calibOpen = !!(lastStatus && lastStatus.calib.session);
-  $("btnPhotoStart").disabled = !!p || calibOpen || !!(lastStatus && lastStatus.recording);
+  const noLegacy = !!(lastStatus && !lastStatus.legacy);
+  $("btnPhotoStart").disabled = !!p || calibOpen || !!(lastStatus && lastStatus.recording) || noLegacy;
   $("btnPhotoEnd").disabled = !p;
   $("btnShot").disabled = !p || shooting || !!(p && p.stopped);
   if (!p) { $("photoInfo").textContent = calibOpen ? "標定 session 開著" : "沒有開著的 session"; return; }
@@ -446,7 +455,7 @@ function segCell(c, frameMs) {
 function renderRecord(r, s) {
   const active = !!(r && r.active);
   const other = !!s.photo || !!s.calib.session;
-  $("btnRecStart").disabled = active || other || !!s.busy;
+  $("btnRecStart").disabled = active || other || !!s.busy || !s.legacy;
   $("btnRecStop").disabled = !active || r.state !== "recording";
   if (!r) {
     $("recInfo").textContent = other ? "拍照或標定 session 開著" : "沒有在錄影";
@@ -492,7 +501,8 @@ let calKey = null;
 function renderCalib(c) {
   const p = c.session;
   const photoOpen = !!(lastStatus && lastStatus.photo);
-  $("btnCalStart").disabled = !!p || photoOpen || !!(lastStatus && lastStatus.recording);
+  $("btnCalStart").disabled = !!p || photoOpen || !!(lastStatus && lastStatus.recording) ||
+    !!(lastStatus && !lastStatus.legacy);
   $("btnCalEnd").disabled = !p || c.running;
   $("btnCalRestart").disabled = !p || c.running;
   $("btnCalShot").disabled = !p || shooting || c.running || !!(p && p.stopped);
@@ -744,14 +754,16 @@ async function poll() {
 
 $("btnProfile").onclick = () => post("/api/profile", {profile: $("profileSel").value});
 $("btnTune").onclick = () => {
-  if (confirm("開始自動調整？掃描約 1–2 分鐘，期間不要移動相機與物體。")) post("/api/tune");
+  if (confirm("開始自動調整（白平衡、增益）？約 30 秒，期間不要移動相機與物體。")) post("/api/tune");
 };
 $("btnSave").onclick = async () => {
   const prof = lastStatus ? lastStatus.profile : "?";
-  const vals = lastStatus ? lastStatus.cameras.map((c) =>
-    `cam${c.id}：對焦 ${c.controls.focus_absolute ?? "—"}、gain ${c.controls.gain ?? "—"}`).join("\n") : "";
-  if (!confirm(`把目前的值寫入 pi.yaml 的 profiles.${prof}.cameras？\n${vals}`)) return;
-  if (!confirm("再確認一次：寫入後程式啟動時都會使用這組值。對焦改變後，相機內參需要重新標定。")) return;
+  const q = lastStatus ? lastStatus.quad : null, w = (q && q.wanted) || {};
+  const vals = q ? `曝光 ${w.ExposureTime ?? "—"} µs、增益 ${w.AnalogueGain ?? "—"}、白平衡 ` +
+    (w.AwbEnable === false ? cg(w.ColourGains) : "自動") + "\n顯示旋轉 " +
+    Object.entries(q.rotation).map(([rx, d]) => `RX${rx} ${d}°`).join("、") : "";
+  if (!confirm(`把目前的值寫入 pi.yaml 的 profiles.${prof}.controls 與 quadcam.display_rotation？\n${vals}`)) return;
+  if (!confirm("再確認一次：寫入後程式啟動時都會使用這組值。")) return;
   const j = await post("/api/save");
   if (j.ok) alert("已寫入 pi.yaml");
 };
