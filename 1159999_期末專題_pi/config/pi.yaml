@@ -1,6 +1,6 @@
 # 拍攝端（Raspberry Pi）設定：python3 -m pi_rig 讀取本檔
 # P5a 起相機是 B0397（quadcam 區塊，PLAN.md 第 10 節）。下面 cameras / stream / controls 是 USB 相機的設定，
-# 標定、錄影改寫完成（P5c、P5d）前保留給舊程式與單元測試（拍照 P5b 起用 B0397）；Pi 上不再開啟 USB 相機。
+# 錄影改寫完成（P5d）前保留給舊程式與單元測試（拍照 P5b、標定 P5c 起用 B0397）；Pi 上不再開啟 USB 相機。
 
 quadcam:                               # B0397：4 顆 IMX477 + Camarray HAT，4 合 1 畫面（PLAN.md 第 9.3.1、10.4 節）
   sensor: [4056, 3040]                 # 感光元件模式 = 4 合 1 畫面；每格 2028×1520（標定後不可改：內參綁定解析度）
@@ -67,8 +67,9 @@ profiles:
     focus_absolute: 0
 
 board_yaml: board.yaml                 # 標定用的 ChArUco 板設定（相對於本檔所在資料夾；同原資料夾）
-rig_measured_baseline_mm: 341.0        # 游標卡尺實測的兩台相機鏡頭中心距離（mm），標定驗證基線用；網頁上可覆寫
-                                       # 341.0 是原資料夾的實測值；相機被轉動過，P2 驗收前請重新量（PLAN.md 第 7.7 節）
+# 游標卡尺實測的鏡頭中心距離（mm）：RX0 到 RX1、RX2、RX3（B0397，P5c）；標定驗證基線用，網頁上可覆寫。
+# null = 沒有實測值（標定只警告）。USB 時的單一數值（341.0、370.0）已不適用
+rig_measured_baseline_mm: {1: null, 2: null, 3: null}
 
 camera:
   ring_size: 6                        # 每台相機保留最近幾張影格

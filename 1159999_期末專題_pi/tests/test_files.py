@@ -2,6 +2,7 @@
 
 程式來源：① pytest、OpenCV ③ 自行撰寫
 P5b（2026-12-18）：B0397 照片的 4 格合成縮圖（格位置與旋轉）、session_detail 的讀回欄位。
+P5c（2026-12-18）：USB 相機的拍照程式刪除，session 的 fixture 改用假 B0397。
 """
 
 from __future__ import annotations
@@ -13,18 +14,19 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import FakeCamera, FakeQuad
+from conftest import FakeQuad
 from pi_rig import files
-from pi_rig.config import quad_controls, wanted_controls
+from pi_rig.config import quad_controls
 from pi_rig.photo import QUAD_FILE, CaptureError, PhotoSession
+
+QUAD_SIDE = 512 // 8 // 2            # 測試畫面 512×384 的 1/8 縮圖：每格 32×24，放在 32×32 的格子
 
 
 @pytest.fixture
-def session(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> PhotoSession:
+def session(cfg: dict[str, Any], fake_quad: FakeQuad) -> PhotoSession:
     """拍 2 組並結束的 session（photo/box_test/<時間>）。"""
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
-    s = PhotoSession.start(cfg, fake_cams, "object", "box_test", throttled=lambda: 0, temp=lambda: 40.0)
+    fake_quad.set_controls(quad_controls(cfg, "object"))
+    s = PhotoSession.start(cfg, fake_quad, "object", "box_test", throttled=lambda: 0, temp=lambda: 40.0)
     s.capture()
     s.capture()
     s.end()
@@ -53,8 +55,7 @@ def test_list_and_detail(cfg: dict[str, Any], session: PhotoSession) -> None:
     d = files.session_detail(root, "box_test", session.session)
     assert d["path"] == f"photo/box_test/{session.session}" and len(d["groups"]) == 2
     g = d["groups"][0]
-    assert g["group"] == "group_00001" and g["images"] == [f"{d['path']}/group_00001/cam0.jpg",
-                                                           f"{d['path']}/group_00001/cam1.jpg"]
+    assert g["group"] == "group_00001" and g["images"] == [f"{d['path']}/group_00001/{QUAD_FILE}"]
     assert f"{d['path']}/session.json" in d["files"] and f"{d['path']}/SHA256SUMS" in d["files"]
     assert d["summary"]["groups_total"] == 2
 
@@ -65,8 +66,8 @@ def test_list_without_photo_dir(tmp_path: Path) -> None:
 
 def test_resolve_file(cfg: dict[str, Any], session: PhotoSession, tmp_path: Path) -> None:
     root = _root(cfg)
-    rel = f"photo/box_test/{session.session}/group_00001/cam0.jpg"
-    assert files.resolve_file(root, rel) == (session.session_dir / "group_00001" / "cam0.jpg")
+    rel = f"photo/box_test/{session.session}/group_00001/{QUAD_FILE}"
+    assert files.resolve_file(root, rel) == (session.session_dir / "group_00001" / QUAD_FILE)
     outside = tmp_path / "secret.jpg"
     outside.write_bytes(b"x")
     (session.session_dir / "group_00001" / "evil.jpg").symlink_to(outside)
@@ -84,9 +85,9 @@ def test_resolve_file(cfg: dict[str, Any], session: PhotoSession, tmp_path: Path
 
 
 def test_thumbnail(cfg: dict[str, Any], session: PhotoSession) -> None:
-    p = session.session_dir / "group_00001" / "cam0.jpg"
+    p = session.session_dir / "group_00001" / QUAD_FILE
     img = cv2.imdecode(np.frombuffer(files.thumbnail(p, 8), np.uint8), cv2.IMREAD_COLOR)
-    assert img.shape == (192 // 8, 256 // 8, 3)
+    assert img.shape == (2 * QUAD_SIDE + 4, 2 * QUAD_SIDE + 4, 3)
     with pytest.raises(ValueError):
         files.thumbnail(p, 4)
     with pytest.raises(ValueError):
@@ -136,7 +137,7 @@ def test_quad_session_detail_and_thumbnail(cfg: dict[str, Any], fake_quad: FakeQ
 
     p = s.session_dir / "group_00001" / QUAD_FILE
     thumb = cv2.imdecode(np.frombuffer(files.thumbnail(p, 8), np.uint8), cv2.IMREAD_COLOR)
-    side = 512 // 8 // 2                                     # 1/8 尺寸：每格 32×24，放在 32×32 的格子
+    side = QUAD_SIDE
     assert thumb.shape == (2 * side + 4, 2 * side + 4, 3)   # 合成的 2×2（不是原圖縮小的 64×48）
 
     # session.json 不是 B0397 格式時，quad.jpg 照一般圖片縮小
@@ -156,7 +157,7 @@ def test_notes(cfg: dict[str, Any], session: PhotoSession) -> None:
         files.write_notes(root, "box_test", "20000101_000000", "x")
 
 
-def test_delete(cfg: dict[str, Any], session: PhotoSession, fake_cams: list[FakeCamera]) -> None:
+def test_delete(cfg: dict[str, Any], session: PhotoSession) -> None:
     root = _root(cfg)
     name = session.session
     with pytest.raises(ValueError, match="確認"):
@@ -186,11 +187,10 @@ def test_rsync_command(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- 標定 session（P2）
 @pytest.fixture
-def calib_session(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> PhotoSession:
+def calib_session(cfg: dict[str, Any], fake_quad: FakeQuad) -> PhotoSession:
     """標定 session（calib/object/<時間>），拍 1 組、有計算結果的檔案、已結束。"""
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
-    s = PhotoSession.start(cfg, fake_cams, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: 40.0)
+    fake_quad.set_controls(quad_controls(cfg, "object"))
+    s = PhotoSession.start(cfg, fake_quad, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: 40.0)
     s.capture()
     run = s.session_dir / "calib" / "run_20261213_120000"
     run.mkdir(parents=True)
@@ -212,7 +212,7 @@ def test_calib_sessions(cfg: dict[str, Any], session: PhotoSession, calib_sessio
     d = files.session_detail(root, "object", calib_session.session, kind="calib")
     assert d["path"] == f"calib/object/{calib_session.session}" and d["kind"] == "calib"
     assert d["session_json"]["mode"] == "calib" and d["session_json"]["scene"] == "calib_object"
-    assert d["groups"][0]["corners"] is None                    # 沒有計數器（fake_cams 不是 ChArUco）
+    assert d["groups"][0]["corners"] is None                    # 沒有計數器（假 B0397 的畫面不是 ChArUco）
     assert d["results"] == [f"{d['path']}/calib/run_20261213_120000/summary.json"]
     assert files.resolve_file(root, d["results"][0]).name == "summary.json"
     assert files.resolve_file(root, d["groups"][0]["images"][0]).suffix == ".jpg"

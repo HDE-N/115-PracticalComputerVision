@@ -1,26 +1,23 @@
-"""photo.py：同步挑影格（對照原版）、拍照 session 的檔案格式、待重拍、接續、SHA256SUMS；標定 session（P2）。
+"""photo.py：拍照與標定 session 的檔案格式、待重拍、接續、SHA256SUMS（B0397）。
 
-USB 相機（UsbShot）的測試保留到 P5d；B0397（QuadShot，P5b）的測試在檔案後段。
-
-程式來源：① pytest、Python 標準函式庫 importlib、random ③ 自行撰寫
+程式來源：① pytest ③ 自行撰寫
 P5b（2026-12-18）：新增 B0397 的拍照測試（quad.jpg、讀回檢查、接續條件、session.json 的格式）。
+P5c（2026-12-18）：UsbShot 刪除，USB 相機的測試（同步挑影格對照原版、時間差、對焦讀回）一起刪除；
+  標定 session 改用 B0397（quad.jpg 切成 4 格各數角點）；USB 相機的 session 不能接續。
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import random
-import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageCamera
+from conftest import QUAD_SENSOR, FakeQuad, ImageQuad
 from pi_rig.calib import BoardCounter
 from pi_rig.cameras import Frame
-from pi_rig.config import load_yaml, quad_controls, wanted_controls
+from pi_rig.config import load_yaml, quad_controls
 from pi_rig.photo import (
     QUAD_FILE,
     QUAD_FORMAT,
@@ -29,50 +26,13 @@ from pi_rig.photo import (
     PhotoSession,
     check_scene_name,
     controls_differ,
-    pick_synchronized,
     sha256_file,
 )
-from synth_calib import BOARD_YAML
+from synth_calib import BOARD_YAML, QUAD_SIZE
 
-ORIG_PI_COMMON = Path(__file__).resolve().parents[2] / "1159999_期末專題" / "common" / "pi_common.py"
-
-
-def _load_original() -> Any:
-    """以檔案路徑唯讀載入原資料夾的 pi_common.py（不寫 .pyc，不改原資料夾）。"""
-    if not ORIG_PI_COMMON.is_file():
-        pytest.skip(f"找不到原資料夾 {ORIG_PI_COMMON}")
-    spec = importlib.util.spec_from_file_location("orig_pi_common", ORIG_PI_COMMON)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
-    return mod
-
-
-def test_pick_synchronized_matches_original() -> None:
-    orig = _load_original()
-    rng = random.Random(0)
-    for _ in range(500):
-        n_cams = rng.choice([2, 2, 3])
-        cands = {cid: [Frame(rng.uniform(0, 0.2), 0.0, b"", True) for _ in range(rng.randint(1, 4))]
-                 for cid in range(n_cams)}
-        mine, s1 = pick_synchronized(cands)
-        ref, s2 = orig.pick_synchronized(cands)
-        assert s1 == s2
-        assert {k: id(v) for k, v in mine.items()} == {k: id(v) for k, v in ref.items()}
-
-
-def test_pick_synchronized_example() -> None:
-    def f(t: float) -> Frame:
-        return Frame(t, 0.0, b"", True)
-
-    frames, skew = pick_synchronized({0: [f(1.000), f(1.033)], 1: [f(1.030), f(1.063)]})
-    assert frames[0].t_mono == 1.033 and frames[1].t_mono == 1.030
-    assert skew == pytest.approx(3.0)
+ROT = {0: 90, 1: 180, 2: 270, 3: 0}
+# 測試用的固定設定（不依賴 pi.yaml 實機存的值）：白平衡鎖定
+Q0 = {"AwbEnable": False, "ColourGains": (2.0, 1.8), "ExposureTime": 8333, "AnalogueGain": 4.0}
 
 
 @pytest.mark.parametrize("name", ["box_001", "A", "desk-2", "x" * 64])
@@ -86,194 +46,7 @@ def test_scene_name_rejected(name: str) -> None:
         check_scene_name(name)
 
 
-# ---------------------------------------------------------------- session
-def _apply(cfg: dict[str, Any], cams: list[FakeCamera], profile: str = "object") -> None:
-    for c in cams:
-        c.set_controls(wanted_controls(cfg, profile, c.cam_id))
-
-
-def _focus(cfg: dict[str, Any]) -> dict[str, int]:
-    """pi.yaml 的 object 對焦值（實機標定後會變，不寫死；2026-12-17）。"""
-    return {f"cam{i}": wanted_controls(cfg, "object", i)["focus_absolute"] for i in (0, 1)}
-
-
-def _start(cfg: dict[str, Any], cams: list[FakeCamera], thr: list[int] | None = None,
-           scene: str = "box_test") -> PhotoSession:
-    _apply(cfg, cams)
-    seq = iter(thr or [])
-    return PhotoSession.start(cfg, cams, "object", scene, throttled=lambda: next(seq, 0), temp=lambda: 45.0)
-
-
-def test_session_files(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams)
-    d = s.session_dir
-    assert d.parent.parent == Path(cfg["storage"]["root"]).resolve() / "photo" and d.parent.name == "box_test"
-    for _ in range(3):
-        r = s.capture()
-        assert r["ok"] and not r["retake"] and r["skew_ms"] < 20, r
-    summary = s.end()
-    assert summary["groups_total"] == 3 and summary["groups_ok_this_run"] == 3
-    assert s.end() == {}                                   # 重複結束不再寫
-
-    # session.json：伺服器 ingest 讀取的欄位
-    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
-    assert sj["mode"] == "scene" and sj["scene"] == "box_test" and sj["session"] == d.name
-    assert sj["profile"] == "object" and sj["stream"]["width"] == 2048
-    assert [c["id"] for c in sj["cameras"]] == [0, 1]
-    assert sj["controls"]["cam0"]["readback"]["focus_absolute"] == 130 and not sj["controls"]["cam0"]["mismatch"]
-
-    # group.json：大小一致、欄位同 S5
-    for g in ("group_00001", "group_00002", "group_00003"):
-        gj = json.loads((d / g / "group.json").read_text(encoding="utf-8"))
-        assert gj["group"] == g and gj["retake"] is False and gj["retake_reasons"] == []
-        assert gj["focus_readback"] == _focus(cfg)
-        assert gj["throttled"] == 0 and gj["temp_c"] == 45.0
-        for fr in gj["frames"]:
-            assert (d / g / fr["file"]).stat().st_size == fr["bytes"] and fr["raw_mjpeg"] is True
-        assert [fr["cam"] for fr in gj["frames"]] == [0, 1]
-
-    # SHA256SUMS：列出所有檔案（不含本身與 notes.txt），雜湊正確
-    lines = (d / SUMS_NAME).read_text(encoding="utf-8").splitlines()
-    listed = {ln.split("  ", 1)[1]: ln.split("  ", 1)[0] for ln in lines}
-    expect = {p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() and p.name != SUMS_NAME}
-    assert set(listed) == expect and "session_summary.json" in listed
-    assert all(sha256_file(d / k) == v for k, v in listed.items())
-
-
-def test_retake_reasons(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams)
-    fake_cams[1].t_offset = 0.05                            # 50 ms 時間差
-    r = s.capture()
-    assert r["retake"] and any("時間差" in x for x in r["reasons"])
-    fake_cams[1].t_offset = 0.0
-    fake_cams[0].controls["focus_absolute"] = 131           # 對焦被改
-    r = s.capture()
-    assert r["retake"] and any("對焦" in x and "cam0 讀回 131" in x for x in r["reasons"])
-    assert s.info()["groups_retake"] == 2 and s.info()["groups_ok"] == 0
-    gj = json.loads((s.session_dir / "group_00002" / "group.json").read_text(encoding="utf-8"))
-    assert gj["retake"] is True and gj["focus_wanted"] == _focus(cfg)
-
-
-def test_undervoltage_stops(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams, thr=[0x1, 0x0, 0x1, 0x1, 0x1])
-    assert "電壓不足" in s.capture()["reasons"]
-    assert not s.capture()["reasons"]                      # 中斷連續
-    s.capture()
-    s.capture()
-    r = s.capture()
-    assert r["stopped"] and "連續 3 組" in r["stopped"]
-    with pytest.raises(CaptureError, match="已停止拍攝"):
-        s.capture()
-    assert s.end()["stopped_reason"].startswith("連續 3 組")
-
-
-def test_missing_frames_not_saved(cfg: dict[str, Any], fake_cams: list[FakeCamera],
-                                  monkeypatch: pytest.MonkeyPatch) -> None:
-    s = _start(cfg, fake_cams)
-    monkeypatch.setattr(fake_cams[1], "frames_after", lambda t, n, timeout: [])
-    with pytest.raises(CaptureError, match=r"相機 \[1\] 沒有影格"):
-        s.capture()
-    assert s.group_idx == 0 and not list(s.session_dir.glob("group_*"))
-
-
-def test_resume(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams)
-    s.capture()
-    s.capture()
-    s.end()
-    r = PhotoSession.resume(cfg, fake_cams, "object", "box_test", s.session, temp=lambda: None)
-    assert r.group_idx == 2 and list(s.session_dir.glob("session_resume_*.json"))
-    assert r.capture()["group"] == "group_00003"
-    assert r.end()["groups_total"] == 3
-    first = json.loads((s.session_dir / "session.json").read_text(encoding="utf-8"))
-    assert first["session"] == s.session                    # 第一次的紀錄保留
-
-
-def test_resume_rejected(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams)
-    s.end()
-    with pytest.raises(CaptureError, match="設定檔"):
-        PhotoSession.resume(cfg, fake_cams, "room", "box_test", s.session)
-    cfg["profiles"]["object"]["cameras"][0]["focus_absolute"] = 200       # 之後又改了對焦
-    with pytest.raises(CaptureError, match="cam0 130 → 200"):
-        PhotoSession.resume(cfg, fake_cams, "object", "box_test", s.session)
-    with pytest.raises(CaptureError, match="沒有"):
-        PhotoSession.resume(cfg, fake_cams, "object", "box_test", "20000101_000000")
-    with pytest.raises(CaptureError, match="不合規則"):
-        PhotoSession.resume(cfg, fake_cams, "object", "box_test", "../x")
-
-
-def test_start_requires_storage(cfg: dict[str, Any], fake_cams: list[FakeCamera], tmp_path: Path) -> None:
-    cfg["storage"]["root"] = str(tmp_path / "missing")
-    with pytest.raises(CaptureError, match="儲存檢查不通過"):
-        _start(cfg, fake_cams)
-    assert not (tmp_path / "missing").exists()
-
-
-def test_capture_after_end(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    s = _start(cfg, fake_cams)
-    s.end()
-    with pytest.raises(CaptureError, match="已結束"):
-        s.capture()
-
-
-# ---------------------------------------------------------------- 標定 session（P2）
-def test_calib_session_counts_corners(cfg: dict[str, Any], synth: Any) -> None:
-    """標定：calib/<profile>/<session>、mode calib、每組數角點；角點不足只列原因，不標記待重拍（同 S5）。"""
-    counter = BoardCounter(load_yaml(BOARD_YAML))
-    cams = [ImageCamera(0, [synth.near, b"not a jpeg"]), ImageCamera(1, [synth.near, b"not a jpeg"])]
-    _apply(cfg, cams)
-    s = PhotoSession.start(cfg, cams, "object", "ignored", kind="calib", counter=counter, min_corners=6,
-                           throttled=lambda: 0, temp=lambda: 40.0)
-    d = s.session_dir
-    assert d.parent.parent == Path(cfg["storage"]["root"]).resolve() / "calib" and d.parent.name == "object"
-    assert s.rel == f"calib/object/{s.session}" and s.info()["kind"] == "calib"
-    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
-    assert sj["mode"] == "calib" and sj["scene"] == "calib_object" and sj["profile"] == "object"
-
-    r = s.capture()                                       # 板子在畫面中
-    assert r["corners"]["cam0"] >= 6 and r["corners"]["cam1"] >= 6 and not r["reasons"]
-    assert r["files"] == [f"{s.rel}/group_00001/cam0.jpg", f"{s.rel}/group_00001/cam1.jpg"]
-    r = s.capture()                                       # 解不開的影像：角點 0
-    assert r["corners"] == {"cam0": 0, "cam1": 0} and r["retake"] is False
-    assert any("ChArUco 角點不足" in x for x in r["reasons"])
-    gj = json.loads((d / "group_00002" / "group.json").read_text(encoding="utf-8"))
-    assert gj["charuco_corners"] == {"cam0": 0, "cam1": 0} and gj["retake"] is False and gj["retake_reasons"]
-    assert s.info()["groups"] == 2 and s.info()["groups_ok"] == 1 and s.info()["groups_retake"] == 0
-    s.end()
-
-    # 接續：同一個設定檔的標定 session；用拍照的種類找不到
-    r2 = PhotoSession.resume(cfg, cams, "object", "", s.session, kind="calib", counter=counter)
-    assert r2.group_idx == 2 and r2.capture()["group"] == "group_00003"
-    r2.end()
-    with pytest.raises(CaptureError, match="沒有 photo/object"):
-        PhotoSession.resume(cfg, cams, "object", "object", s.session)
-
-
-def test_calib_session_needs_profile(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    with pytest.raises(CaptureError, match="沒有套用設定檔"):
-        PhotoSession.start(cfg, fake_cams, None, "", kind="calib")
-    with pytest.raises(CaptureError, match="種類"):
-        PhotoSession.start(cfg, fake_cams, "object", "box", kind="video")
-
-
-def test_resume_rejects_other_mode(cfg: dict[str, Any], fake_cams: list[FakeCamera]) -> None:
-    """標定 session 的資料夾被搬到 photo/ 之下時，不能當成拍照 session 接續（mode 不同）。"""
-    s = PhotoSession.start(cfg, fake_cams, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: None)
-    s.end()
-    dst = Path(cfg["storage"]["root"]) / "photo" / "object" / s.session
-    dst.parent.mkdir(parents=True)
-    s.session_dir.rename(dst)
-    with pytest.raises(CaptureError, match="mode"):
-        PhotoSession.resume(cfg, fake_cams, "object", "object", s.session)
-
-
-# ---------------------------------------------------------------- B0397（P5b，PLAN.md 第 10.13 節）
-ROT = {0: 90, 1: 180, 2: 270, 3: 0}
-# 測試用的固定設定（不依賴 pi.yaml 實機存的值）：白平衡鎖定
-Q0 = {"AwbEnable": False, "ColourGains": (2.0, 1.8), "ExposureTime": 8333, "AnalogueGain": 4.0}
-
-
+# ---------------------------------------------------------------- 拍照（B0397，P5b，PLAN.md 第 10.13 節）
 def _qstart(cfg: dict[str, Any], quad: FakeQuad, thr: list[int] | None = None,
             scene: str = "box_quad") -> PhotoSession:
     quad.set_controls(quad_controls(cfg, "object"))
@@ -303,6 +76,7 @@ def test_quad_session_files(cfg: dict[str, Any], fake_quad: FakeQuad, monkeypatc
     summary = s.end()
     assert summary["groups_total"] == 3 and summary["groups_ok_this_run"] == 3
     assert summary["camera_disconnects"] == {"quad": {"start_retries": 0, "restarts": 0, "events": []}}
+    assert s.end() == {}                                   # 重複結束不再寫
 
     # session.json：format_version、quad、4 顆邏輯相機的切格位置、共用的控制項
     sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
@@ -330,10 +104,14 @@ def test_quad_session_files(cfg: dict[str, Any], fake_quad: FakeQuad, monkeypatc
                                          "ColourGains": [2.0, 1.8]}
         assert gj["controls_readback"]["ColourGains"] == [2.0, 1.8]
         assert gj["retake"] is False and gj["throttled"] == 0 and gj["temp_c"] == 45.0
-        assert "skew_ms" not in gj and "focus_readback" not in gj
+        assert "skew_ms" not in gj and "focus_readback" not in gj and "charuco_corners" not in gj
 
-    listed = {ln.split("  ", 1)[1] for ln in (d / SUMS_NAME).read_text(encoding="utf-8").splitlines()}
-    assert f"group_00001/{QUAD_FILE}" in listed and "session.json" in listed
+    # SHA256SUMS：列出所有檔案（不含本身與 notes.txt），雜湊正確
+    lines = (d / SUMS_NAME).read_text(encoding="utf-8").splitlines()
+    listed = {ln.split("  ", 1)[1]: ln.split("  ", 1)[0] for ln in lines}
+    expect = {p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() and p.name != SUMS_NAME}
+    assert set(listed) == expect and "session_summary.json" in listed and f"group_00001/{QUAD_FILE}" in listed
+    assert all(sha256_file(d / k) == v for k, v in listed.items())
 
 
 def test_quad_retake_reasons(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
@@ -367,6 +145,9 @@ def test_quad_no_frame_and_undervoltage(cfg: dict[str, Any], fake_quad: FakeQuad
         r = s.capture()
         assert "電壓不足" in r["reasons"] and r["retake"]
     assert r["stopped"] and "連續 3 組" in r["stopped"]
+    with pytest.raises(CaptureError, match="已停止拍攝"):
+        s.capture()
+    assert s.end()["stopped_reason"].startswith("連續 3 組")
 
 
 def test_quad_resume(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
@@ -377,6 +158,8 @@ def test_quad_resume(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
     assert r.group_idx == 1 and r.capture()["group"] == "group_00002"
     r.end()
     assert list(s.session_dir.glob("session_resume_*.json"))
+    first = json.loads((s.session_dir / "session.json").read_text(encoding="utf-8"))
+    assert first["session"] == s.session                    # 第一次的紀錄保留
 
     fake_quad.set_controls({"AnalogueGain": 8.0})                  # 增益不同：拒絕
     with pytest.raises(CaptureError, match=r"相機設定和這個 session 不同（AnalogueGain 4\.0 → 8\.0）"):
@@ -388,18 +171,36 @@ def test_quad_resume(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
         PhotoSession.resume(cfg, fake_quad, "object", "box_quad", s.session)
     with pytest.raises(CaptureError, match="設定檔"):
         PhotoSession.resume(cfg, fake_quad, "room", "box_quad", s.session)
+    with pytest.raises(CaptureError, match="沒有"):
+        PhotoSession.resume(cfg, fake_quad, "object", "box_quad", "20000101_000000")
+    with pytest.raises(CaptureError, match="不合規則"):
+        PhotoSession.resume(cfg, fake_quad, "object", "box_quad", "../x")
 
 
-def test_resume_across_camera_types(cfg: dict[str, Any], fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> None:
-    """USB 的 session 不能用 B0397 接續，反之亦然（檔案格式不同）。"""
-    q = _qstart(cfg, fake_quad, scene="quad_only")
-    q.end()
-    with pytest.raises(CaptureError, match="B0397 的 session"):
-        PhotoSession.resume(cfg, fake_cams, "object", "quad_only", q.session)
-    u = _start(cfg, fake_cams, scene="usb_only")
-    u.end()
-    with pytest.raises(CaptureError, match="USB 相機的 session"):
-        PhotoSession.resume(cfg, fake_quad, "object", "usb_only", u.session)
+def test_resume_rejects_usb_session(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    """USB 相機時代的 session（session.json 沒有 format_version）不能用 B0397 接續（檔案格式不同）。"""
+    for kind, folder, mode in (("photo", "usb_only", "scene"), ("calib", "object", "calib")):
+        d = Path(cfg["storage"]["root"]) / kind / folder / "20261214_134705"
+        d.mkdir(parents=True)
+        sj = {"mode": mode, "profile": "object", "session": d.name, "cameras": [{"id": 0}, {"id": 1}]}
+        (d / "session.json").write_text(json.dumps(sj), encoding="utf-8")
+        with pytest.raises(CaptureError, match="USB 相機的 session"):
+            PhotoSession.resume(cfg, fake_quad, "object", folder, d.name, kind=kind)
+        assert not list(d.glob("session_resume_*.json"))
+
+
+def test_start_requires_storage(cfg: dict[str, Any], fake_quad: FakeQuad, tmp_path: Path) -> None:
+    cfg["storage"]["root"] = str(tmp_path / "missing")
+    with pytest.raises(CaptureError, match="儲存檢查不通過"):
+        _qstart(cfg, fake_quad)
+    assert not (tmp_path / "missing").exists()
+
+
+def test_capture_after_end(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    s = _qstart(cfg, fake_quad)
+    s.end()
+    with pytest.raises(CaptureError, match="已結束"):
+        s.capture()
 
 
 def test_controls_differ() -> None:
@@ -408,3 +209,60 @@ def test_controls_differ() -> None:
     assert controls_differ(a, {**a, "AnalogueGain": 4.0}) == ["AnalogueGain 6.0 → 4.0"]
     assert controls_differ(a, {"AwbEnable": True, "ExposureTime": 8333, "AnalogueGain": 6.0}) == [
         "白平衡 鎖定 → 自動", "ColourGains [2.47, 2.21] → None"]
+
+
+# ---------------------------------------------------------------- 標定 session（P2；B0397 P5c）
+def test_calib_session_counts_corners(cfg: dict[str, Any], synth_quad: Any) -> None:
+    """標定：calib/<profile>/<session>、mode calib、format_version 2；每組的 quad.jpg 切成 4 格各數角點；
+    角點不足只列原因，不標記待重拍（同 S5）。"""
+    cfg["quadcam"]["sensor"] = list(QUAD_SIZE)
+    quad = ImageQuad(cfg, [synth_quad.near, b"not a jpeg", synth_quad.near])
+    quad.set_controls(Q0)
+    counter = BoardCounter(load_yaml(BOARD_YAML))
+    s = PhotoSession.start(cfg, quad, "object", "ignored", kind="calib", counter=counter, min_corners=6,
+                           rotation=ROT, throttled=lambda: 0, temp=lambda: 40.0)
+    d = s.session_dir
+    assert d.parent.parent == Path(cfg["storage"]["root"]).resolve() / "calib" and d.parent.name == "object"
+    assert s.rel == f"calib/object/{s.session}" and s.info()["kind"] == "calib"
+    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    assert sj["mode"] == "calib" and sj["scene"] == "calib_object" and sj["profile"] == "object"
+    assert sj["format_version"] == QUAD_FORMAT and sj["quad"]["size"] == list(QUAD_SIZE)
+    assert sj["quad"]["display_rotation"] == {str(k): v for k, v in ROT.items()}
+
+    r = s.capture()                                       # 4 格都看到板子
+    assert set(r["corners"]) == {"cam0", "cam1", "cam2", "cam3"}, r
+    assert min(r["corners"].values()) >= 6 and not r["reasons"], r
+    assert r["files"] == [f"{s.rel}/group_00001/{QUAD_FILE}"]
+    r = s.capture()                                       # 解不開的影像：每格角點 0
+    assert r["corners"] == {f"cam{i}": 0 for i in range(4)} and r["retake"] is False
+    assert r["reasons"] == ["ChArUco 角點不足（< 6）：cam0 0、cam1 0、cam2 0、cam3 0"]
+    gj = json.loads((d / "group_00002" / "group.json").read_text(encoding="utf-8"))
+    assert gj["charuco_corners"] == {f"cam{i}": 0 for i in range(4)} and gj["retake"] is False
+    assert gj["retake_reasons"]
+    assert s.info()["groups"] == 2 and s.info()["groups_ok"] == 1 and s.info()["groups_retake"] == 0
+    s.end()
+
+    # 接續：同一個設定檔的標定 session；用拍照的種類找不到
+    r2 = PhotoSession.resume(cfg, quad, "object", "", s.session, kind="calib", counter=counter)
+    assert r2.group_idx == 2 and r2.capture()["group"] == "group_00003"
+    r2.end()
+    with pytest.raises(CaptureError, match="沒有 photo/object"):
+        PhotoSession.resume(cfg, quad, "object", "object", s.session)
+
+
+def test_calib_session_needs_profile(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    with pytest.raises(CaptureError, match="沒有套用設定檔"):
+        PhotoSession.start(cfg, fake_quad, None, "", kind="calib")
+    with pytest.raises(CaptureError, match="種類"):
+        PhotoSession.start(cfg, fake_quad, "object", "box", kind="video")
+
+
+def test_resume_rejects_other_mode(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    """標定 session 的資料夾被搬到 photo/ 之下時，不能當成拍照 session 接續（mode 不同）。"""
+    s = PhotoSession.start(cfg, fake_quad, "object", "", kind="calib", throttled=lambda: 0, temp=lambda: None)
+    s.end()
+    dst = Path(cfg["storage"]["root"]) / "photo" / "object" / s.session
+    dst.parent.mkdir(parents=True)
+    s.session_dir.rename(dst)
+    with pytest.raises(CaptureError, match="mode"):
+        PhotoSession.resume(cfg, fake_quad, "object", "object", s.session)

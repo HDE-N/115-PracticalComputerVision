@@ -5,28 +5,28 @@
   session.json、session_resume_<時間>.json、group_xxxxx/{<影像>.jpg, group.json}、
   notes.txt、session_summary.json、SHA256SUMS
 
-session 的共用部分（PhotoSession）與相機部分分開：
-- QuadShot（B0397，P5b 起拍照用）：觸發後的下一張 4 合 1 存成 quad.jpg；session.json 加 format_version 2、
+session 的共用部分（PhotoSession）與相機部分（QuadShot）分開：
+- QuadShot（B0397）：觸發後的下一張 4 合 1 存成 quad.jpg；session.json 加 format_version 2、
   camera B0397、quad 與 4 顆邏輯相機的切格位置（cameras[].rect）。
   待重拍：這張的 metadata 中曝光、增益、白平衡（鎖定時）和設定相對差 > 2%，或對不到 metadata。
-- UsbShot（USB，P1–P3 的格式同原資料夾 S5；P5c 前標定仍用，P5d 後刪）：兩台挑時間差最小的影格存成
-  cam0.jpg、cam1.jpg。待重拍：時間差 > capture.max_skew_ms、對焦讀回與設定不同。
+- USB 相機的格式（cam0.jpg、cam1.jpg，P1–P3）已不再拍攝；USB 的 session 不能接續。
 
 共用：
 - 每張原始 bytes 寫檔並 fsync（不解碼、不重新壓縮；EOI 之後的 0 填充保留）。
 - 電壓不足標記待重拍；連續 power.stop_after_undervoltage 組電壓不足時，這個 session 停止拍攝。待重拍的組照樣保存。
-- 標定（同 S5 --mode calib）：每組數每張的 ChArUco 角點（1/2 尺寸解碼），寫入 group.json 的 charuco_corners；
+- 標定（同 S5 --mode calib）：每組數 ChArUco 角點（quad.jpg 以 1/2 尺寸解碼一次、切成 4 格各數一次），
+  寫入 group.json 的 charuco_corners（{"cam0": n, …, "cam3": n}）；
   角點不足時列出原因，但不標記待重拍（標定計算時自行判斷是否採用）。
 - 結束時寫 session_summary.json 與 SHA256SUMS（sha256sum 格式；不含 SHA256SUMS 本身與 notes.txt）。
 
 程式來源：
   ① Python 標準函式庫 hashlib、json、re、threading、time
-  ② pick_synchronized 複製自原資料夾 common/pi_common.py（只把 lambda 的迴圈變數改成預設參數綁定，結果相同）；
-     拍一組的流程、group.json / session.json / session_summary.json 的欄位、標定模式的角點數移植自原資料夾
-     S5/capture_rig.py（Capturer）；本專題 quadcam.py 的 tile_rect、controls_mismatch
+  ② 拍一組的流程、group.json / session.json / session_summary.json 的欄位、標定模式的角點數移植自原資料夾
+     S5/capture_rig.py（Capturer）；本專題 quadcam.py 的 tile_rect、split_tiles、controls_mismatch
   ③ 自行撰寫：網頁上開始 / 結束 / 接續 session、SHA256SUMS、場景與 session 名稱檢查、照片與標定共用同一個類別、
      QuadShot（P5b，2026-12-18）
 P5b（2026-12-18）：相機部分拆成 QuadShot 與 UsbShot；拍照改用 B0397。
+P5c（2026-12-18）：標定也改用 B0397（每格數角點）；刪除 UsbShot、pick_synchronized（USB 拍照與標定不再使用）。
 """
 
 from __future__ import annotations
@@ -42,8 +42,7 @@ from typing import Any
 
 from pi_rig import __version__
 from pi_rig.cameras import Frame, decode_reduced, now_iso
-from pi_rig.config import wanted_controls
-from pi_rig.quadcam import MODEL, controls_mismatch, tile_rect
+from pi_rig.quadcam import MODEL, controls_mismatch, split_tiles, tile_rect
 from pi_rig.storage import check_storage, fsync_dir, safe_path, write_bytes_fsync, write_json_fsync
 from pi_rig.system import decode_throttled, get_throttled, read_temp_c, undervoltage_now
 
@@ -102,27 +101,9 @@ def session_location(kind: str, scene: str, profile: str | None) -> tuple[str, s
         s = check_scene_name(scene)
         return s, s
     if not profile:
-        raise CaptureError("沒有套用設定檔，無法標定（內參與設定檔的對焦值綁定）")
+        raise CaptureError("沒有套用設定檔，無法標定（標定結果寫入 rig.yaml 的這個設定檔）")
     p = check_scene_name(profile)
     return p, f"calib_{p}"
-
-
-# ---------------------------------------------------------------- 同步挑影格
-def pick_synchronized(candidates: dict[int, list[Frame]]) -> tuple[dict[int, Frame], float]:
-    """從每台相機的候選影格中，挑出時間差最小的組合。回傳 ({cam: Frame}, 時間差 ms)。"""
-    # [引用] 原資料夾 common/pi_common.py pick_synchronized：以第一台的每張為基準，其他台取時間最接近的一張
-    ids = sorted(candidates)
-    ref_id = ids[0]
-    best, best_skew = None, float("inf")
-    for ref in candidates[ref_id]:
-        combo = {ref_id: ref}
-        for cid in ids[1:]:   # 唯一的改動：ref 以預設參數綁定（ruff B023），結果相同（測試對照原版）
-            combo[cid] = min(candidates[cid], key=lambda f, r=ref: abs(f.t_mono - r.t_mono))
-        ts = [f.t_mono for f in combo.values()]
-        skew = (max(ts) - min(ts)) * 1000.0
-        if skew < best_skew:
-            best, best_skew = combo, skew
-    return best or {}, best_skew
 
 
 # ---------------------------------------------------------------- SHA256SUMS
@@ -167,8 +148,6 @@ class QuadShot:
 
     rotation：顯示旋轉（目前畫面用的值，記在 session.json；檔案頁的縮圖依此轉正）。
     """
-
-    usb = False
 
     def __init__(self, cfg: dict[str, Any], quad: Any, rotation: Mapping[int, int] | None = None):
         self.cfg = cfg
@@ -230,89 +209,16 @@ class QuadShot:
         if bad:
             reasons.append("相機設定讀回不同：" + "、".join(bad))
 
+    def count_corners(self, frames: dict[str, Frame], counter: Any) -> dict[str, int]:
+        """標定（P5c）：quad.jpg 以 1/2 尺寸解碼一次、切成 4 格各數一次角點（同 S5：只用於提示）。"""
+        img = decode_reduced(frames["quad"].data, 2)
+        if img is None:
+            return {f"cam{rx}": 0 for rx in sorted(self.tiles)}
+        return {f"cam{rx}": int(counter.count(t)) for rx, t in sorted(split_tiles(img, self.tiles).items())}
+
     def summary(self) -> dict[str, Any]:
         info = self.quad.info()
         return {"quad": {k: info.get(k) for k in ("start_retries", "restarts", "events")}}
-
-
-class UsbShot:
-    """USB 相機（P1–P3，格式同原資料夾 S5）：兩台挑時間差最小的影格，對焦讀回。P5c 前標定仍用，P5d 後刪。"""
-
-    usb = True
-
-    def __init__(self, cfg: dict[str, Any], cams: list[Any], profile: str | None):
-        self.cfg = cfg
-        self.cams = cams
-        self.profile = profile
-        self.focus_wanted = {c.cam_id: wanted_controls(cfg, profile, c.cam_id).get("focus_absolute") for c in cams}
-        self.skew = 0.0                                   # 最近一組的時間差（ms；grab 時算）
-
-    def session_fields(self) -> dict[str, Any]:
-        controls = {}
-        for c in self.cams:
-            wanted = wanted_controls(self.cfg, self.profile, c.cam_id)
-            rb = c.get_controls(list(wanted))
-            mismatch = {k: {"wanted": int(v), "readback": rb.get(k)} for k, v in wanted.items()
-                        if v is not None and rb.get(k) != int(v)}
-            controls[f"cam{c.cam_id}"] = {"wanted": wanted, "readback": rb, "errors": [], "mismatch": mismatch}
-        return {"stream": self.cfg["stream"],
-                "cameras": [{"id": c.cam_id, "name": getattr(c, "cam_name", ""), "device": c.device,
-                             "opened_size": c.opened_size} for c in self.cams],
-                "controls": controls}
-
-    def check_resume(self, first: dict[str, Any]) -> None:
-        if first.get("format_version") is not None:
-            raise CaptureError("這是 B0397 的 session，不能用 USB 相機接續；請開新的 session")
-        old = {k: (v.get("wanted") or {}).get("focus_absolute") for k, v in (first.get("controls") or {}).items()}
-        diff = [f"cam{i} {old[f'cam{i}']} → {fv}" for i, fv in self.focus_wanted.items()
-                if f"cam{i}" in old and old[f"cam{i}"] != fv]
-        if diff:
-            raise CaptureError("對焦設定和這個 session 不同（" + "、".join(diff) + "）；請開新的 session")
-
-    def grab(self) -> dict[str, Frame]:
-        cap = self.cfg["capture"]
-        t_trig = time.monotonic()
-        n, timeout = int(cap["frames_after_trigger"]), float(cap["timeout_s"])
-        cands = {c.cam_id: c.frames_after(t_trig, n, timeout) for c in self.cams}
-        missing = [cid for cid, fs in cands.items() if not fs]
-        if missing:
-            raise CaptureError(f"相機 {missing} 沒有影格（檢查 USB 連線），本組未存檔")
-        frames, self.skew = pick_synchronized(cands)
-        return {f"cam{cid}": f for cid, f in sorted(frames.items())}
-
-    @staticmethod
-    def entry(name: str, f: Frame) -> dict[str, Any]:
-        return {"cam": int(name[3:]), "file": f"{name}.jpg", "t_mono": f.t_mono, "t_wall": f.t_wall,
-                "bytes": len(f.data), "raw_mjpeg": f.raw}
-
-    def check(self, frames: dict[str, Frame], info: dict[str, Any], reasons: list[str]) -> None:
-        cap = self.cfg["capture"]
-        info["skew_ms"] = round(self.skew, 2)
-        if self.skew > float(cap["max_skew_ms"]):
-            reasons.append(f"時間差 {self.skew:.1f} ms")
-        if cap["focus_check"]:
-            fb, bad = {}, []
-            for c in self.cams:
-                want = self.focus_wanted.get(c.cam_id)
-                got = c.get_controls(["focus_absolute"]).get("focus_absolute")
-                fb[f"cam{c.cam_id}"] = got
-                if want is not None and got != int(want):
-                    bad.append(f"cam{c.cam_id} 讀回 {got}（設定 {want}）")
-            info["focus_readback"] = fb
-            info["focus_wanted"] = {f"cam{k}": v for k, v in self.focus_wanted.items()}
-            if bad:
-                reasons.append("對焦值與設定不同：" + "、".join(bad))
-
-    def summary(self) -> dict[str, Any]:
-        return {f"cam{c.cam_id}": list(getattr(c, "disconnect_events", [])) for c in self.cams}
-
-
-def make_shot(cfg: dict[str, Any], camera: Any, profile: str | None,
-              rotation: Mapping[int, int] | None = None) -> QuadShot | UsbShot:
-    """camera 是 USB 相機的 list → UsbShot；否則（B0397）→ QuadShot。"""
-    if isinstance(camera, list | tuple):
-        return UsbShot(cfg, list(camera), profile)
-    return QuadShot(cfg, camera, rotation)
 
 
 # ---------------------------------------------------------------- session
@@ -320,7 +226,7 @@ class PhotoSession:
     """一個拍照或標定 session：start() 新建、resume() 接續；capture() 拍一組；end() 結束。
 
     kind：photo（拍照）或 calib（標定）。counter：標定時數 ChArUco 角點的物件（calib.BoardCounter），有 count(img)。
-    camera：B0397（QuadCamera）或 USB 相機的 list（make_shot）；rotation：B0397 的顯示旋轉（None = 設定檔的值）。
+    camera：B0397（QuadCamera）；rotation：顯示旋轉（None = 設定檔的值）。
     """
 
     def __init__(self, cfg: dict[str, Any], camera: Any, profile: str | None, session_dir: Path,
@@ -329,7 +235,7 @@ class PhotoSession:
                  throttled: Callable[[], int | None] = get_throttled,
                  temp: Callable[[], float | None] = read_temp_c):
         self.cfg = cfg
-        self.shot = make_shot(cfg, camera, profile, rotation)
+        self.shot = QuadShot(cfg, camera, rotation)
         self.profile = profile
         self.session_dir = session_dir
         self.scene = scene
@@ -379,7 +285,7 @@ class PhotoSession:
                kind: str = PHOTO_DIR, **kw: Any) -> PhotoSession:
         """接續已有的 session（組號接著編）。標定時 scene 不使用（用目前的設定檔找資料夾）。
 
-        設定檔要相同；相機設定也要相同（B0397：曝光、增益、白平衡；USB：對焦）。
+        設定檔要相同；相機設定（曝光、增益、白平衡）也要相同；USB 相機的 session 拒絕。
         """
         folder, scene = session_location(kind, scene, profile)   # 種類不是 photo / calib 時在這裡拒絕
         session = check_session_name(session)
@@ -428,7 +334,7 @@ class PhotoSession:
                 entry = self.shot.entry(name, f)
                 write_bytes_fsync(gdir / entry["file"], f.data)
                 info["frames"].append(entry)
-            self.shot.check(frames, info, reasons)       # USB：時間差、對焦；B0397：讀回
+            self.shot.check(frames, info, reasons)       # 讀回檢查
 
             if pw["check_throttled"]:
                 thr = self._throttled()
@@ -441,14 +347,12 @@ class PhotoSession:
                     self.uv_streak = 0
             info["temp_c"] = self._temp()
 
-            if self.counter is not None:   # 標定：數角點（同 S5：1/2 尺寸解碼，只用於提示）
-                corners = {}
-                for name, f in frames.items():
-                    img = decode_reduced(f.data, 2)
-                    corners[name] = self.counter.count(img) if img is not None else 0
+            if self.counter is not None:   # 標定：每格數角點（同 S5：1/2 尺寸解碼，只用於提示）
+                corners = self.shot.count_corners(frames, self.counter)
                 info["charuco_corners"] = corners
-                if min(corners.values()) < self.min_corners:
-                    reasons.append(f"ChArUco 角點不足 {corners}")
+                low = [f"{k} {v}" for k, v in corners.items() if v < self.min_corners]
+                if low:
+                    reasons.append(f"ChArUco 角點不足（< {self.min_corners}）：{'、'.join(low)}")
 
             info["retake"] = bool(reasons) and self.mode != "calib"   # 標定的組不標記待重拍（同 S5）
             info["retake_reasons"] = reasons

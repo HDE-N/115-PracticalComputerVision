@@ -1,4 +1,4 @@
-"""Pi 端標定（PLAN.md 第 7 節）：ChArUco 偵測、各相機內參、雙相機 rig 外參；拍完立刻在 Pi 上計算，看到誤差可以馬上補拍。
+"""Pi 端標定（PLAN.md 第 7、10.14 節）：ChArUco 偵測、各相機內參、rig 外參；拍完立刻在 Pi 上計算，看到誤差可以馬上補拍。
 
 移植自原資料夾 common/pi_calib.py，計算方式不變（單元測試以合成資料對照原版，summary 的數值必須相同）：
   - 內參：cv2.calibrateCameraExtended（Zhang 平面標定），RMS 超過門檻時逐張剔除誤差最大的照片
@@ -14,16 +14,31 @@
   - write_rig_yaml：取代前先把舊檔備份到 backup_dir（config/rig_history/rig_<時間>.yaml）；驗證時另確認其他設定檔都還在
   - RIG_HEADER 與 source.tool 的文字改成 pi_rig
   - BoardCounter 改成接收 board.yaml 的內容（dict）
-  - 新增 rig_state（目前的對焦 vs rig.yaml 標定時的對焦）、config_files
+  - 新增 rig_state、config_files
   - 為符合 ruff：zip 加 strict=True（長度本來就相同）、os.replace 改 Path.replace、串列相加改成展開、未用的變數加底線
+
+B0397（P5c，PLAN.md 第 10.14 節；session.json 有 format_version 2 時）：
+  - 偵測：group_xxxxx/quad.jpg 灰階解碼一次，依 session.json 的 cameras[].rect 切格，每格全解析度偵測；
+    快取鍵 group_xxxxx/quad.jpg#cam<i>
+  - 外參：以第一顆（RX0）為原點，和其他每一顆各算一對（不串接）；每對的計算與門檻同上
+  - 基線：每對各一個實測值（{另一顆: mm}），沒有實測值的那一對只警告
+  - 滾轉角：由外參 R 算另一顆相對 RX0 繞光軸的轉角，換成建議的顯示旋轉（最接近的 90°；只顯示與記錄，不改 pi.yaml）
+  - summary 的 extrinsic、baseline 改成 {另一顆: …}，另加 camera、tiles、display_rotation、suggested_rotation；
+    每組的 stereo 也是 {另一顆: …}；per_group_errors.csv 每對 4 欄
+  - rig.yaml：camera B0397、tiles、每顆的顯示旋轉與建議值；stereo_rms_px、baseline_* 以另一顆為鍵；不記 focus_absolute
+  - rig_state：rig.yaml 的標定是不是 B0397、4 顆、解析度 = 格的大小、tiles 與 pi.yaml 相同（取代 USB 的對焦對照）
+  沒有 format_version 的 session（USB，2 台）照舊：計算、summary、輸出檔都和原版相同（單元測試對照）。
 
 程式來源：
   ① OpenCV cv2.aruco（CharucoBoard、CharucoDetector）、calibrateCameraExtended、stereoCalibrateExtended、solvePnP、
      projectPoints、Rodrigues、imdecode、imencode；numpy；PyYAML；Python 標準函式庫 csv、hashlib、json、time
   ② 原資料夾 common/pi_calib.py（CalibBoard、偵測與快取、內參、外參、每組建議、分布圖、角點圖、排除、run_calibration、
      rig_profile_from_summary、write_rig_yaml）、common/pi_common.py（BoardCounter）；
-     pi_rig.storage（fsync 寫檔）、pi_rig.config（load_yaml）、pi_rig.cameras（now_iso）
-  ③ 自行撰寫：rig_state、config_files、write_rig_yaml 的備份
+     pi_rig.storage（fsync 寫檔）、pi_rig.config（load_yaml）、pi_rig.cameras（now_iso）、
+     pi_rig.quadcam（MODEL、rotate）、pi_rig.photo（QUAD_FILE、QUAD_FORMAT）
+  ③ 自行撰寫：rig_state、config_files、write_rig_yaml 的備份；B0397 的切格偵測、多對外參、滾轉角與建議旋轉、
+     4 顆的 rig.yaml（P5c，2026-12-18）
+P5c（2026-12-18）：標定改用 B0397（上面「B0397」一段）；USB 的對焦對照（舊 rig_state）刪除。
 """
 
 from __future__ import annotations
@@ -32,7 +47,7 @@ import csv
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +57,8 @@ import yaml
 
 from pi_rig.cameras import now_iso
 from pi_rig.config import load_yaml
+from pi_rig.photo import QUAD_FILE, QUAD_FORMAT
+from pi_rig.quadcam import MODEL, rotate
 from pi_rig.storage import fsync_dir, write_bytes_fsync, write_json_fsync
 
 Progress = Callable[[int, int, str], None]
@@ -143,10 +160,42 @@ def list_groups(session_dir: Path) -> list[str]:
     return sorted(p.name for p in session_dir.glob("group_*") if p.is_dir() and p.name.split("_")[-1].isdigit())
 
 
-def detect_session(session_dir: Path, board: CalibBoard, cam_ids: list[int], progress: Progress | None = None) -> dict:
+def session_layout(session_dir: Path) -> dict[str, Any] | None:
+    """B0397 的 session（session.json 的 format_version 2）→ {"camera", "rects", "tiles", "display_rotation"}
+    （鍵都是相機編號 int）；USB 的 session（沒有 format_version）或沒有 session.json → None。"""
+    try:
+        sj = json.loads((Path(session_dir) / "session.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if sj.get("format_version") != QUAD_FORMAT:
+        return None
+    q = sj.get("quad") or {}
+    try:
+        rects = {int(c["id"]): [int(v) for v in c["rect"]] for c in sj["cameras"]}
+        tiles = {int(k): [int(x) for x in v] for k, v in (q.get("tiles") or {}).items()}
+        rot = {int(k): int(v) for k, v in (q.get("display_rotation") or {}).items()}
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"session.json 的 cameras / quad 欄位格式不對：{type(e).__name__}: {e}") from e
+    if any(len(r) != 4 for r in rects.values()):
+        raise ValueError(f"session.json 的 cameras[].rect 要是 [x, y, 寬, 高]（{rects}）")
+    return {"camera": sj.get("camera"), "rects": rects, "tiles": tiles, "display_rotation": rot}
+
+
+def crop_tile(gray: np.ndarray, rect: list[int]) -> np.ndarray | None:
+    """從 4 合 1 影像切出一格（複製成連續記憶體）；影像比 rect 小時 None。"""
+    x, y, w, h = (int(v) for v in rect)
+    if x < 0 or y < 0 or gray.shape[1] < x + w or gray.shape[0] < y + h:
+        return None
+    return np.ascontiguousarray(gray[y:y + h, x:x + w])
+
+
+def detect_session(session_dir: Path, board: CalibBoard, cam_ids: list[int], progress: Progress | None = None,
+                   layout: dict[str, Any] | None = None) -> dict:
     """回傳 {group: {cam: {"size": [w,h], "ids": [...], "corners": [[x,y],...]}}}。
 
     結果快取在 calib/detections_cache.json（檔案大小相同就沿用）。
+    layout（session_layout 的結果）不是 None 時是 B0397：每組的 quad.jpg 解碼一次、依 rects 切格偵測，
+    角點座標是格內的像素座標；快取鍵 group_xxxxx/quad.jpg#cam<i>。
     """
     cache_path = session_dir / "calib" / "detections_cache.json"
     cache = {}
@@ -162,15 +211,23 @@ def detect_session(session_dir: Path, board: CalibBoard, cam_ids: list[int], pro
     todo = [(g, c) for g in groups for c in cam_ids]
     out: dict = {}
     changed = False
+    decoded: tuple[str, Any] = ("", None)          # 最近解碼的檔案（B0397 同一組的 4 格只解碼一次）
     for k, (g, c) in enumerate(todo):
-        p = session_dir / g / f"cam{c}.jpg"
+        rect = None
+        if layout is None:
+            p, key = session_dir / g / f"cam{c}.jpg", f"{g}/cam{c}.jpg"
+        else:
+            p, key, rect = session_dir / g / QUAD_FILE, f"{g}/{QUAD_FILE}#cam{c}", layout["rects"][c]
         if not p.exists():
             continue
-        key = f"{g}/cam{c}.jpg"
         st = p.stat()
         hit = images.get(key)
         if not hit or hit.get("bytes") != st.st_size:
-            gray = read_gray(p)
+            if decoded[0] != str(p):
+                decoded = (str(p), read_gray(p))
+            gray = decoded[1]
+            if gray is not None and rect is not None:
+                gray = crop_tile(gray, rect)
             if gray is None:
                 hit = {"bytes": st.st_size, "size": None, "ids": [], "corners": []}
             else:
@@ -356,6 +413,35 @@ def calibrate_extrinsic(board: CalibBoard, dets: dict, cams: tuple[int, int], in
     return res
 
 
+def roll_deg(R: Any) -> float:
+    """外參 R（P_b = R·P_a + T）→ cam b 相對 cam a 繞光軸的轉角（度，−180–180）。
+
+    a 的 x 軸在 b 座標中的方向（R 的第 1 行）投影到 b 的影像平面。影像 x 向右、y 向下，
+    所以正值 = b 的畫面內容相對 a 順時針轉了這個角度。
+    """
+    v = np.asarray(R, np.float64) @ np.array([1.0, 0.0, 0.0])
+    return float(np.degrees(np.arctan2(v[1], v[0])))
+
+
+def suggest_rotation(ref_rotation: int, roll: float) -> int:
+    """建議的顯示旋轉（順時針，0 / 90 / 180 / 270）：b 的畫面多轉了 roll，就少轉 roll，和參考相機一樣正。"""
+    return round((int(ref_rotation) - roll) / 90.0) % 4 * 90
+
+
+def check_baseline(calibrated_mm: float, measured: Any, max_err_pct: Any, label: str = ""
+                   ) -> tuple[dict[str, Any], str | None, str | None]:
+    """標定的基線 vs 游標卡尺實測（同原版的規則與訊息；label 是 B0397 每一對的前綴）。回傳 (結果, 問題, 警告)。"""
+    out = {"calibrated_mm": calibrated_mm, "measured_mm": measured, "err_pct": None}
+    if not measured:
+        return out, None, f"{label}尚未輸入游標卡尺實測的相機間距，無法驗證基線"
+    err = abs(calibrated_mm - float(measured)) / float(measured) * 100
+    out["err_pct"] = round(err, 2)
+    if err > float(max_err_pct):
+        return out, (f"{label}基線 {calibrated_mm:.1f} mm 與實測 {measured} mm 差 {err:.1f}%"
+                     f"（門檻 {max_err_pct}%）"), None
+    return out, None, None
+
+
 # ---------------------------------------------------------------- 視覺化
 def coverage_image(corner_sets: list[np.ndarray], size, grid, width: int = 480):
     """角點分布圖：深色底、格線，沒有角點的格子標紅（提醒補拍）。"""
@@ -398,6 +484,30 @@ def draw_detection(path: Path, d: dict, width: int = 640):
     return img
 
 
+def draw_tile_detection(path: Path, rect: list[int], d: dict, rotation: int = 0, width: int = 640):
+    """B0397：quad.jpg 以 1/2 尺寸解碼、切出一格、畫上偵測到的角點（d 沒有偵測結果時不畫），
+    再依顯示旋轉轉正（只給人看）。"""
+    data = np.fromfile(str(path), np.uint8)
+    img = cv2.imdecode(data, cv2.IMREAD_REDUCED_COLOR_2) if data.size else None
+    if img is None:
+        return None
+    x, y, w, h = (int(v) // 2 for v in rect)
+    img = img[y:y + h, x:x + w].copy()
+    if img.size == 0:
+        return None
+    if d.get("size"):
+        s = img.shape[1] / d["size"][0]
+        for cx, cy in d.get("corners", []):
+            cv2.circle(img, (int(cx * s), int(cy * s)), 5, (0, 255, 0), 2)
+    img = rotate(img, rotation)
+    if d.get("size"):
+        cv2.putText(img, f"corners {len(d.get('ids', []))}", (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 1.0,
+                    (0, 255, 255), 2)
+    if img.shape[1] > width:
+        img = cv2.resize(img, (width, int(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA)
+    return img
+
+
 # ---------------------------------------------------------------- 整體流程
 def load_excluded(session_dir: Path) -> set[str]:
     p = session_dir / "calib" / "exclude.json"
@@ -428,40 +538,62 @@ def _clean(obj):
 
 
 def run_calibration(session_dir: Path, board_cfg: dict, cam_ids: list[int], params_calib: dict | None,
-                    measured_baseline_mm: float | None = None, focus: dict | None = None,
+                    measured_baseline_mm: float | Mapping[Any, Any] | None = None, focus: dict | None = None,
                     progress: Progress | None = None) -> dict:
-    """偵測 → 內參 → 外參 → 門檻判定，結果存到 <session>/calib/run_<時間>/。回傳摘要（可直接轉 json）。"""
+    """偵測 → 內參 → 外參 → 門檻判定，結果存到 <session>/calib/run_<時間>/。回傳摘要（可直接轉 json）。
+
+    USB（2 台，沒有 format_version 的 session）：同原版，measured_baseline_mm 是一個數值。
+    B0397（format_version 2）：cam_ids[0] 為原點，和其他每一顆各算一對外參；measured_baseline_mm 是 {另一顆: mm}。
+    """
     t0 = time.monotonic()
     p = merged_params(params_calib)
     board = CalibBoard(board_cfg)
     excluded = load_excluded(session_dir)
-    dets = detect_session(session_dir, board, cam_ids, progress)
+    layout = session_layout(session_dir)
+    quad = layout is not None
+    if layout is not None:
+        missing = [c for c in cam_ids if c not in layout["rects"]]
+        if missing or len(cam_ids) < 2:
+            raise ValueError(f"session.json 的 cameras 沒有相機 {missing}，或要標定的相機少於 2 顆（{cam_ids}）")
+    dets = detect_session(session_dir, board, cam_ids, progress, layout)
     if progress:
         progress(1, 1, "計算內參")
     intr = {c: calibrate_intrinsic(board, dets, c, p["intrinsic"], excluded) for c in cam_ids}
-    extr = None
-    if len(cam_ids) >= 2 and all(intr[c].get("K") for c in cam_ids[:2]):
-        if progress:
-            progress(1, 1, "計算外參")
-        extr = calibrate_extrinsic(board, dets, (cam_ids[0], cam_ids[1]), intr, p["extrinsic"], excluded)
     problems = [f"cam{c}：{x}" for c in cam_ids for x in intr[c]["problems"]]
     warnings = [f"cam{c}：{x}" for c in cam_ids for x in intr[c]["warnings"]]
-    baseline = None
-    if extr is not None:
-        problems += extr["problems"]
-        warnings += extr["warnings"]
-        if extr.get("baseline_mm") is not None:
-            baseline = {"calibrated_mm": extr["baseline_mm"], "measured_mm": measured_baseline_mm, "err_pct": None}
-            if measured_baseline_mm:
-                err = abs(extr["baseline_mm"] - float(measured_baseline_mm)) / float(measured_baseline_mm) * 100
-                baseline["err_pct"] = round(err, 2)
-                if err > float(p["max_baseline_err_pct"]):
-                    problems.append(f"基線 {extr['baseline_mm']:.1f} mm 與實測 {measured_baseline_mm} mm 差 {err:.1f}%"
-                                    f"（門檻 {p['max_baseline_err_pct']}%）")
-            else:
-                warnings.append("尚未輸入游標卡尺實測的相機間距，無法驗證基線")
-    elif len(cam_ids) >= 2:
-        problems.append("內參未完成，無法計算外參")
+
+    # 外參：USB 只有 cam_ids[0]–cam_ids[1]（同原版）；B0397 是 cam_ids[0] 和其他每一顆
+    ref = cam_ids[0]
+    others = cam_ids[1:] if quad else cam_ids[1:2]
+    if quad:
+        m = measured_baseline_mm if isinstance(measured_baseline_mm, Mapping) else {}
+        measured = {b: m.get(b, m.get(str(b))) for b in others}
+    else:
+        measured = {b: measured_baseline_mm for b in others}
+    rot_ref = int(layout["display_rotation"].get(ref, 0)) if layout is not None else 0
+    suggested = {ref: rot_ref}
+    ext: dict[int, dict | None] = {}
+    base: dict[int, dict | None] = {}
+    for b in others:
+        label = f"cam{ref}–cam{b}：" if quad else ""
+        ext[b] = base[b] = None
+        if not (intr[ref].get("K") and intr[b].get("K")):
+            problems.append(f"{label}內參未完成，無法計算外參")
+            continue
+        if progress:
+            progress(1, 1, f"計算外參 cam{ref}–cam{b}")
+        e = calibrate_extrinsic(board, dets, (ref, b), intr, p["extrinsic"], excluded)
+        ext[b] = e
+        problems += [label + x for x in e["problems"]]
+        warnings += [label + x for x in e["warnings"]]
+        if e.get("baseline_mm") is not None:
+            base[b], prob, warn = check_baseline(e["baseline_mm"], measured[b], p["max_baseline_err_pct"], label)
+            problems += [prob] if prob else []
+            warnings += [warn] if warn else []
+        if quad and e.get("R") is not None:   # 決定 3：滾轉角與建議的顯示旋轉（只顯示、記錄）
+            roll = roll_deg(e["R"])
+            e["roll_deg"] = round(roll, 2)
+            e["suggested_rotation"] = suggested[b] = suggest_rotation(rot_ref, roll)
 
     # 每組的建議（給重拍判斷）
     groups = {}
@@ -471,10 +603,15 @@ def run_calibration(session_dir: Path, board_cfg: dict, cam_ids: list[int], para
             r = next((r for r in intr[c]["records"] if r["group"] == g), None)
             if r:
                 row["cams"][c] = {k: r[k] for k in ("n_corners", "used", "error_px", "reason")}
-        if extr is not None:
-            r = next((r for r in extr["records"] if r["group"] == g), None)
+        st_all = {}
+        for b, e in ext.items():
+            r = next((r for r in e["records"] if r["group"] == g), None) if e else None
             if r:
-                row["stereo"] = {k: r.get(k) for k in ("n_common", "used", "error_px", "reason")}
+                st_all[b] = {k: r.get(k) for k in ("n_common", "used", "error_px", "reason")}
+        if quad:
+            row["stereo"] = st_all
+        elif st_all:
+            row["stereo"] = next(iter(st_all.values()))
         groups[g] = row
     lim_i = float(p["intrinsic"]["max_rms_px"])
     lim_e = float(p["extrinsic"]["max_rms_px"])
@@ -485,36 +622,50 @@ def run_calibration(session_dir: Path, board_cfg: dict, cam_ids: list[int], para
                 bad.append(f"cam{c} 誤差 {r['error_px']:.2f} px")
             elif r["reason"] and r["reason"] != "手動排除" and r["n_corners"]:
                 bad.append(f"cam{c} {r['reason']}")
-        st = row.get("stereo")
-        if st and st["error_px"] is not None and st["error_px"] > 2 * lim_e:
-            bad.append(f"雙相機誤差 {st['error_px']:.2f} px")
+        stereo = row.get("stereo") or {}
+        for b, st in (stereo.items() if quad else ([(None, stereo)] if stereo else [])):
+            if st["error_px"] is not None and st["error_px"] > 2 * lim_e:
+                what = f"cam{ref}–cam{b} " if quad else "雙相機"
+                bad.append(f"{what}誤差 {st['error_px']:.2f} px")
         row["suggest_retake"] = bool(bad) and not row["excluded"]
         row["issues"] = bad
 
+    def strip(e: dict | None) -> dict | None:
+        return {k: v for k, v in e.items() if k != "records"} if e else None
+
     run_dir = session_dir / "calib" / f"run_{timestamp()}"
     run_dir.mkdir(parents=True, exist_ok=True)
+    first = others[0] if others else None
     summary = {
         "time": now_iso(), "session": session_dir.name, "run": run_dir.name, "params": p, "board": board_cfg,
         "focus_absolute": focus or {}, "excluded": sorted(excluded),
         "n_groups": len(dets), "passed": not problems, "problems": problems, "warnings": warnings,
         "intrinsic": {c: {k: v for k, v in intr[c].items() if k != "records"} for c in cam_ids},
-        "extrinsic": {k: v for k, v in extr.items() if k != "records"} if extr else None,
-        "baseline": baseline, "groups": groups, "seconds": round(time.monotonic() - t0, 1),
+        "extrinsic": {b: strip(e) for b, e in ext.items()} if quad else strip(ext.get(first)),
+        "baseline": base if quad else base.get(first), "groups": groups, "seconds": round(time.monotonic() - t0, 1),
     }
+    if layout is not None:
+        summary.update(camera=layout["camera"] or MODEL, tiles=layout["tiles"],
+                       display_rotation=layout["display_rotation"], suggested_rotation=suggested)
     summary = _clean(summary)
     write_json_fsync(run_dir / "summary.json", summary)
+    stereo_keys = ("common", "used", "error_px", "reason")
+    pair_cols = ([f"cam{ref}_cam{b}_{k}" for b in others for k in stereo_keys] if quad
+                 else [f"stereo_{k}" for k in stereo_keys])
     with open(run_dir / "per_group_errors.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["group", "excluded",
                     *[f"cam{c}_{k}" for c in cam_ids for k in ("corners", "used", "error_px", "reason")],
-                    "stereo_common", "stereo_used", "stereo_error_px", "stereo_reason", "suggest_retake"])
+                    *pair_cols, "suggest_retake"])
         for g, row in groups.items():
             line = [g, row["excluded"]]
             for c in cam_ids:
                 r = row["cams"].get(c, {})
                 line += [r.get("n_corners"), r.get("used"), r.get("error_px"), r.get("reason")]
-            st = row.get("stereo") or {}
-            line += [st.get("n_common"), st.get("used"), st.get("error_px"), st.get("reason"), row["suggest_retake"]]
+            stereo = row.get("stereo") or {}
+            for st in ([stereo.get(b) or {} for b in others] if quad else [stereo]):
+                line += [st.get("n_common"), st.get("used"), st.get("error_px"), st.get("reason")]
+            line.append(row["suggest_retake"])
             w.writerow(line)
     for c in cam_ids:
         if intr[c].get("image_size"):
@@ -536,12 +687,63 @@ RIG_HEADER = """# 相機內參與 rig 外參（pi_rig 標定後自動寫入，�
 # 每次寫入前，舊檔備份在 config/rig_history/。
 # 外參定義：P_cam_i = R_i · P_rig + t_i（rig 座標 = cam0 相機座標），t 單位：公尺。
 # COLMAP FULL_OPENCV 參數順序：fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6
+# B0397（camera: B0397）：cam0–cam3 = RX0–RX3 的 4 格（tiles：[列, 行]），image_size 是一格的大小；
+# 鏡頭對焦程式讀不到，轉動鏡頭或移動支架後要重新標定。stereo_rms_px、baseline_* 以另一顆相機（對 cam0）為鍵。
 """
 SOURCE_TOOL = "pi_rig calib（Pi，OpenCV calibrateCamera + stereoCalibrate）"
 
 
+def _by_cam(d: Mapping[Any, Any] | None, c: int) -> Any:
+    """以相機編號取值：summary 在記憶體中是 int 鍵，讀回的 json 是字串鍵。"""
+    d = d or {}
+    return d[c] if c in d else d.get(str(c))
+
+
+def _params(ic: Mapping[str, Any]) -> list[float]:
+    K = np.asarray(ic["K"])
+    d = list(ic["dist"]) + [0.0] * (8 - len(ic["dist"]))   # k1 k2 p1 p2 k3 k4 k5 k6
+    return [float(v) for v in [K[0, 0], K[1, 1], K[0, 2], K[1, 2], *d[:8]]]
+
+
+def _quad_profile(summary: dict, session_dir: Path) -> dict:
+    """B0397（P5c）：4 顆，cam0 為 rig 原點，其他每一顆的 cam_from_rig 是它和 cam0 那一對的外參。"""
+    intr, extr, base = summary["intrinsic"], summary["extrinsic"] or {}, summary.get("baseline") or {}
+    cam_ids = sorted(int(c) for c in intr)
+    ref, others = cam_ids[0], cam_ids[1:]
+    cams = {}
+    for c in cam_ids:
+        ic = _by_cam(intr, c)
+        if c == ref:
+            R, t = np.eye(3), np.zeros(3)
+        else:
+            e = _by_cam(extr, c)
+            R, t = np.asarray(e["R"]), np.asarray(e["T_mm"]) / 1000.0
+        cams[c] = {
+            "model": "FULL_OPENCV", "params": _params(ic), "image_size": ic["image_size"],
+            "rms_px": ic["rms_px"], "n_images": ic["n_used"], "coverage": ic["coverage"],
+            "display_rotation": _by_cam(summary.get("display_rotation"), c),
+            "suggested_display_rotation": _by_cam(summary.get("suggested_rotation"), c),
+            "cam_from_rig": {"R": np.round(R, 9).tolist(), "t": np.round(t, 9).tolist()},
+        }
+    return {
+        "calibrated": summary["time"], "source": {"session": str(session_dir), "run": summary["run"],
+                                                    "tool": SOURCE_TOOL},
+        "camera": summary.get("camera") or MODEL,
+        "image_size": cams[ref]["image_size"],
+        "tiles": {c: list(_by_cam(summary.get("tiles"), c) or []) for c in cam_ids},
+        "cameras": cams,
+        "stereo_rms_px": {b: _by_cam(extr, b)["rms_px"] for b in others},
+        "baseline_m": {b: round(_by_cam(extr, b)["baseline_mm"] / 1000.0, 6) for b in others},
+        "baseline_measured_mm": {b: (_by_cam(base, b) or {}).get("measured_mm") for b in others},
+        "baseline_err_pct": {b: (_by_cam(base, b) or {}).get("err_pct") for b in others},
+        "passed": summary["passed"],
+    }
+
+
 def rig_profile_from_summary(summary: dict, session_dir: Path) -> dict:
     """把 run_calibration 的結果轉成 config/rig.yaml 的 profiles.<profile> 內容。"""
+    if summary.get("camera"):
+        return _quad_profile(summary, session_dir)
     intr, extr = summary["intrinsic"], summary["extrinsic"]
     cam_ids = sorted(int(c) for c in intr)
     cams = {}
@@ -620,11 +822,13 @@ def write_rig_yaml(path: Path, profile: str, prof: dict, backup_dir: Path | None
     return backup
 
 
-# ---------------------------------------------------------------- 標定狀態（對焦對照）
-def rig_state(rig_path: Path, profile: str | None, focus: dict[int, Any]) -> dict[str, Any]:
-    """目前的對焦（pi.yaml 的設定值）和 rig.yaml 標定時記錄的對焦比較。
+# ---------------------------------------------------------------- 標定狀態（B0397，P5c）
+def rig_state(rig_path: Path, profile: str | None, tiles: Mapping[Any, Any], tile_size: Any) -> dict[str, Any]:
+    """rig.yaml 的 profiles.<profile> 是不是目前 B0397 的標定（PLAN.md 第 10.14 節第 4 項）。
 
-    state：ok（已標定，對焦一致）、mismatch（對焦不同，需要重新標定）、none（未標定）、error（rig.yaml 讀不到）。
+    ok：camera 是 B0397、相機 = tiles 的 RX、image_size = 一格的大小、tiles 與 pi.yaml 相同。
+    mismatch（需要重新標定）：USB 相機的標定、相機或解析度不同、tiles 改過。none：未標定。error：rig.yaml 讀不到。
+    鏡頭對焦與支架位置程式讀不到，不在這裡判斷（網頁另外提醒）。
     """
     if not profile:
         return {"state": "none", "text": "沒有套用設定檔，無法對照標定"}
@@ -636,12 +840,23 @@ def rig_state(rig_path: Path, profile: str | None, focus: dict[int, Any]) -> dic
     cams = prof.get("cameras") or {}
     if not cams:
         return {"state": "none", "text": f"設定檔 {profile} 未標定"}
-    diffs = []
-    for cid, want in sorted(focus.items()):
-        got = (cams.get(cid) or cams.get(str(cid)) or {}).get("focus_absolute")
-        if want is None or got is None or int(got) != int(want):
-            diffs.append(f"cam{cid} {want} ≠ {got}")
+    want_tiles = {int(k): [int(x) for x in v] for k, v in tiles.items()}
+    why = []
+    if prof.get("camera") != MODEL:
+        why.append("這是 USB 相機的標定")
+    else:
+        try:
+            ids = sorted(int(k) for k in cams)
+            got_tiles = {int(k): [int(x) for x in v] for k, v in (prof.get("tiles") or {}).items()}
+        except (TypeError, ValueError):
+            ids, got_tiles = [], {}
+        if ids != sorted(want_tiles):
+            why.append(f"相機 {ids} ≠ {sorted(want_tiles)}")
+        if [int(v) for v in prof.get("image_size") or []] != [int(v) for v in tile_size]:
+            why.append(f"解析度 {prof.get('image_size')} ≠ {list(tile_size)}")
+        if got_tiles != want_tiles:
+            why.append("4 格的位置（quadcam.tiles）和標定時不同")
     base = {"calibrated": prof.get("calibrated"), "passed": prof.get("passed")}
-    if diffs:
-        return {**base, "state": "mismatch", "text": f"對焦和標定時不同（{'、'.join(diffs)}），需要重新標定"}
-    return {**base, "state": "ok", "text": f"已標定，對焦一致（{prof.get('calibrated')}）"}
+    if why:
+        return {**base, "state": "mismatch", "text": f"需要重新標定（{'；'.join(why)}）"}
+    return {**base, "state": "ok", "text": f"已標定（{prof.get('calibrated')}）"}

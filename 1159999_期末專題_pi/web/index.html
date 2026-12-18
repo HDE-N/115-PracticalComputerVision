@@ -4,6 +4,8 @@
   P5a（2026-12-18）：相機改成 B0397（4 格）：相機設定區改成曝光、增益、白平衡、每格的顯示旋轉與清晰度；
   自動調整改成增益與白平衡；拍照、標定、錄影在改寫前（P5b–P5d）停用。
   P5b（2026-12-18）：拍照改用 B0397（啟用）；最近一組與檔案頁的 quad.jpg 縮圖是 4 格合成；顯示曝光 / 增益讀回。
+  P5c（2026-12-18）：標定改用 B0397（啟用）：3 個實測間距、4 顆內參表、3 對外參表（含建議的顯示旋轉）、
+  每組 4 格角點 + 3 對誤差；角點圖是切出的一格（依顯示旋轉轉正）。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -36,7 +38,7 @@
   .row label { width: 52px; }
   .row input[type=range] { flex: 1; }
   .row input[type=number] { width: 64px; background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; }
-  .row input#calBaseline { width: 90px; }
+  .row input#calBaseline1, .row input#calBaseline2, .row input#calBaseline3 { width: 80px; }
   select { background: #1e1f22; color: #e6e6e6; border: 1px solid #555; border-radius: 4px; padding: 4px; }
   progress { width: 100%; }
   ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
@@ -123,21 +125,24 @@
     </div>
     <div class="panel">
       <h2>標定（ChArUco，目前的設定檔）</h2>
-      <div class="warn notYet"></div>
       <div id="calRig" class="muted"></div>
+      <p class="warn">轉動鏡頭（對焦）或移動支架後要重新標定，程式偵測不到。</p>
       <div class="row">
         <button id="btnCalStart">開始標定</button>
         <button id="btnCalEnd" class="danger">結束標定</button>
         <button id="btnCalRestart" class="danger">重新標定（刪除這次的照片與結果）</button>
       </div>
-      <p class="muted">拍 20–30 組：距離 0.4–0.9 m；畫面四角、邊緣、中央都要有；板子要傾斜；至少一半的組兩台都拍到板子；按下時板子要靜止。
+      <p class="muted">拍 25–30 組：距離 0.4–0.9 m；畫面四角、邊緣、中央都要有；板子要傾斜；盡量讓 4 格同時看到板子
+        （cam0 和每一顆至少 5 組）。<b>板子要放穩、完全靜止</b>（下排比上排晚約一幀，板子在動時下排的外參會不準）。
         角點不足的組照樣保存，計算時自行判斷是否採用。</p>
       <div class="row"><button id="btnCalShot" disabled>拍攝（空白鍵）</button> <span id="calInfo" class="muted">沒有開著的標定 session</span></div>
       <div id="calMsg"></div>
       <div class="thumbs" id="calThumbs"></div>
       <div class="row">
-        <label style="width:auto">游標卡尺實測的相機間距</label>
-        <input type="number" id="calBaseline" step="0.1" min="1"> mm
+        <label style="width:auto">游標卡尺實測的鏡頭中心距離（mm）</label>
+        RX0–RX1 <input type="number" id="calBaseline1" step="0.1" min="1">
+        RX0–RX2 <input type="number" id="calBaseline2" step="0.1" min="1">
+        RX0–RX3 <input type="number" id="calBaseline3" step="0.1" min="1">
         <button id="btnCalRun">執行標定</button>
         <button id="btnCalSave" class="danger">寫入 rig.yaml</button>
       </div>
@@ -508,18 +513,20 @@ $("btnRecStop").onclick = async () => {
 
 // ---------------------------------------------------------------- 標定
 let calKey = null;
+const BASE_CAMS = ["1", "2", "3"];   // 外參與實測間距：cam0 和這幾顆（P5c）
 function renderCalib(c) {
   const p = c.session;
   const photoOpen = !!(lastStatus && lastStatus.photo);
-  $("btnCalStart").disabled = !!p || photoOpen || !!(lastStatus && lastStatus.recording) ||
-    !!(lastStatus && !lastStatus.legacy);
+  $("btnCalStart").disabled = !!p || photoOpen || !!(lastStatus && lastStatus.recording);
   $("btnCalEnd").disabled = !p || c.running;
   $("btnCalRestart").disabled = !p || c.running;
   $("btnCalShot").disabled = !p || shooting || c.running || !!(p && p.stopped);
   $("btnCalRun").disabled = !p || c.running;
   $("btnCalSave").disabled = !c.result || !c.result.passed || c.running || c.saved;
-  const bl = $("calBaseline");
-  if (!bl.dataset.init && c.baseline_mm !== null && c.baseline_mm !== undefined) { bl.value = c.baseline_mm; bl.dataset.init = "1"; }
+  for (const b of BASE_CAMS) {   // 實測間距的預設值（pi.yaml）只填一次，之後以使用者輸入為準
+    const bl = $(`calBaseline${b}`), x = (c.baseline_mm || {})[b];
+    if (!bl.dataset.init) { if (x !== null && x !== undefined) bl.value = x; bl.dataset.init = "1"; }
+  }
   if (!p) {
     $("calInfo").textContent = photoOpen ? "拍照 session 開著" : "沒有開著的標定 session";
   } else {
@@ -557,26 +564,37 @@ async function loadCalSummary() {
       `<td>${fmt(K[0][0], 1)}</td><td>${fmt(K[1][1], 1)}</td><td>${fmt(K[0][2], 1)}</td><td>${fmt(K[1][2], 1)}</td></tr>`;
   }
   h += "</table>";
-  const e = s.extrinsic, b = s.baseline;
-  if (e) {
-    h += `<div class="row">外參 RMS <b class="${errCls(e.rms_px, le)}">${fmt(e.rms_px, 3)}</b> px（門檻 ${le}），` +
-      `採用 ${e.n_used ?? "—"} / ${e.n_pairs_valid} 組` +
-      (b ? `；基線 ${fmt(b.calibrated_mm, 1)} mm，實測 ${b.measured_mm ?? "—"} mm，誤差 ` +
-           `<b class="${b.err_pct === null ? "" : (b.err_pct > s.params.max_baseline_err_pct ? "bad" : "ok")}">${b.err_pct ?? "—"}%</b>` +
-           `（門檻 ${s.params.max_baseline_err_pct}%）` : "") + `</div>`;
+  // 外參（B0397：cam0 和其他每一顆各一對）；建議的顯示旋轉只顯示，不會自動改 pi.yaml
+  const pairs = Object.keys(s.extrinsic || {}), lb = s.params.max_baseline_err_pct;
+  const rot = s.display_rotation || {}, sug = s.suggested_rotation || {};
+  h += `<table><tr><th>外參</th><th>RMS（門檻 ${le} px）</th><th>採用 / 可用</th><th>基線（標定）</th><th>實測</th>` +
+    `<th>誤差（門檻 ${lb}%）</th><th>滾轉角</th><th>顯示旋轉：目前 → 建議</th></tr>`;
+  for (const k of pairs) {
+    const e = s.extrinsic[k], b = (s.baseline || {})[k];
+    if (!e) { h += `<tr><td>cam0–cam${k}</td><td colspan="7" class="bad">內參未完成，無法計算</td></tr>`; continue; }
+    const sg = sug[k], cur = rot[k];
+    h += `<tr><td>cam0–cam${k}</td><td class="${errCls(e.rms_px, le)}">${fmt(e.rms_px, 3)}</td>` +
+      `<td>${e.n_used ?? "—"} / ${e.n_pairs_valid}</td><td>${b ? fmt(b.calibrated_mm, 1) + " mm" : "—"}</td>` +
+      `<td>${b && b.measured_mm != null ? b.measured_mm + " mm" : "—"}</td>` +
+      `<td class="${!b || b.err_pct === null ? "" : (b.err_pct > lb ? "bad" : "ok")}">${b && b.err_pct != null ? b.err_pct + "%" : "—"}</td>` +
+      `<td>${e.roll_deg != null ? fmt(e.roll_deg, 1) + "°" : "—"}</td>` +
+      `<td class="${sg != null && cur != null && sg !== cur ? "warn" : ""}">${cur ?? "—"}° → ${sg ?? "—"}°</td></tr>`;
   }
+  h += "</table>";
+  if (pairs.some((k) => sug[k] != null && rot[k] != null && sug[k] !== rot[k]))
+    h += `<div class="warn">建議的顯示旋轉和目前不同（以 cam0 為準）：可在相機設定區改旋轉後按「儲存」（只影響畫面，不影響標定）。</div>`;
   h += `<div class="row">` + cams.map((k) =>
     `<div>cam${k} 角點分布（紅色格子 = 沒有角點，請補拍）<br>` +
     `<img class="cov" src="/calib/image?kind=coverage&cam=${k}&v=${v}"></div>`).join("") + `</div>`;
   h += `<table id="calGroups"><tr><th>組</th>` + cams.map((k) => `<th>cam${k} 角點 / 誤差</th>`).join("") +
-    `<th>兩台共同角點 / 誤差</th><th>問題</th><th></th></tr>`;
+    pairs.map((k) => `<th>cam0–cam${k} 共同角點 / 誤差</th>`).join("") + `<th>問題</th><th></th></tr>`;
   for (const g of Object.values(s.groups)) {
-    const st = g.stereo || {};
+    const stereo = g.stereo || {};
     h += `<tr class="${g.excluded ? "excluded" : ""}"><td>${esc(g.group)}</td>` +
       cams.map((k) => { const x = g.cams[k] || {}; return `<td class="${x.used ? errCls(x.error_px, li) : ""}" title="${esc(x.reason || "")}">` +
         `${x.n_corners ?? "—"} / ${fmt(x.error_px, 3)}${x.used ? "" : "（未採用）"}</td>`; }).join("") +
-      `<td class="${st.used ? errCls(st.error_px, le) : ""}" title="${esc(st.reason || "")}">${st.n_common ?? "—"} / ${fmt(st.error_px, 3)}` +
-      `${st.used === false ? "（未採用）" : ""}</td>` +
+      pairs.map((k) => { const st = stereo[k] || {}; return `<td class="${st.used ? errCls(st.error_px, le) : ""}" title="${esc(st.reason || "")}">` +
+        `${st.n_common ?? "—"} / ${fmt(st.error_px, 3)}${st.used === false ? "（未採用）" : ""}</td>`; }).join("") +
       `<td class="${g.suggest_retake ? "warn" : ""}">${g.excluded ? "已排除" : esc(g.issues.join("；"))}${g.suggest_retake ? "（建議重拍）" : ""}</td>` +
       `<td><button data-group="${esc(g.group)}" data-ex="${g.excluded ? "0" : "1"}">${g.excluded ? "取消排除" : "排除"}</button>` +
       cams.map((k) => `<a href="/calib/image?kind=group&group=${encodeURIComponent(g.group)}&cam=${k}" target="_blank">cam${k}</a>`).join(" ") +
@@ -599,7 +617,7 @@ async function loadCalSummary() {
 }
 $("btnCalStart").onclick = async () => {
   const prof = lastStatus ? lastStatus.profile : "?";
-  if (!confirm(`開始標定設定檔 ${prof}？標定和目前的對焦值綁定，標定後不要再改對焦、解析度與相機位置。`)) return;
+  if (!confirm(`開始標定設定檔 ${prof}？標定和鏡頭對焦、支架位置綁定，標定後不要再轉鏡頭或移動相機。`)) return;
   const j = await post("/api/calib/start");
   if (j.ok) { $("calMsg").textContent = ""; $("calThumbs").innerHTML = ""; loadFiles(); }
 };
@@ -619,12 +637,13 @@ $("btnCalRestart").onclick = async () => {
   const j = await post("/api/calib/restart", {confirm: typed.trim()});
   if (j.ok) { $("calMsg").textContent = ""; $("calThumbs").innerHTML = ""; loadFiles(); }
 };
-$("btnCalRun").onclick = () => post("/api/calib/run", {baseline_mm: $("calBaseline").value});
+$("btnCalRun").onclick = () => post("/api/calib/run",
+  {baseline_mm: Object.fromEntries(BASE_CAMS.map((b) => [b, $(`calBaseline${b}`).value]))});
 $("btnCalSave").onclick = async () => {
   const c = lastStatus && lastStatus.calib;
   if (!c || !c.result) return;
   if (!confirm(`把 ${c.result.run} 寫入 config/rig.yaml 的 profiles.${lastStatus.profile}？舊檔會先備份到 config/rig_history/。`)) return;
-  if (!confirm("再確認一次：伺服器之後會以這份標定處理對焦相同的資料。")) return;
+  if (!confirm("再確認一次：伺服器之後會以這份標定處理鏡頭對焦與支架位置相同的資料。")) return;
   const j = await post("/api/calib/save");
   if (j.ok) alert(`已寫入 ${j.rig_yaml}` + (j.backup ? `\n舊檔備份：${j.backup}` : ""));
 };
