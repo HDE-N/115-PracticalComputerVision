@@ -36,7 +36,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "first_frame_wait_s": 3.0, "tiles": {0: [0, 0], 1: [0, 1], 2: [1, 0], 3: [1, 1]},
         "display_rotation": {0: 0, 1: 0, 2: 0, 3: 0},
         "fixed_controls": {"AeEnable": False, "Sharpness": 0.0},
-        "default_controls": {"ExposureTime": 10000, "AnalogueGain": 1.0},
+        "default_controls": {"ExposureTime": 8333, "AnalogueGain": 1.0},   # 8333 µs：60 Hz 燈光不產生光柵
     },
     "camera": {"ring_size": 6, "reconnect_after_s": 2.0, "first_frame_timeout_s": 5.0,
                "settle_before_controls_s": 0.5},
@@ -212,7 +212,7 @@ def write_camera_controls(path: Path, profile: str, per_cam: dict[int, dict[str,
                     if indent(lines[i]) == child and re.match(r"^\s*cameras:", lines[i])), None)
     if cam_idx is not None:
         cam_end = block_end(cam_idx, child)
-        while cam_end > cam_idx + 1 and not lines[cam_end - 1].strip():   # 保留區塊後的空行
+        while cam_end > cam_idx + 1 and not _is_content(lines[cam_end - 1]):   # 保留區塊後的空行與註解
             cam_end -= 1
         lines[cam_idx:cam_end] = new_block
     else:

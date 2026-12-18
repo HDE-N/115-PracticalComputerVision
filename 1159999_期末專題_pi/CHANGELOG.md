@@ -4,7 +4,15 @@
 
 ## [未發布]
 
-### 新增（P5a：串流與相機設定改用 B0397，2026-12-18；待驗收）
+### 驗收（P5a，2026-12-18 Pi 實機）
+- 7 步通過 / 完成（PLAN.md 第 10.12 節）：5 fps、10 分鐘執行中重新啟動 0 次、重新整理後執行緒回到原值、
+  `quadcam.tiles` 預設值正確、顯示旋轉 90 / 180 / 270 / 0、對焦、自動調整選增益 6；下排比上排晚約一幀（第 10.8 節）。
+- 燈光光柵：曝光 10000 µs 時有、8333 µs（1/120 秒）時沒有 → `quadcam.default_controls` 的曝光改成 8333（使用者決定）。
+- `config/pi.yaml`：取回 Pi 儲存的值（顯示旋轉、object 的曝光 8333 / 增益 6 / 白平衡）；註解更新（tiles 已確認、曝光原因）。
+- 修正：`write_camera_controls`（USB）找 cameras 區塊結尾時，區塊後的註解行也保留（原本只保留空行）。
+- CLAUDE.md：Pi 的套件版本、B0397 的燈光閃爍與曝光。
+
+### 新增（P5a：串流與相機設定改用 B0397，2026-12-18）
 - `pi_rig/quadcam.py`（新）：`QuadCamera`，picamera2 取 4 合 1 畫面（4056×3040 12-bit、影格時間 100 ms、實際 5 fps）、
   JpegEncoder 品質 90；啟動沒有影格就重試、執行中沒有影格就重新啟動；每張的感光元件時間與 metadata 對應；
   `set_controls` / `readback` / `wait_controls`（等 metadata 顯示新值）。純函式 `tile_rect`、`split_tiles`、`rotate` 等。
