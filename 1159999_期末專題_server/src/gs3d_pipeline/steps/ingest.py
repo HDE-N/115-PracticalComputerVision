@@ -21,6 +21,7 @@ session 層級的 json（接續拍攝時 Pi 會改寫）的舊版移到 _history
      M6a（2026-12-13）：拆成小函式（行為不變）、依 mode 分到錄影模式；
      M6e（2026-12-16）：有影像組、影像檔案完整、SHA-256、SHA256SUMS 四項標為必要條件（required）；
      M9a（2026-12-18）：B0397 的照片 session（collect_quad_groups、4 格位置的檢查；USB 的輸出與檢查不變）
+     M9b（2026-12-18）：B0397 的標定比對多比相機型號與 4 格位置（quad.tiles，也記在 stats 的 quad.tiles）
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from gs3d_pipeline.core.quad import (
     is_quad_session,
     layout_problems,
     parse_layout,
+    quad_tiles,
     tile_thumbs,
 )
 from gs3d_pipeline.core.rig import select_rig_profile
@@ -357,8 +359,9 @@ def run_photo(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
     # ---- 3. 逐組整理、縮圖總覽 ----
     no_calib: str | None = None
     if layout:
-        # B0397：設定檔要有這 4 台、解析度 = 格的大小才算已標定（同 sfm 的判斷；M9b 之前沒有）
-        prof, no_calib = select_rig_profile(ctx.config.get("rig"), profile, cam_ids, list(want_wh))
+        # B0397：設定檔要是 B0397、有這 4 台、解析度 = 格的大小、4 格位置相同才算已標定（同 sfm 的判斷，M9b）
+        prof, no_calib = select_rig_profile(ctx.config.get("rig"), profile, cam_ids, list(want_wh),
+                                            camera=MODEL, tiles=quad_tiles(session))
         G = collect_quad_groups(P, raw_dir, group_dirs, layout, info, thumb_w)
     else:
         prof = calib_profile(ctx.config.get("rig"), profile)
@@ -451,7 +454,8 @@ def run_photo(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
         stats.update(camera=MODEL, quad={
             "size": list(layout.size), "tile": list(layout.tile),
             "rects": {f"cam{c}": list(layout.rects[c]) for c in cam_ids},
-            "display_rotation": {f"cam{c}": layout.rotation.get(c, 0) for c in cam_ids}})
+            "display_rotation": {f"cam{c}": layout.rotation.get(c, 0) for c in cam_ids},
+            "tiles": quad_tiles(session)})                                  # M9b：sfm 比對標定時的 4 格位置
         skew_text = ""
     else:
         skew_text = (f"；時間差平均 {stats['skew_ms']['mean'] or 0:.1f} ms、"

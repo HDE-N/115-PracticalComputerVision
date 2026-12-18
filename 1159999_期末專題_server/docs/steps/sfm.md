@@ -13,8 +13,14 @@ gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
 - 有標定（`rig.profiles.<場景的 profile>`，且相機、解析度相符）時：
   - 固定內參（`colmap.camera_model_calibrated`）；
   - 否則讓 COLMAP 自行估計（`camera_model_uncalibrated`）。
+  - rig.yaml 是哪一份：場景檔的 `rig_file`（M9b；省略 = `configs/rig.yaml`，[data_contracts.md](../data_contracts.md) 第 23 節）。
+  - B0397（M9b）：設定檔的 `camera` 要是 B0397、`tiles` 要和 preprocess stats 的 `tiles`（session 的 4 格位置）相同；
+    USB 的設定檔不適用於 B0397 的資料，反之亦然。
 - `params.sfm.use_rig: true` 時以 rig 外參固定同組影像的相對位姿。box_001 為 false。
-- rig.yaml 有外參時，另以同組 cam0 / cam{i} 的兩視幾何檢查外參是否仍符合。
+  B0397 的照片照樣套用（4 格同一時刻）；`rig_config.json` 有 4 個 sensor，cam0 為參考
+  （COLMAP 文件 rigs：一個 rig 可以有 2 台以上的相機，同一組的影像在各相機資料夾中檔名相同）。
+- rig.yaml 有外參時，另以同組 cam0 / cam{i} 的兩視幾何檢查外參是否仍符合（B0397：cam0→cam1、cam2、cam3 各一項；
+  鏡頭裝的方向有 90°、180° 的滾轉，「拍攝時相對旋轉」會很大，比的是和 rig.yaml 的差異）。
 - 影像與組依 preprocess 的影像清單 `images.csv`（M6a，[data_contracts.md](../data_contracts.md) 第 14 節）；
   上游沒有這份清單（匯入的原版 run、M6a 之前的 run）時依 `images/cam<i>/<組名>.jpg` 重建，結果與原版依檔名分組相同。
   用到的清單另存一份為本 run 的 `input_images.csv`（本步驟的 `images.csv` 是原版的註冊結果，格式不同）。

@@ -68,6 +68,9 @@
 > M7e 已 commit 並 push（cace065，2026-12-18，使用者授權：「可以commit並push，然後開始M9a」）。
 > **M9a（B0397 照片的 ingest、preprocess）：驗收通過（2026-12-18，p5b_test：ingest 6 組必要條件全過、
 > preprocess 保留 5/6 組、切格 PSNR ≥ 54.8 dB）**（實作說明、驗收紀錄見第 5.23 節末）。
+> M9a 已 commit 並 push（206e938，2026-12-18，使用者授權：「可以commit並push，p5b_test.yaml 一起放進去」）。
+> **M9b 細節（4 顆的 rig.yaml，第 5.24 節）：使用者同意（2026-12-18：「同意，四項都照建議，開始寫 M9b」），程式與文件完成；驗收第 1、2 項通過（2026-12-18：707 單元測試、parity 20），
+> 第 3、4 項待 Pi P5c 標定後、第 5 項待第一個 B0397 桌面場景**（實作說明、驗收紀錄見第 5.24 節末）。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -3225,6 +3228,158 @@ gs3d run ingest --scene p5b_test --source workspace/incoming/p5b_test/$S 2>&1 | 
 gs3d run preprocess --scene p5b_test 2>&1 | tee workspace/m9a_preprocess.log
 gs3d run sfm --scene p5b_test 2>&1 | tee workspace/m9a_sfm.log      # 選做，只當觀察
 ```
+
+### 5.24 M9b 細節：4 顆的 rig.yaml（2026-12-18；**使用者同意：「同意，四項都照建議，開始寫 M9b」**）
+
+**背景**：Pi P5c（4 顆標定，`../1159999_期末專題_pi/PLAN.md` 第 10.14 節）的程式已完成，伺服器檢查通過（commit f8bd2ff），
+Pi 實機標定待做。rig.yaml 的格式由 P5c 的程式決定，計劃先寫（使用者 2026-12-18：「先寫 M9b 計劃書」），
+程式以合成的 rig.yaml 測試，實際的 rig.yaml 在 Pi P5c 驗收後拿來驗收。
+
+**B0397 的 rig.yaml**（Pi `pi_rig/calib.py` 的 `_quad_profile`；USB 的設定檔格式不變）
+```
+profiles.object:
+  calibrated、source、passed：同 USB
+  camera: B0397                       ← 新（USB 沒有這個鍵）
+  image_size: [2028, 1520]            ← 格的大小
+  tiles: {0: [0, 0], 1: [0, 1], …}    ← 新：標定時 4 格的位置（列, 行）
+  cameras.<0–3>: model、params（FULL_OPENCV）、image_size、rms_px、n_images、coverage、
+                 display_rotation、suggested_display_rotation（新，只記錄）、cam_from_rig {R, t}
+                 （cam0 = 單位矩陣；cam_b = cam0–cam_b 那一對的外參，不串接）；沒有 focus_absolute
+  stereo_rms_px、baseline_m、baseline_measured_mm、baseline_err_pct：{1: …, 2: …, 3: …}（USB 是單一數字）
+```
+
+**現在的程式讀到它會怎樣**（2026-12-18 讀程式確認）
+- `config/schema.py`：rig.yaml 允許額外欄位，可以讀進來。
+- `core/rig.py`：`select_rig_profile`（相機齊全、解析度相同、passed）、`rig_config_entries`、`two_view_rig_check`、
+  `model_rig_check` 都以 `cams[0]` 為參考、對 `cams[1:]` 逐台處理，cam_from_rig 的定義和 P5c 相同。
+  4 台時應該可以用，但沒有測試過。
+- **`steps/align.py` 的相機間距檢查會出錯**：只比 `cams[0]`–`cams[1]` 一對，而且把 `baseline_measured_mm` 當成單一數字
+  （`float(meas)`）。B0397 的設定檔是 dict，charuco 模式的 align 會 TypeError 中斷。
+- `steps/evaluate.py`、`steps/sfm_sweep.py` 讀 align stats 的 `baseline_err_pct`（單一數字）。
+- **USB 的標定會被覆蓋**：Pi 寫入時用同一個設定檔名稱 `object`（P5c 決定）。把 Pi 的 rig.yaml 複製到 `configs/rig.yaml` 後，
+  table_001 的 2026-12-14 USB 標定就不在了：解析度不符 → table_001 以後改成 COLMAP 自行估內參。
+  box_001 現在讀的也不是它拍攝時的標定（parity 測試另外換成 `rig_history/rig_20261202.yaml`）。
+
+**M9b 細節**
+1. **每個場景指定 rig.yaml**（決定 1）
+   - 場景檔加選填的 `rig_file`：`configs/` 底下的相對路徑，例：`rig_history/rig_20261214.yaml`。
+     省略或 null 時用 `configs/rig.yaml`（同現在）。
+   - 路徑正規化後必須在 `configs/` 內，檔案不存在時報設定錯誤（結束碼 1）。manifest 的 `config.sources.rig` 記實際讀的檔案與 SHA-256。
+   - `--set scene.rig_file=…` 不改變讀哪個檔（rig 在 --set 之前就讀了），用了就報錯說明，避免以為有效。
+   - `table_001.yaml` 指定 `rig_history/rig_20261214.yaml`（使用者先把現在的 `configs/rig.yaml` 複製過去，見驗收第 1 項）；
+     `box_001.yaml` 指定 `rig_history/rig_20261202.yaml`（它拍攝時的標定，parity 測試已經在用）。
+   - 網頁「新建場景」的設定檔選項照舊讀 `configs/rig.yaml`；場景檔有 `rig_file` 時網頁照樣能編輯（schema 允許）。
+2. **B0397 的標定比對**（ingest、sfm 共用 `select_rig_profile`；決定 3）
+   - 多傳 session 的 `camera` 與 `tiles`（ingest 從 session.json，sfm 從 preprocess stats；preprocess 的 B0397 stats 加 `tiles`）。
+   - 設定檔的 `camera` 和 session 不同（USB 的設定檔沒有這個鍵，當成 USB）、或 `tiles` 不同 → 不使用標定、警告原因
+     （「rig.yaml 設定檔 object 是 B0397 的標定，這個 session 是 USB」「4 格的位置和標定時不同」）。同 Pi 的 rig_state。
+   - USB 的呼叫不傳這兩個參數，判斷與訊息不變。
+3. **align 的相機間距檢查**（決定 2）
+   - USB（`baseline_measured_mm` 是數字）：照舊，stats 與訊息不變（parity）。
+   - B0397（dict）：cam0 和每一顆各算模型中同組距離的中位數，和那一顆的實測值比；每對一項
+     「相機間距尺度 cam0–cam<b>（獨立檢查）」，只警告，門檻 `baseline_check_max_err_pct` 不變。
+     沒有實測值的那一對只寫 log。
+   - stats：`baselines: {"cam1": {model_mm, measured_mm, err_pct, n_groups}, …}`；
+     `baseline_err_pct` = 有實測值的各對中最大的誤差（evaluate、sfm_sweep 照舊讀這個鍵；evaluate 的說明改成「3 對中最大」）。
+   - 錄影模式的 B0397 在 M9c 處理；B0397 的錄影目前 ingest 就擋下。
+4. **sfm**（不改判斷與門檻；決定 4）
+   - 4 台時 `rig_config_entries` 寫 4 個 sensor（cam0 為參考）、外參一致性檢查逐對（cam0→cam1/2/3）；
+     先查 COLMAP 文件（rigs）確認 rig 設定檔允許 2 台以上，再補測試。
+   - `params.sfm.use_rig: true` 照舊套用到 B0397 的照片（4 格同一時刻，正是 rig 的情況）。
+   - B0397 的相對旋轉含 90°、180° 的滾轉（鏡頭裝的方向），「拍攝時相對旋轉」會顯示很大的角度，和 rig.yaml 比的是差異，判斷不受影響。
+5. **文件**：`docs/data_contracts.md`（B0397 的 rig.yaml）、`docs/steps/align.md`、`sfm.md`、`ingest.md`、README
+   （Pi 標定後怎麼更新 `configs/rig.yaml`：先備份到 `rig_history/`，舊場景用 `rig_file` 指定）、場景範本的 `rig_file` 註解。
+6. **測試**（合成，不需要 Pi）
+   - 合成 4 顆的 rig.yaml（十字排列、含 90° / 180° 滾轉，同 Pi 測試的設計）：`select_rig_profile` 的 camera / tiles 不符、
+     `rig_config_entries` 4 個 sensor 的外參、`two_view_rig_check` / `model_rig_check` 逐對的差異 ≈ 0。
+   - align：合成 4 台的模型，3 對的間距誤差、缺一對實測值、`baseline_err_pct` 取最大；USB 照舊。
+   - loader：`rig_file` 讀到指定的檔案、超出 `configs/`、檔案不存在、`--set scene.rig_file` 報錯。
+   - USB 的既有測試與 parity 全部照舊。
+
+**M9b 驗收**（使用者）
+1. 先備份現在的 USB 標定（table_001 要用）：
+   `cp configs/rig.yaml configs/rig_history/rig_20261214.yaml`（要在第 2 項之前，因為 table_001.yaml 會指到這個檔）。
+2. `bash scripts/check.sh` 全過；`pytest -m parity` 照舊通過；`gs3d config check --scene table_001` 顯示讀 `rig_20261214.yaml`。
+3. Pi P5c 驗收後：把 Pi 的 rig.yaml 複製成 `configs/rig.yaml`；`gs3d config check --scene p5b_test` 通過。
+4. `p5b_test` 重新 ingest：「設定檔已標定」通過（4 顆、2028×1520、tiles 相同）。sfm（選做，只當觀察）：固定內參、
+   使用 rig、外參一致性 cam0→cam1/2/3 的數值記錄下來（p5b_test 是標定前拍的測試照片，重疊少，不據此調整）。
+5. align 的 3 對間距在第一個有 ChArUco 板的 B0397 桌面場景補做（p5b_test 沒有板子）。
+
+**時間估計**：程式與文件約半天；驗收約 15 分鐘（第 4 項選做的 sfm 另計）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **USB 的標定怎麼保留**：
+   - (a) 場景檔加 `rig_file` 指定 rig.yaml；table_001 → `rig_20261214.yaml`、box_001 → `rig_20261202.yaml`；
+     `configs/rig.yaml` 放最新的 B0397 標定（建議）
+   - (b) Pi 的 B0397 設定檔改名（例：`object4`）：要改 Pi（P5c 已決定沿用 `object`），場景與 session 的設定檔名稱也要跟著改
+   - (c) 不保留：table_001、box_001 以後重跑就不固定內參
+2. **align 的相機間距（B0397）**：
+   - (a) 3 對各一項檢查（只警告，門檻不變）；stats 的 `baseline_err_pct` 取 3 對中最大（建議）
+   - (b) 只比 cam0–cam1 一對（同 USB）
+   - (c) 3 對各一項檢查，`baseline_err_pct` 取平均
+3. **B0397 的標定比對**：
+   - (a) 除了相機與解析度，再比 `camera` 與 `tiles`，不符就不用標定並警告（同 Pi 的 rig_state）（建議）
+   - (b) 照現在只比相機與解析度
+4. **B0397 照片的 rig 約束**：
+   - (a) 照 `params.sfm.use_rig: true` 使用；外參一致性照舊是門檻（建議）
+   - (b) B0397 先不用 rig（只做外參一致性檢查、只警告），確認外參可靠後再開
+   - 風險：B0397 的鏡頭間距小，平移方向的差異（門檻 3°）比 USB 時容易變大；未過時回報數據，門檻不自行改。
+
+**使用者的決定**（2026-12-18：「同意，四項都照建議，開始寫 M9b」）
+1. 場景檔加 `rig_file`；table_001 → `rig_history/rig_20261214.yaml`、box_001 → `rig_history/rig_20261202.yaml`；
+   `configs/rig.yaml` 放最新的 B0397 標定。
+2. B0397 的相機間距 3 對各一項檢查（只警告，門檻不變）；`baseline_err_pct` 取 3 對中最大。
+3. B0397 的標定比對再比 `camera` 與 `tiles`，不符就不用標定並警告。
+4. B0397 的照片照 `params.sfm.use_rig: true` 使用 rig 約束；外參一致性照舊是門檻。
+
+**M9b 實作說明**（2026-12-18；沒有執行任何程式）
+- `config/schema.py`：`SceneConfig.rig_file`（選填，預設 None）。
+- `config/loader.py`：`_scene_rig_file`（路徑正規化後要在 `configs/` 內、檔案要存在、要是非空字串）；
+  讀場景檔後改讀那一份，`sources["rig"]` 記實際的檔案與 SHA-256；`--set scene.rig_file` 報錯；驗證錯誤的來源指向那一份。
+- `core/rig.py`：`select_rig_profile(…, camera=None, tiles=None)`。順序：設定檔存在 → `camera` 相同（沒有 = USB）→
+  B0397 時 session 有 tiles、tiles 相同（鍵是字串或數字都一樣）→ 相機齊全 → 解析度 → passed。USB 的呼叫不傳，結果不變。
+  `rig_config_entries`、`two_view_rig_check`、`model_rig_check` 不用改（cams[0] 為參考、逐台處理）。
+- `core/quad.py`：`quad_tiles(session)`；ingest（B0397）傳 `camera`、`tiles`，stats 的 `quad.tiles`；
+  preprocess（B0397）stats 加 `tiles`；sfm 傳 preprocess stats 的 `camera`、`tiles`（USB 沒有這兩個鍵 → None）。
+  M9b 之前的 B0397 run 沒有 tiles → 不算已標定，訊息提示重跑。
+- `steps/align.py`：`quad_baselines`（實測值是 dict 時）；USB 的分支沒有改。
+- `steps/evaluate.py`：目標達成表「尺度誤差（相機間距）」的說明在 B0397 時改成「取各對中最大」。
+- COLMAP 文件 rigs（colmap.github.io/rigs.html，2026-12-18 查）：rig 設定檔是 JSON 陣列，每個 rig 有 `cameras`
+  （`image_prefix`、`ref_sensor`、`cam_from_rig_rotation`、`cam_from_rig_translation`）；文件的 ETH3D 範例一個 rig 有 4 台相機；
+  同一組的影像在各相機資料夾中檔名相同（本專案 `cam<i>/<組>.jpg`）。
+- 場景檔：table_001 → `rig_history/rig_20261214.yaml`、box_001 → `rig_history/rig_20261202.yaml`；兩個範本 `rig_file: null`。
+  `rig_history/rig_20261214.yaml` 由使用者從目前的 `configs/rig.yaml` 複製（驗收第 1 項；Claude 不執行 cp）。
+- 測試：`tests/unit/test_rig_quad.py`（合成十字排列、含 90° / 180° 滾轉：設定檔比對 5 種不符、rig 設定 4 個 sensor、
+  模型與兩視幾何的外參檢查逐對、align 3 對間距與缺實測值 / 缺 cam0、rig_file 的讀取與 4 種錯誤）；
+  `tests/unit/test_steps_quad.py`：USB 設定檔的訊息改成「是 USB 相機的標定」，新增 `test_quad_calibrated`
+  （B0397 設定檔 → ingest 已標定、preprocess 的 tiles、sfm --dry-run 固定內參 + rig_configurator；tiles 不同 → 警告）。
+  `tests/unit/test_config.py` 的 `test_real_configs_valid` 會載入 table_001，所以要先做驗收第 1 項。
+
+**M9b 驗收指令**（使用者執行；第 1 行一定要先做）
+```bash
+cd ~/115-PracticalComputerVision/1159999_期末專題_server && conda activate gs3d
+cp -n configs/rig.yaml configs/rig_history/rig_20261214.yaml     # 第 1 項：備份 USB 2026-12-14 的標定（-n：已存在就不覆蓋）
+sha256sum configs/rig.yaml configs/rig_history/rig_20261214.yaml  # 兩個值要相同
+bash scripts/check.sh 2>&1 | tee workspace/m9b_check.log
+python -m pytest -m parity 2>&1 | tee workspace/m9b_parity.log
+gs3d config check --scene table_001 2>&1 | tee workspace/m9b_config.log
+```
+Pi P5c 驗收後（第 3、4 項，之後另給指令）：把 Pi 的 rig.yaml 換成 `configs/rig.yaml`、p5b_test 重新 ingest。
+
+**M9b 驗收紀錄**
+- 第 1 項：`configs/rig_history/rig_20261214.yaml` 已存在，SHA-256 與 `configs/rig.yaml` 相同（15f34ade05f5…）。
+- 第一次檢查（2026-12-18，`workspace/m9b_*.log`）：ruff 通過；parity 20 passed；`gs3d config check --scene table_001`
+  讀 `configs/rig_history/rig_20261214.yaml`。未過：
+  - mypy 2 項（`select_rig_profile` 以 `{None: …}.get` 組訊息的型別）；同一處的訊息多一個空格（「USB 相機 的標定」），
+    使兩個測試的訊息比對失敗 → 改寫訊息的組法（判斷不變）。
+  - `test_scene_rig_file`：schema 驗證後 `image_size` 是 tuple，測試拿 list 比 → 改測試。
+  - `test_two_view_rig_check_four_cams`：cam1 的第 2 組兩視幾何估不出來（內點 0），第 1 組與模型的 4 台檢查都正確 →
+    合成資料改成桌上物體的距離（1.5–2.5 m）、3 組，每一對要求多數組（≥ 2/3）一致（sfm 本來就取中位數判斷）。
+    程式與門檻不變。
+  - 單元測試 703 passed、4 failed（以上 4 個）。
+- 第二次檢查（2026-12-18，`workspace/m9b_check2.log`）：ruff 全過、mypy 沒有問題（79 個檔案）、707 passed → **第 2 項通過**
+  （parity 第一次已 20 passed，之後只改訊息的組法與測試，未重跑）。
+- 第 3、4 項待 Pi P5c 標定驗收後做；第 5 項在第一個有 ChArUco 板的 B0397 桌面場景補做。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

@@ -4,6 +4,19 @@
 
 ## [未發布]
 
+### 新增（M9b：4 顆的 rig.yaml，2026-12-18；檢查通過 2026-12-18：707 單元測試、parity 20；實際 rig.yaml 待 Pi P5c 標定後驗收）
+- 細節計劃 PLAN.md 第 5.24 節（使用者：「同意，四項都照建議，開始寫 M9b」）。USB 的判斷、檢查、門檻與 stats 不變。
+- 場景檔新增選填鍵 `rig_file`：這個場景讀 `configs/` 底下指定的 rig.yaml（省略 = `configs/rig.yaml`）；
+  路徑要在 `configs/` 內、檔案要存在；`--set scene.rig_file` 報錯。table_001 → `rig_history/rig_20261214.yaml`、
+  box_001 → `rig_history/rig_20261202.yaml`；兩個範本加 `rig_file: null`。
+- 標定比對（ingest、sfm 的 `select_rig_profile`）：設定檔的 `camera` 要和資料相同（沒有 = USB），B0397 時 `tiles` 也要相同；
+  ingest stats 的 `quad` 加 `tiles`、preprocess stats 加 `tiles`。
+- align：rig.yaml 的實測間距是 `{另一顆: mm}`（B0397）時，cam0 和每一顆各一項「相機間距尺度 cam0–cam<b>」（只警告，門檻不變）；
+  stats 的 `baselines`，`baseline_err_pct` 取各對中最大。evaluate 的目標達成表說明跟著改。
+- sfm：4 台的 rig 設定與外參一致性檢查照原本的程式（cam0 為參考）；補 4 台的測試，COLMAP 文件 rigs 確認可用 2 台以上。
+- 測試：`tests/unit/test_rig_quad.py`；`test_steps_quad.py` 加 B0397 已標定的流程（sfm 使用 rig）。
+- 文件：docs/data_contracts.md 第 23 節、docs/steps/ingest.md、sfm.md、align.md、README「rig.yaml」。
+
 ### 新增（M9a：讀取 B0397 四鏡頭相機的照片，2026-12-18，驗收通過 2026-12-18：695 單元測試、parity 20、p5b_test ingest / preprocess）
 - 細節計劃 PLAN.md 第 5.23 節（使用者：「都照建議」）。USB 相機的 session 輸出、檢查與門檻不變。
 - ingest：`session.json` 有 `format_version: 2` 時讀 B0397 的照片 session（每組一個 4 合 1 的 `quad.jpg`）。

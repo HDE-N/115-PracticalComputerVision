@@ -12,6 +12,8 @@
   ③ 自行撰寫（場景名稱檢查、錯誤訊息格式、來源與雜湊）；
      M8c（2026-12-16）：load_config 的 scene_text、parse_yaml_text（驗證網頁上還沒存檔的場景檔）；
      M7c（2026-12-16）：場景檔的 train_preset → pipeline.trainer.preset（--set pipeline.trainer.preset 優先）
+     M9b（2026-12-18）：場景檔的 rig_file → 改讀 configs/ 底下指定的 rig.yaml（例：舊場景用 rig_history/ 的標定）；
+       路徑要在 configs/ 內、檔案要存在；--set scene.rig_file 報錯（rig 在 --set 之前就讀了）
 """
 
 from __future__ import annotations
@@ -139,8 +141,10 @@ def parse_yaml_text(text: str, what: str) -> dict[str, Any]:
     return data
 
 
-def _origins(paths: ProjectPaths, scene: str | None) -> dict[str, str]:
+def _origins(paths: ProjectPaths, scene: str | None, rig: ConfigSource | None = None) -> dict[str, str]:
     out = {k: paths.rel(paths.config_dir / f) for k, f in CONFIG_FILES.items()}
+    if rig is not None:                          # M9b：場景檔的 rig_file 指定的檔案
+        out["rig"] = rig.path
     if scene:
         sp = paths.rel(scene_path(paths, scene))
         out["params"] += f"（或 {sp} 的 params_override）"
@@ -191,6 +195,27 @@ def _apply_scene_train_preset(raw: dict[str, Any], overrides: Sequence[str], sce
     trainer["preset"] = name
 
 
+def _scene_rig_file(paths: ProjectPaths, value: Any, scene_file: str) -> Path | None:
+    """場景檔的 rig_file（M9b）：configs/ 底下的相對路徑 → 實際路徑；None = 用 configs/rig.yaml。"""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{scene_file} 的 rig_file 必須是 configs/ 底下的相對路徑"
+                          "（例：rig_history/rig_20261214.yaml）")
+    cdir = paths.config_dir.resolve()
+    p = (cdir / value.strip()).resolve()
+    if not p.is_relative_to(cdir) or p == cdir:
+        raise ConfigError(f"{scene_file} 的 rig_file {value!r} 不在 configs/ 內")
+    if not p.is_file():
+        raise ConfigError(f"{scene_file} 的 rig_file 指定的檔案不存在：{paths.rel(p)}")
+    return p
+
+
+def _sets_scene_rig_file(overrides: Sequence[str]) -> bool:
+    return any([p for p in item.split("=", 1)[0].strip().split(".") if p] == ["scene", "rig_file"]
+               for item in overrides)
+
+
 def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequence[str] = (),
                 scene_text: str | None = None) -> LoadedConfig:
     """scene_text（M8c）：以這段文字代替 configs/scenes/<scene>.yaml 的內容。
@@ -209,6 +234,7 @@ def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequen
             raise ConfigError(f"找不到設定檔 {p}")
         raw[key] = _read(p, fname)
         sources[key] = ConfigSource(paths.rel(p), sha256_file(p))
+    scene_rig: ConfigSource | None = None
     if scene:
         sp = scene_path(paths, scene)
         if scene_text is not None:
@@ -224,17 +250,24 @@ def load_config(paths: ProjectPaths, scene: str | None = None, overrides: Sequen
             raise ConfigError(f"{sp.name} 的 name（{sc.get('name')!r}）必須等於檔名 {scene!r}")
         raw["scene"] = sc
         sources["scene"] = ConfigSource(paths.rel(sp), sha)
+        rig_path = _scene_rig_file(paths, sc.get("rig_file"), sp.name)
+        if rig_path is not None:                 # M9b：這個場景改讀指定的 rig.yaml
+            raw["rig"] = _read(rig_path, paths.rel(rig_path))
+            scene_rig = sources["rig"] = ConfigSource(paths.rel(rig_path), sha256_file(rig_path))
         override = sc.get("params_override")
         if override is not None and not isinstance(override, dict):
             raise ConfigError(f"{sp.name} 的 params_override 必須是鍵值對")
         raw["params"] = deep_merge(raw["params"], override)
+    if _sets_scene_rig_file(overrides):
+        raise ConfigError("--set scene.rig_file 不能改變讀哪一份 rig.yaml（rig.yaml 在 --set 之前就讀了）；"
+                          "請改場景檔的 rig_file")
     applied = apply_overrides(raw, list(overrides))
     if scene:
         _apply_scene_train_preset(raw, overrides, scene_path(paths, scene).name)
     try:
         model = Gs3dConfig.model_validate(raw)
     except ValidationError as e:
-        raise ConfigError(format_validation_error(e, _origins(paths, scene), bool(applied))) from None
+        raise ConfigError(format_validation_error(e, _origins(paths, scene, scene_rig), bool(applied))) from None
     data = model.model_dump(by_alias=True)
     if data.get("scene") is None:
         data.pop("scene", None)

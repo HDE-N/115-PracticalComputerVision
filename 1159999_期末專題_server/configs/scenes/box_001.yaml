@@ -5,6 +5,7 @@
 name: box_001
 type: object                  # object（物體）| room（教室）| outdoor（建築外觀）
 profile: object               # 對焦設定檔：rig.yaml 的 profiles
+rig_file: rig_history/rig_20261202.yaml   # M9b：拍攝時（對焦 150）的 USB 標定；省略 = configs/rig.yaml
 description: 放在桌上的一個盒子（P0 小規模試行）
 
 align:                        # 尺度與座標對齊

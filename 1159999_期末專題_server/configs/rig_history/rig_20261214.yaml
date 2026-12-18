@@ -1,0 +1,49 @@
+# 相機內參與 rig 外參（pi_rig 標定後自動寫入，請勿手動修改數值）
+# 寫入者：pi_rig 網頁「標定」→「寫入 rig.yaml」（pi_rig/calib.py，計算方式同原資料夾 common/pi_calib.py）
+# 每個對焦設定檔（object / room / outdoor）各一組；內參與「解析度 + 每台相機的對焦值」綁定，兩者改變就要重新標定。
+# 每次寫入前，舊檔備份在 config/rig_history/。
+# 外參定義：P_cam_i = R_i · P_rig + t_i（rig 座標 = cam0 相機座標），t 單位：公尺。
+# COLMAP FULL_OPENCV 參數順序：fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6
+
+profiles:
+  object:
+    calibrated: '2026-12-14T13:52:53.589'
+    source: {session: /mnt/ssd/3dgs_capture/calib/object/20261214_134705, run: run_20261214_135253, tool: pi_rig calib（Pi，OpenCV
+        calibrateCamera + stereoCalibrate）}
+    image_size: [2048, 1536]
+    cameras:
+      0:
+        model: FULL_OPENCV
+        params: [2066.6132883828627, 2070.253681207126, 1008.7227855322361, 759.5585921809758, 0.22508585771116926, -1.1081996339502134,
+          -0.0005863919863764109, 0.0003222513566574246, 1.7989552454394344, 0.0, 0.0, 0.0]
+        image_size: [2048, 1536]
+        rms_px: 0.3334
+        n_images: 25
+        coverage: 0.833
+        focus_absolute: 130
+        cam_from_rig:
+          R:
+          - [1.0, 0.0, 0.0]
+          - [0.0, 1.0, 0.0]
+          - [0.0, 0.0, 1.0]
+          t: [0.0, 0.0, 0.0]
+      1:
+        model: FULL_OPENCV
+        params: [2065.7653027553242, 2065.153127703748, 1020.7395157708181, 771.2120172206116, 0.23015452018383273, -1.1370734476641984,
+          0.00024391235521052594, -0.0012960121714393027, 1.8928316239868779, 0.0, 0.0, 0.0]
+        image_size: [2048, 1536]
+        rms_px: 0.3186
+        n_images: 25
+        coverage: 0.833
+        focus_absolute: 145
+        cam_from_rig:
+          R:
+          - [0.864586581, 0.182959276, 0.467991396]
+          - [-0.175559141, 0.982649309, -0.059827442]
+          - [-0.470817407, -0.030434164, 0.88170558]
+          t: [-0.36884517, 0.008640599, 0.039071995]
+    stereo_rms_px: 0.8578
+    baseline_m: 0.371009
+    baseline_measured_mm: 370.0
+    baseline_err_pct: 0.27
+    passed: true

@@ -3,12 +3,14 @@
 合成 session（Pi 專案 P5b 格式，docs/data_contracts.md 第 22 節）：
   4 組，每組一個 128×96 的 quad.jpg（品質 90、4:2:0，同 Pi）；每格 64×48，各格是不同底色 + 雜訊紋理，
   格的位置不是預設順序（RX0 在右下），顯示旋轉 4 格各不同。
-  rig.yaml 是 conftest 的（只有 cam0、2048×1536）→ 不算已標定，sfm 讓 COLMAP 自行估內參。
+  rig.yaml 是 conftest 的（USB、只有 cam0、2048×1536）→ 不算已標定，sfm 讓 COLMAP 自行估內參。
+  M9b：test_quad_calibrated 換成 B0397 的設定檔（4 顆、格的大小、tiles 同 session）→ 已標定、sfm 使用 rig；
+  tiles 不同時不算已標定。
 各測試以參數做出不同的問題：缺 quad.jpg、大小不符、解析度不符、rect 超出畫面。所有輸出都在 tmp_path。
 
 程式來源：
-  ① pytest；OpenCV（cv2.imencode 產生合成 JPEG）；NumPy
-  ③ 自行撰寫（2026-12-18，PLAN.md 第 5.23 節「M9a 細節」第 4 項）
+  ① pytest；OpenCV（cv2.imencode 產生合成 JPEG）；NumPy；PyYAML
+  ③ 自行撰寫（2026-12-18，PLAN.md 第 5.23 節「M9a 細節」第 4 項；第 5.24 節「M9b 細節」第 6 項）
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from conftest import SCENE
 from gs3d_pipeline.cli import main
@@ -132,7 +135,7 @@ def test_quad_ingest(project: ProjectPaths, quad_src: Path) -> None:
     assert checks["4 格的位置（session.json 的 rect）"].get("required") is True
     assert not [n for n in checks if n.startswith("時間差") or n == "對焦讀回與標定相同"]     # 決定 3：不列
     assert checks["設定檔已標定"]["ok"] is False and checks["設定檔已標定"]["warn_only"] is True
-    assert "缺少相機 [1, 2, 3]" in checks["設定檔已標定"]["detail"]                      # 原因同 sfm 的判斷
+    assert "是 USB 相機的標定，這個 session 是 B0397" in checks["設定檔已標定"]["detail"]   # 原因同 sfm（M9b）
 
     st = read_json(run / "stats.json")
     assert st["camera"] == "B0397" and st["image_size"] == [TW, TH] and st["cameras"] == [0, 1, 2, 3]
@@ -202,6 +205,43 @@ def test_quad_preprocess_then_sfm_dry_run(project: ProjectPaths, quad_src: Path,
     cmds = (sfm / "commands.txt").read_text(encoding="utf-8").splitlines()
     assert sum(" feature_extractor " in c for c in cmds) == 4
     assert (sfm / "image_list_cam3.txt").read_text(encoding="utf-8").splitlines() == [f"cam3/{g}.jpg" for g in GROUPS]
+
+
+def _write_quad_rig(project: ProjectPaths, tiles: dict[int, tuple[int, int]]) -> None:
+    """B0397 的 rig.yaml（M9b，Pi P5c 的格式）：4 顆、解析度 = 格的大小、cam_b 的外參是它和 cam0 那一對的。"""
+    params = [60.0, 60.0, TW / 2, TH / 2, *([0.0] * 8)]
+    t = {0: [0.0, 0.0, 0.0], 1: [0.1, 0.0, 0.0], 2: [0.0, 0.1, 0.0], 3: [0.1, 0.1, 0.0]}
+    eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    prof = {"calibrated": "2026-12-18T12:00:00", "camera": "B0397", "image_size": [TW, TH],
+            "tiles": {k: list(v) for k, v in tiles.items()},
+            "cameras": {c: {"model": "FULL_OPENCV", "params": params, "image_size": [TW, TH],
+                            "cam_from_rig": {"R": eye, "t": t[c]}} for c in TILES},
+            "baseline_measured_mm": {1: 100.0, 2: 100.0, 3: None}, "passed": True}
+    (project.config_dir / "rig.yaml").write_text(yaml.safe_dump({"profiles": {"object": prof}}), encoding="utf-8")
+
+
+def test_quad_calibrated(project: ProjectPaths, quad_src: Path, fake_colmap: Path) -> None:
+    """M9b：B0397 的設定檔相符 → ingest 已標定、sfm 固定內參並使用 rig（4 個 sensor）；tiles 不同 → 不用標定。"""
+    _write_quad_rig(project, TILES)
+    assert _ingest(project, quad_src) == 0
+    run = _newest(project, "ingest")
+    checks = _checks(run)
+    assert "設定檔已標定" not in checks and checks["解析度與標定相同"]["ok"] is True
+    st = read_json(run / "stats.json")
+    assert st["calibrated"] is True and st["quad"]["tiles"] == {str(k): list(v) for k, v in TILES.items()}
+    assert main([*_g(project), "run", "preprocess", "--scene", SCENE, *FAST]) == 0
+    assert read_json(_newest(project, "preprocess") / "stats.json")["tiles"] == st["quad"]["tiles"]
+    assert main([*_g(project), "run", "sfm", "--scene", SCENE, "--dry-run", "--set", "params.sfm.use_rig=true",
+                 "--set", f"pipeline.colmap.bin={fake_colmap}"]) == 0
+    sst = read_json(_newest(project, "sfm") / "stats.json")
+    assert sst["calibrated"] is True and sst["use_rig"] is True
+    assert sum(" rig_configurator " in c for c in
+               (_newest(project, "sfm") / "commands.txt").read_text(encoding="utf-8").splitlines()) == 1
+
+    _write_quad_rig(project, {0: (0, 0), 1: (0, 1), 2: (1, 0), 3: (1, 1)})          # 和 session 的 TILES 不同
+    assert _ingest(project, quad_src) == 0
+    c = _checks(_newest(project, "ingest"))["設定檔已標定"]
+    assert c["ok"] is False and c["warn_only"] is True and "4 格的位置" in c["detail"]
 
 
 def _break(src: Path, kind: str) -> None:
