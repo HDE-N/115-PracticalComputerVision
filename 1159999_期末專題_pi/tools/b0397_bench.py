@@ -33,7 +33,8 @@ fps：清單中的每個值（max = 該模式上限）以 FrameDurationLimits �
 
 P4（2026-12-18 Pi 實測後修改）：
   - fps 高時 HAT 啟動容易逾時，picamera2 不會自己重新啟動，所以改成沒有影格就重新啟動（lib.start_with_retry）。
-  - ScalerCrop 改從 post_callback 的 metadata 取，不再呼叫會等待影格的 capture_metadata。
+  - 不再呼叫會等待影格的 capture_metadata；第一張的 ScalerCrop 記在結果（scaler_crop_frame）。
+  - top 的裁切改以 camera_controls["ScalerCrop"] 的最大值為準，啟動前設定（第一版取到的是置中的一塊，裁錯位置）。
   - 加 --bit-depths、--fps-list，可以一次掃多個位元深度與 fps。
 """
 
@@ -117,7 +118,7 @@ def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, bit_depth: 
     meta: list[tuple[int, Any, Any]] = []
     collecting = threading.Event()
     first_frame = threading.Event()
-    first_md: dict[str, Any] = {}
+    first_md: dict[str, Any] = {}           # 第一張影格的 metadata（記錄實際的 ScalerCrop）
 
     def on_request(req: Any) -> None:
         md = req.get_metadata()
@@ -154,12 +155,18 @@ def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, bit_depth: 
             buffer_count=args.buffers, controls=controls)
         picam2.configure(config)
         picam2.post_callback = on_request
-        res["retries"] = lib.start_with_retry(start, stop, first_frame, tries=args.start_tries)
-        started = True
-        full = first_md.get("ScalerCrop")
-        if full and (crop := lib.crop_for(cfg, tuple(int(v) for v in full))) is not None:
+        if cfg.crop is not None:
+            # [引用] picamera2 手冊：camera_controls["ScalerCrop"] = (最小, 最大, 預設)；最大 = 整張感光元件。
+            # 不能用影格 metadata 的 ScalerCrop：輸出長寬比和感光元件不同時，預設是置中的一塊（2026-12-18 實測
+            # 4056×1520 輸出時是 (8, 776, 4056, 1520)）。啟動前設定，第一張（樣張）就是裁切後的畫面。
+            full = picam2.camera_controls["ScalerCrop"][1]
+            res["scaler_crop_max"] = [int(v) for v in full]
+            crop = lib.crop_for(cfg, tuple(int(v) for v in full))
             picam2.set_controls({"ScalerCrop": crop})
             res["scaler_crop"] = list(crop)
+        res["retries"] = lib.start_with_retry(start, stop, first_frame, tries=args.start_tries)
+        started = True
+        res["scaler_crop_frame"] = list(v) if (v := first_md.get("ScalerCrop")) else None
         time.sleep(args.warmup)
         res["throttled_start"] = hex(t) if (t := get_throttled()) is not None else None
         sampler.start()
