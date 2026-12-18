@@ -1,6 +1,7 @@
 """files.py：照片與標定 session 的列表、內容、路徑限制、縮圖、備註、刪除。
 
 程式來源：① pytest、OpenCV ③ 自行撰寫
+P5b（2026-12-18）：B0397 照片的 4 格合成縮圖（格位置與旋轉）、session_detail 的讀回欄位。
 """
 
 from __future__ import annotations
@@ -12,10 +13,10 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import FakeCamera
+from conftest import FakeCamera, FakeQuad
 from pi_rig import files
-from pi_rig.config import wanted_controls
-from pi_rig.photo import CaptureError, PhotoSession
+from pi_rig.config import quad_controls, wanted_controls
+from pi_rig.photo import QUAD_FILE, CaptureError, PhotoSession
 
 
 @pytest.fixture
@@ -90,6 +91,58 @@ def test_thumbnail(cfg: dict[str, Any], session: PhotoSession) -> None:
         files.thumbnail(p, 4)
     with pytest.raises(ValueError):
         files.thumbnail(session.session_dir / "session.json", 8)
+
+
+# ---------------------------------------------------------------- B0397（P5b）
+def test_quad_thumbnail_layout() -> None:
+    """4 合 1 → 2×2：每格依 tiles 取對的位置、依顯示旋轉轉正（每格上半塗色、下半黑色，看塗色的一半轉到哪裡）。"""
+    colors = {(0, 0): (0, 0, 255), (0, 1): (0, 255, 0), (1, 0): (255, 0, 0), (1, 1): (0, 255, 255)}
+    img = np.zeros((384, 512, 3), np.uint8)                  # 每格 256×192
+    for (r, c), col in colors.items():
+        img[r * 192:r * 192 + 96, c * 256:(c + 1) * 256] = col
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    assert ok
+    quad = {"tiles": {"0": [1, 1], "1": [0, 0], "2": [1, 0], "3": [0, 1]},
+            "display_rotation": {"0": 0, "1": 180, "2": 90, "3": 270}}
+    out = cv2.imdecode(np.frombuffer(files.quad_thumbnail(buf.tobytes(), quad, 2), np.uint8), cv2.IMREAD_COLOR)
+    side = 128                                               # 1/2 尺寸：每格 128×96，放在 128×128 的格子
+    assert out.shape == (2 * side + 4, 2 * side + 4, 3)
+    o = side + 4                                             # 第二列 / 第二行的起點（中間 4 px 白線）
+
+    def near(y: int, x: int, col: tuple[int, int, int]) -> bool:
+        return int(np.abs(out[y, x].astype(int) - np.array(col)).max()) < 60
+
+    black = (0, 0, 0)
+    # RX0（位置 [1,1]，不轉）：塗色在上半
+    assert near(40, 100, colors[(1, 1)]) and near(90, 100, black)
+    # RX1（[0,0]，180°）：塗色轉到下半
+    assert near(90, o + 100, colors[(0, 0)]) and near(40, o + 100, black)
+    # RX2（[1,0]，順時針 90°）：上半轉到右半
+    assert near(o + 64, 100, colors[(1, 0)]) and near(o + 64, 40, black)
+    # RX3（[0,1]，270°）：上半轉到左半
+    assert near(o + 64, o + 40, colors[(0, 1)]) and near(o + 64, o + 100, black)
+
+
+def test_quad_session_detail_and_thumbnail(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    fake_quad.set_controls(quad_controls(cfg, "object"))
+    s = PhotoSession.start(cfg, fake_quad, "object", "box_quad", rotation={0: 90, 1: 0, 2: 0, 3: 0},
+                           throttled=lambda: 0, temp=lambda: 40.0)
+    s.capture()
+    s.end()
+    d = files.session_detail(_root(cfg), "box_quad", s.session)
+    g = d["groups"][0]
+    assert d["camera"] == "B0397" and g["images"] == [f"{d['path']}/group_00001/{QUAD_FILE}"]
+    assert g["readback"]["AnalogueGain"] == quad_controls(cfg, "object")["AnalogueGain"] and g["skew_ms"] is None
+
+    p = s.session_dir / "group_00001" / QUAD_FILE
+    thumb = cv2.imdecode(np.frombuffer(files.thumbnail(p, 8), np.uint8), cv2.IMREAD_COLOR)
+    side = 512 // 8 // 2                                     # 1/8 尺寸：每格 32×24，放在 32×32 的格子
+    assert thumb.shape == (2 * side + 4, 2 * side + 4, 3)   # 合成的 2×2（不是原圖縮小的 64×48）
+
+    # session.json 不是 B0397 格式時，quad.jpg 照一般圖片縮小
+    (s.session_dir / "session.json").write_text("{}", encoding="utf-8")
+    plain = cv2.imdecode(np.frombuffer(files.thumbnail(p, 8), np.uint8), cv2.IMREAD_COLOR)
+    assert plain.shape == (384 // 8, 512 // 8, 3)
 
 
 def test_notes(cfg: dict[str, Any], session: PhotoSession) -> None:

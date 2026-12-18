@@ -11,6 +11,7 @@
   ③ 自行撰寫：StreamHub（序號接手、連線數）、compose_quad
 
 P5a（2026-12-18）：compose_preview（USB 兩台並排）改成 compose_quad（B0397 的 4 格）。
+P5b（2026-12-18）：compose_quad 加 box 參數（檔案頁的縮圖共用，不畫中央框）。
 """
 
 from __future__ import annotations
@@ -90,11 +91,12 @@ def _label(img: np.ndarray, text: str) -> None:
 
 
 def compose_quad(img: np.ndarray | None, tiles: Mapping[int, Sequence[int]], rotation: Mapping[int, int],
-                 labels: Mapping[int, str], tile: tuple[int, int], quality: int = 75) -> bytes | None:
-    """B0397 的縮小 4 合 1 影像 → 預覽 JPEG（PLAN.md 第 10.12 節）。
+                 labels: Mapping[int, str], tile: tuple[int, int], quality: int = 75,
+                 box: bool = True) -> bytes | None:
+    """B0397 的縮小 4 合 1 影像 → 預覽 JPEG（PLAN.md 第 10.12 節；檔案頁的縮圖也用，第 10.13 節）。
 
     4 格依 RX 編號排成 2×2（RX0 RX1 / RX2 RX3）；每格依顯示旋轉轉正，放在正方形格子中央（不縮放，旁邊黑底）；
-    畫出清晰度計算的中央框（轉正後的框，與 image_stats 的範圍相同）並標上 labels。
+    box=True 時畫出清晰度計算的中央框（轉正後的框，與 image_stats 的範圍相同）；標上 labels。
     img 為 None（還沒有影格）時每格顯示灰底。tile = 縮小後每格的 (寬, 高)。
     """
     w, h = tile
@@ -109,7 +111,8 @@ def compose_quad(img: np.ndarray | None, tiles: Mapping[int, Sequence[int]], rot
             cv2.putText(t, "no frame", (w // 2 - 60, h // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
         t = np.ascontiguousarray(rotate(t, int(rotation.get(rx, 0))))
         th, tw = t.shape[:2]
-        cv2.rectangle(t, (tw // 4, th // 4), (3 * tw // 4, 3 * th // 4), (0, 220, 255), 1)
+        if box:
+            cv2.rectangle(t, (tw // 4, th // 4), (3 * tw // 4, 3 * th // 4), (0, 220, 255), 1)
         y0, x0 = (side - th) // 2, (side - tw) // 2
         cell[y0:y0 + th, x0:x0 + tw] = t
         _label(cell, labels.get(rx, f"RX{rx}"))
