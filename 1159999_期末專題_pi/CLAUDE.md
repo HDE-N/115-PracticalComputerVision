@@ -43,6 +43,8 @@
 | 原始檔 | JPEG 在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常，**不可裁掉**（會改變 SHA-256） |
 | 供電 | Pi 5 時：行動電源 Aukey PB-Y37（5V 3A）、`config.txt` 加 `usb_max_current_enable=1`（Pi 5 專用設定）。Pi 4 的供電待確認；都以 `vcgencmd get_throttled` 檢查電壓不足 |
 | 操作 | 筆電在旁，以 SSH + 瀏覽器（`http://<Pi IP>:8000`）操作 |
+| 系統（2026-12-17 確認） | Debian 13（trixie）、核心 6.18、libcamera 0.8、rpicam-apps 1.15、python3-picamera2 0.3.39、i2c-tools（**picamera2 只在系統 Python**，conda 環境 rig 裡沒有）；piuser 在 i2c 群組 |
+| B0397 四鏡頭相機（2026-12-17 起評估，PLAN.md 第 9 節） | 4 顆 IMX477 + Camarray HAT，接 Pi 4 的 CAMERA 座；HAT 用 Type-C 另外供電。`camera_auto_detect=1` 就偵測到 imx477（i2c-10），不用改 config.txt、不需要 Arducam 驅動。**HAT 的 4 個座都要接相機**才會輸出影像。HAT 模式用 `i2cset -y 10 0x24 0x24 <值>`（0x00 四合一）。四合一畫面 2×2，每格 = 感光元件模式的 1/4。**接排線前一定要斷電** |
 
 ## 3. 儲存（SSD）
 
