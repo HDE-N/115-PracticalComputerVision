@@ -85,9 +85,11 @@ JPEG 結構：這批 UVC 相機的影像在 EOI（FFD9）之後補 0 到 4 KB �
   決定 4；Pi 已依讀回標記待重拍）。
 - 完全相同的影像：以 `quad.jpg` 計（同一檔案的 4 格不算重複）。
 - 縮圖總覽：每組 4 格依 `display_rotation` 順時針轉正（只給人看），各放在 `contact_thumb_width` 見方的格子中央。
-- 標定：rig.yaml 的設定檔要有 cam0–cam3、解析度 = 格的大小，才算已標定（同 sfm 的判斷）；
-  否則「設定檔已標定」只警告，sfm 讓 COLMAP 自行估內參（M9b 之前都是這樣）。
-- stats.json：`camera: "B0397"`、`quad{size, tile, rects{cam<i>: [x, y, 寬, 高]}, display_rotation}`；`image_size` = 格的大小；
+- 標定：rig.yaml 的設定檔要是 B0397（`camera: B0397`）、`tiles` 和 session 的 `quad.tiles` 相同（M9b）、
+  有 cam0–cam3、解析度 = 格的大小，才算已標定（同 sfm 的判斷，[data_contracts.md](../data_contracts.md) 第 23 節）；
+  否則「設定檔已標定」只警告、說明原因（例：「是 USB 相機的標定」「4 格的位置…不同」），sfm 讓 COLMAP 自行估內參。
+- stats.json：`camera: "B0397"`、`quad{size, tile, rects{cam<i>: [x, y, 寬, 高]}, display_rotation, tiles}`
+  （`tiles` 是 M9b 加的，session 的 `quad.tiles`）；`image_size` = 格的大小；
   沒有 `skew_ms`。其他鍵同 USB。
   - `n_images` 與有問題 / 缺少的張數以相機計（一個 `quad.jpg` = 4 張）；`total_mb`、`mean_kb_per_image` 以檔案計（每個 `quad.jpg`）。
 

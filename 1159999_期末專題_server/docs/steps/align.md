@@ -49,6 +49,10 @@ stats.json 的鍵：
   教室（`type: room`，M7b）用全部稀疏點的百分位算框（docs/steps/cleanup.md「教室的 crop: auto」），點不足時同樣只警告。
 - `align_check.jpg` 的範圍（M7b）：相機、板子與裁切框一起算（外擴 15%）；範圍超過 3 m 時比例尺是 1 m，否則 10 cm。
   物品場景的框在相機範圍內，圖與 M7b 之前相同；教室的圖會包含整個框與牆的稀疏點，請確認框有包住整間教室。
+- （B0397，M9b）rig.yaml 的 `baseline_measured_mm` 是 `{另一顆: mm}` 時：沒有 `baseline_from_model_mm`、
+  `baseline_measured_mm`；改成 `baselines: {"cam<b>": {model_mm, n_groups, measured_mm, err_pct}}`
+  （沒有實測值的那一對只有前兩個）；`baseline_err_pct` = 有實測值的各對中最大的誤差（evaluate、sfm_sweep 讀這個鍵）。
+  模型中沒有 cam0 時不比較。
 - （錄影模式，M6b）`baseline_pairs, baseline_pair_dt_ms_median`：相機間距尺度檢查用的跨相機影像對數與時間差中位數。
 - （錄影，M6d）`sessions`：`[{session, n_images, offset_s}]`，各段在模型中的影像數（只列出）；
   `offset_s` 從 sfm stats 帶過來，train 用它切各段的整段留出。單段時也有（一筆）。
@@ -68,6 +72,7 @@ stats.json 的鍵：
 | 角點對齊殘差 | RMS < `max_rms_mm` | |
 | 相機在桌面上方 | 相機高度中位數 > `min_camera_height_m` | |
 | 相機間距尺度（獨立檢查） | 跨相機影像對 cam0–cam1 距離中位數 vs 實測誤差 ≤ `baseline_check_max_err_pct` | 是 |
+| 相機間距尺度 cam0–cam{b}（獨立檢查；B0397，M9b） | 同上，cam0 和每一顆各一項（有實測值的才檢查） | 是 |
 | 對齊（mode: none） | — | 是 |
 
 必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，

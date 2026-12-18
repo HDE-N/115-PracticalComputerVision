@@ -532,3 +532,33 @@ Pi 專案 P5b 的格式（`../1159999_期末專題_pi/PLAN.md` 第 10.13 節；P
 - `display_rotation` 是順時針角度，只用於顯示（Pi 的畫面、ingest 的縮圖總覽）；切出的格不轉正。
 - 上下兩排約差一幀（Pi PLAN 第 10.8 節）；照片拍攝時 rig 不動，不處理（錄影在 M9c 處理）。
 - ingest 的 `manifest.csv` 多一欄 `crop`（`x,y,寬,高`，同 `rect`）；preprocess 依它切格（docs/steps/preprocess.md 第 1 節）。
+- M9b：ingest stats 的 `quad.tiles`、preprocess stats 的 `tiles` 記 session 的 4 格位置（`{"<RX>": [列, 行]}`），
+  sfm 用它和 rig.yaml 標定時的 `tiles` 比對（第 23 節）。M9b 之前的 run 沒有這個鍵 → 不算已標定，重跑 ingest、preprocess。
+
+## 23. B0397 的 rig.yaml 與場景的 rig_file（M9b）
+
+Pi 專案 P5c 寫入的設定檔（`pi_rig/calib.py` 的 `_quad_profile`；`../1159999_期末專題_pi/PLAN.md` 第 10.14 節）。
+USB 的設定檔（沒有 `camera` 鍵）格式不變。
+
+```
+profiles.<設定檔>:
+  calibrated、source、passed：同 USB
+  camera: B0397                       USB 的設定檔沒有這個鍵
+  image_size: [2028, 1520]            格的大小
+  tiles: {0: [列, 行], …}             標定時 4 格的位置（session.json 的 quad.tiles）
+  cameras.<0–3>: model（FULL_OPENCV）、params、image_size、rms_px、n_images、coverage、
+                 display_rotation、suggested_display_rotation（只記錄）、
+                 cam_from_rig {R, t}：P_cam = R · P_rig + t（公尺）；rig 座標 = cam0；
+                 cam1–cam3 各是它和 cam0 那一對的外參（不串接）。沒有 focus_absolute
+  stereo_rms_px、baseline_m、baseline_measured_mm、baseline_err_pct：{1: …, 2: …, 3: …}（另一顆為鍵；USB 是數字）
+```
+
+- 標定比對（ingest、sfm 共用 `core/rig.py` 的 `select_rig_profile`）：設定檔的 `camera` 和 session 相同
+  （沒有 = USB）、B0397 時 `tiles` 相同、有所有相機、解析度相同、`passed`。不符就不固定內參，警告原因。
+- align 的相機間距：B0397 cam0 和每一顆各一項檢查（只警告）；stats 的 `baselines` 與 `baseline_err_pct`
+  見 docs/steps/align.md。
+- **場景的 `rig_file`**（`configs/scenes/<場景>.yaml`，選填）：`configs/` 底下的相對路徑，這個場景改讀那一份 rig.yaml；
+  省略或 null = `configs/rig.yaml`。路徑要在 `configs/` 內、檔案要存在，否則設定錯誤（結束碼 1）；
+  `--set scene.rig_file` 報錯（rig.yaml 在 --set 之前就讀了）。manifest.json 的 `config.sources.rig` 記實際讀的檔案。
+  例：table_001 → `rig_history/rig_20261214.yaml`、box_001 → `rig_history/rig_20261202.yaml`（USB 的標定），
+  `configs/rig.yaml` 放最新的 B0397 標定。

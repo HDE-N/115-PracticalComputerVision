@@ -6,6 +6,7 @@
 name: table_001
 type: object
 profile: object               # Pi 錄影時的設定檔（session.json 的 profile）；rig.yaml 的 object 要是 2026-12-14 的標定
+rig_file: rig_history/rig_20261214.yaml   # M9b：USB 2026-12-14 的標定（configs/rig.yaml 已換成 B0397 的標定）
 description: 桌上的 3 本打開的書與相機腳架（錄影）
 
 align:

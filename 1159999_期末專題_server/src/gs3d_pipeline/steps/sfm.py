@@ -19,7 +19,9 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
      M6b（2026-12-13）：錄影模式（依時間的配對清單 core/rig.py time_pairs、詞彙樹迴路偵測、不使用 rig、
      外參一致性檢查改用 image_table.view_pairs 的影像對）、matcher: auto 依影像數；
      M6d（2026-12-15）：多段錄影時依時間配對只在同一段內、各段註冊張數（session_registration）；
-     M6e（2026-12-16）：沒有產生任何模型時的「註冊比例」標為必要條件（required）
+     M6e（2026-12-16）：沒有產生任何模型時的「註冊比例」標為必要條件（required）；
+     M9b（2026-12-18）：B0397 的標定比對多傳相機型號與 4 格位置（preprocess stats 的 camera、tiles）；
+       4 台時 rig 設定與外參一致性檢查照原本的寫法逐台處理（cam0→cam1/2/3）
 """
 
 from __future__ import annotations
@@ -116,7 +118,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     if colmap is None:
         raise ExternalToolError(f"找不到 COLMAP：{cc.bin}（configs/pipeline.yaml 的 colmap.bin）")
 
-    prof, why = select_rig_profile(ctx.config.get("rig"), scene.profile, cams, pre.get("image_size"))
+    prof, why = select_rig_profile(ctx.config.get("rig"), scene.profile, cams, pre.get("image_size"),
+                                   camera=pre.get("camera"), tiles=pre.get("tiles"))
     if why:
         ctx.warn(why)
     calibrated = prof is not None

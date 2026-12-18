@@ -27,7 +27,8 @@ GPU：物品場景不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 
      M6e（2026-12-16）錄影模式的 S6 / S7 摘要、多段錄影列出每一段的 ingest run、「流程自動採用」的狀態文字；
      M7d（2026-12-16）教室模式 run_room（房間量測、平面圖、可走範圍、三項檢查）、build_targets 的 room、
      summary.md 的房間一節（物品場景的 summary 由 object_section 產生，內容不變）；
-     M9a（2026-12-18）B0397 的 S6 摘要不寫時間差
+     M9a（2026-12-18）B0397 的 S6 摘要不寫時間差；
+     M9b（2026-12-18）B0397 的相機間距尺度誤差是各對中最大，目標達成表的說明跟著改
      （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
@@ -207,7 +208,8 @@ def build_targets(pr: Mapping[str, Any], s8: Mapping[str, Any], s9: Mapping[str,
     v = s9.get("baseline_err_pct")
     b_lim = pr["align"]["baseline_check_max_err_pct"]
     target("尺度誤差（相機間距，獨立檢查）", fmt(v, ".2f", "%"), None if v is None else v <= b_lim,
-           f"≤ {b_lim}%", "模型中同組 cam0–cam1 距離 vs 捲尺實測")
+           f"≤ {b_lim}%", ("模型中同組 cam0 與其他每一顆的距離 vs 實測，取各對中最大"     # M9b：B0397
+                           if s9.get("baselines") else "模型中同組 cam0–cam1 距離 vs 捲尺實測"))
     v = s10.get("psnr")
     target("測試視角 PSNR", fmt(v, ".2f", " dB"), None if v is None else v >= pr["train"]["psnr_min"],
            f"≥ {pr['train']['psnr_min']} dB",

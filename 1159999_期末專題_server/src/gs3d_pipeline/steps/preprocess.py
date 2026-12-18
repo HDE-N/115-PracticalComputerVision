@@ -25,7 +25,8 @@
   ③ 自行撰寫（原資料夾撰寫）：以組為單位的判定流程、去重複、曝光旗標、輸出結構；
      M6a（2026-12-13）：拆成小函式（行為不變）、輸出 images.csv、依 mode 分到錄影模式；
      M6d（2026-12-15）：多個 --input-run（多段錄影）交給 preprocess_video.run_video_sessions 合併；
-     M9a（2026-12-18）：B0397 的照片（measure_quad_groups、write_quad_tiles；USB 的判定與輸出不變）
+     M9a（2026-12-18）：B0397 的照片（measure_quad_groups、write_quad_tiles；USB 的判定與輸出不變）；
+     M9b（2026-12-18）：B0397 的 stats 加 tiles（ingest 記的 4 格位置，sfm 比對標定用）
 """
 
 from __future__ import annotations
@@ -297,7 +298,8 @@ def run_photo(ctx: StepContext, P: PreprocessParams, up: Path, ingest_stats: Map
                                    groups_out, kept, sheets)
     n, out_dir = len(groups_out), ctx.paths.rel(ctx.run_dir / "images")
     if tile_jpeg is not None:
-        stats.update(camera=MODEL, tile_jpeg=tile_jpeg)
+        # M9b：4 格位置帶給 sfm 比對標定（ingest stats 的 quad.tiles；M9b 之前的 ingest run 沒有 → None）
+        stats.update(camera=MODEL, tiles=(ingest_stats.get("quad") or {}).get("tiles"), tile_jpeg=tile_jpeg)
         note = (f"（切格重新壓成 JPEG 品質 {tile_jpeg['quality']}、{tile_jpeg['sampling']}，"
                 f"共 {tile_jpeg['total_mb']} MB；與原圖切格的 PSNR 最低 {tile_jpeg['psnr_db']['min']} dB、"
                 f"平均 {tile_jpeg['psnr_db']['mean']} dB）")

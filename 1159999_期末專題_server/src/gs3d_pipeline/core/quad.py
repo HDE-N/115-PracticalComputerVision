@@ -14,7 +14,8 @@
      ImwriteJPEGSamplingFactorParams 相同）；NumPy
   ② core/capture.py（measure_gray：清晰度、亮度、過曝的算法同 USB）；
      格的位置與順時針旋轉的定義同 Pi 專案 pi_rig/quadcam.py 的 tile_rect、rotate（本檔另寫，不 import Pi 的程式）
-  ③ 自行撰寫（M9a，2026-12-18）：版面解析與檢查、縮圖總覽的轉正排列、切格後重新壓縮與 PSNR
+  ③ 自行撰寫（M9a，2026-12-18）：版面解析與檢查、縮圖總覽的轉正排列、切格後重新壓縮與 PSNR；
+     M9b（2026-12-18）：quad_tiles（4 格位置，標定比對用）
 """
 
 from __future__ import annotations
@@ -83,6 +84,20 @@ def parse_layout(session: Mapping[str, Any]) -> QuadLayout:
     except (KeyError, TypeError, ValueError) as e:
         raise ValueError(f"session.json 的 quad / cameras 欄位不完整或格式不對（{type(e).__name__}: {e}）") from e
     return QuadLayout(size, tile, rects, rot, tuple(dup))
+
+
+def quad_tiles(session: Mapping[str, Any]) -> dict[str, list[int]] | None:
+    """session.json 的 quad.tiles（{"<id>": [列, 行]}；M9b：和 rig.yaml 標定時的 tiles 比對）。
+
+    沒有或格式不對時 None。
+    """
+    t = (session.get("quad") or {}).get("tiles")
+    if not isinstance(t, Mapping):
+        return None
+    try:
+        return {str(int(k)): [int(x) for x in v] for k, v in t.items()}
+    except (TypeError, ValueError):
+        return None
 
 
 def layout_problems(layout: QuadLayout) -> list[str]:

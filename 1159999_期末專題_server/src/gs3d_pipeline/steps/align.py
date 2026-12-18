@@ -24,12 +24,15 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
      M6e（2026-12-16）：自動裁切框的 x、z 用相機位置（steps/_runs.py 的 camera_centers）；
      「三角化角點數」標為必要條件（required，流程中未過時停止）；
      M7b（2026-12-16）：自動裁切框依場景 type（room 用教室的做法）；align_check 圖的範圍包含教室的框
+     M9b（2026-12-18）：B0397 的相機間距（rig.yaml 的實測值是 {另一顆: mm}）：cam0 和每一顆各一項檢查
+     （quad_baselines，只警告、門檻不變）；USB（實測值是數字）的檢查、訊息與 stats 不變
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -60,6 +63,46 @@ from gs3d_pipeline.steps._runs import auto_crop_of_points, camera_centers, descr
 from gs3d_pipeline.steps.base import StepDef
 
 BOARD_STAT_KEYS = ("name", "dictionary", "squares_x", "squares_y", "square_length_mm", "marker_length_mm")
+
+
+def quad_baselines(ctx: StepContext, lim: float, C: Mapping[str, np.ndarray],
+                   cam_pairs: Mapping[str, Mapping[int, str]], cams: list[str], meas: Mapping[Any, Any],
+                   stats: dict[str, Any]) -> None:
+    """B0397（M9b）：cam0 和其他每一顆各比一次「模型中同組距離的中位數 vs 實測」（只警告，門檻同 USB）。
+
+    rig.yaml 的 baseline_measured_mm = {另一顆: mm}（Pi P5c，rig 原點 = cam0，不串接）。
+    stats：baselines = {"cam<b>": {model_mm, n_groups, measured_mm, err_pct}}；
+    baseline_err_pct = 有實測值的各對中最大的誤差（evaluate、sfm_sweep 照舊讀這個鍵）。
+    """
+    log = ctx.log
+    measured = {int(k): v for k, v in meas.items()}
+    if "cam0" not in cams:
+        log.info("模型中沒有 cam0 的影像：B0397 的相機間距以 cam0 為準，不比較")
+        return
+    rows: dict[str, dict[str, Any]] = {}
+    for name in cams:
+        b = int(name[3:])
+        if b == 0:
+            continue
+        used = [v for v in cam_pairs.values() if v.get(0) in C and v.get(b) in C]
+        d = [float(np.linalg.norm(C[v[0]] - C[v[b]])) * 1000 for v in used]
+        base = float(np.median(d)) if d else float("nan")
+        row: dict[str, Any] = {"model_mm": base, "n_groups": len(d)}
+        mv = measured.get(b)
+        if mv:
+            err = abs(base - float(mv)) / float(mv) * 100
+            row.update(measured_mm=float(mv), err_pct=err)
+            ctx.check(f"相機間距尺度 cam0–cam{b}（獨立檢查）", err <= lim,
+                      f"模型中 cam0–cam{b} 距離中位數 {base:.1f} mm（{len(d)} 組）vs 實測 {float(mv):.1f} mm，"
+                      f"誤差 {err:.2f}%（≤ {lim}%）", warn_only=True)
+        else:
+            log.info(f"模型中 cam0–cam{b} 距離中位數 {base:.1f} mm（{len(d)} 組；"
+                     "rig.yaml 沒有這一對的實測值，不比較）")
+        rows[name] = row
+    stats["baselines"] = rows
+    errs = [r["err_pct"] for r in rows.values() if "err_pct" in r]
+    if errs:
+        stats["baseline_err_pct"] = max(errs)
 
 
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
@@ -228,7 +271,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     cams = [f"cam{c}" for c in cams_of(table) if any(n.startswith(f"cam{c}/") for n in C)]
     prof = (ctx.config.get("rig") or {}).get("profiles", {}).get(scene.profile or "", {})
     meas = prof.get("baseline_measured_mm")             # configs/rig.yaml（標定時捲尺實測）
-    if len(cams) >= 2 and mode == "charuco":
+    if isinstance(meas, Mapping):                       # B0397（M9b）：每一顆和 cam0 各一個實測值
+        if len(cams) >= 2 and mode == "charuco":
+            quad_baselines(ctx, P.baseline_check_max_err_pct, C, cam_pairs, cams, meas, stats)
+    elif len(cams) >= 2 and mode == "charuco":
         c0, c1 = int(cams[0][3:]), int(cams[1][3:])
         used = [v for v in cam_pairs.values() if v.get(c0) in C and v.get(c1) in C]
         d = [np.linalg.norm(C[v[c0]] - C[v[c1]]) * 1000 for v in used]

@@ -15,7 +15,8 @@ M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）
 M7b（2026-12-16）：params.crop_auto 的教室鍵（room_*）；
 M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）；
 M7d（2026-12-16）：params.evaluate 的教室模式鍵、場景的 measured.room_dims_m；
-M7e（2026-12-16）：場景 viewer 的走動模式鍵與導覽點（TourPoint）、params.export.evaluate_run
+M7e（2026-12-16）：場景 viewer 的走動模式鍵與導覽點（TourPoint）、params.export.evaluate_run；
+M9b（2026-12-18）：場景的 rig_file（讀哪一份 rig.yaml；路徑檢查與讀檔在 config/loader.py）
 """
 
 from __future__ import annotations
@@ -502,6 +503,7 @@ class SceneConfig(Section):
     name: str
     type: Literal["object", "room", "outdoor"]
     profile: str | None = None                   # rig.yaml 的設定檔；None 或沒有標定 = COLMAP 自行估計內參
+    rig_file: str | None = None                  # M9b：configs/ 底下的 rig.yaml（例：rig_history/…）；None = rig.yaml
     description: str = ""
     align: SceneAlign
     crop: Crop | Literal["auto"]                 # auto（M6c）：由 align 後的稀疏點自動計算（params.crop_auto）

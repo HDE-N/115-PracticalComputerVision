@@ -12,6 +12,7 @@ name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
 type: room                    # object（物體）| room（教室）| outdoor（建築外觀）；room 時 sfm 依時間配對（M6b）
 profile: room                 # 對焦設定檔：rig.yaml 的 profiles.room（Pi 上以 room 設定檔標定，見 README「教室」）
                               # rig.yaml 沒有 room 時 sfm 讓 COLMAP 自行估計內參（log 會說明）
+rig_file: null                # null = configs/rig.yaml（最新的標定）；舊場景指定 configs/ 底下的舊檔，例：rig_history/rig_20261214.yaml
 description: 教室（錄影）
 
 align:                        # 尺度與座標對齊：ChArUco 板平放在地板，y = 0 是板面，地板 = −板厚（board.yaml 的 thickness_mm）

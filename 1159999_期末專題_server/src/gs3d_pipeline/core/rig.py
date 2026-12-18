@@ -15,6 +15,9 @@ cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、imag
   ③ 自行撰寫（原資料夾撰寫）：外參一致性檢查（兩視幾何與重建模型兩種）、sequential 配對清單規則；
      M6b（2026-12-13）：外參檢查改由呼叫端傳入影像對（照片 = 組、錄影 = 時間差很小的影格）、錄影的 time_pairs；
      M6d（2026-12-15）：time_pairs 的 sessions（多段錄影時只在同一段內配對）
+     M9b（2026-12-18）：select_rig_profile 加 camera、tiles（B0397 的設定檔要和 session 同型號、4 格位置相同；
+       USB 的呼叫不傳，判斷與訊息不變）。4 台時 rig_config_entries、兩種外參檢查照原本的寫法逐台處理
+       （cams[0] = cam0 為參考，Pi P5c 的 cam_from_rig 是每一顆和 cam0 那一對的外參，定義相同）
 """
 
 from __future__ import annotations
@@ -32,12 +35,39 @@ from gs3d_pipeline.core.geometry import R_to_qvec
 
 
 # ---------------------------------------------------------------- 設定檔
+def _tiles(v: Any) -> dict[int, list[int]] | None:
+    """tiles（{編號: [列, 行]}，鍵可能是字串）→ 比較用的形式；不是 dict 時 None。"""
+    if not isinstance(v, Mapping):
+        return None
+    try:
+        return {int(k): [int(x) for x in p] for k, p in v.items()}
+    except (TypeError, ValueError):
+        return None
+
+
 def select_rig_profile(rig_cfg: Mapping[str, Any] | None, profile: str | None, cams: Sequence[int],
-                       image_size: Sequence[int] | None) -> tuple[dict[str, Any] | None, str]:
-    """回傳（可用來固定內參的設定檔, 不可用時的原因）。可用時 cameras 的鍵轉成 int。"""
+                       image_size: Sequence[int] | None, camera: str | None = None,
+                       tiles: Mapping[Any, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
+    """回傳（可用來固定內參的設定檔, 不可用時的原因）。可用時 cameras 的鍵轉成 int。
+
+    camera、tiles（M9b）：session 的相機型號（B0397；None = USB）與 4 格的位置（session.json 的 quad.tiles）。
+    設定檔的 camera（沒有這個鍵 = USB）要相同；B0397 時 tiles 也要和標定時相同（同 Pi 的 rig_state）。
+    """
     prof = (rig_cfg or {}).get("profiles", {}).get(profile) if profile else None
     if not prof:
         return None, f"configs/rig.yaml 沒有設定檔 {profile!r} 的標定結果 → COLMAP 自行估計內參"
+    prof_camera = prof.get("camera")
+    if prof_camera != camera:
+        prof_text = "USB 相機" if prof_camera is None else f"{prof_camera} "
+        data_text = "USB 相機" if camera is None else str(camera)
+        return None, (f"rig.yaml 設定檔 {profile} 是 {prof_text}的標定，"
+                      f"這個 session 是 {data_text} → 標定不適用，COLMAP 自行估計內參")
+    if camera is not None and _tiles(tiles) is None:
+        return None, ("沒有 4 格位置（session.json quad.tiles）的紀錄（M9b 之前的 ingest / preprocess run？請重跑）"
+                      " → 無法確認標定，COLMAP 自行估計內參")
+    if camera is not None and _tiles(prof.get("tiles")) != _tiles(tiles):
+        return None, (f"4 格的位置（session.json quad.tiles {_tiles(tiles)}）和 rig.yaml 設定檔 {profile} 標定時"
+                      f"（{_tiles(prof.get('tiles'))}）不同 → 標定不適用，COLMAP 自行估計內參")
     pcams = {int(k): v for k, v in (prof.get("cameras") or {}).items()}
     missing = [c for c in cams if c not in pcams]
     if missing:
