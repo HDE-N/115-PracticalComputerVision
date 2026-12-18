@@ -37,7 +37,8 @@ catalog 每次執行時重新掃描工作區，不快取；除了 `--output` 指
 
 - 每個 run 的 `stats.json`（數值）、`checks.json`（檢查）、`timing.json`（耗時）、`manifest.json`（來源與版本）。
 - catalog 的 `outputs` 列出主要產出的路徑（相對於工作區）與類型：檢查圖（jpg）、CSV、點雲 / 網格 / 3DGS PLY、`.splat` 與網站。
-- 網頁檢視器：`web/index.html` 讀 `web/assets/<scene>.splat` 與 `<scene>.json`（export 步驟寫入）。
+- 網頁檢視器：`web/index.html` 讀 `web/assets/<scene>.splat` 與 `<scene>.json`（export 步驟寫入）；
+  教室場景另讀 `<scene>_walkable.json`（走動模式擋牆用，M7e，docs/data_contracts.md 第 21 節）。
 
 ## 4. 送出工作
 

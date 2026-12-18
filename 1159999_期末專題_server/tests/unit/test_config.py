@@ -234,6 +234,32 @@ def test_m7d_room_defaults(project: ProjectPaths) -> None:
     assert scene is not None and scene.measured.room_dims_m is None
 
 
+@pytest.mark.parametrize(("overs", "msg"), [
+    (["scene.viewer.eye_height_m=0.1"], "eye_height_m"),
+    (["scene.viewer.walk_speed_mps=0"], "walk_speed_mps"),
+    (["scene.viewer.fov_deg=150"], "fov_deg"),
+    (["scene.viewer.tour=[{name: 講台, position: [0, 1, 2], look_at: [0, 1, 0]}]"], "position"),
+    (["scene.viewer.tour=[{name: '', position: [0, 1], look_at: [0, 1, 0]}]"], "name"),
+    (["scene.viewer.tour=[{name: 講台, position: [0, 1]}]"], "look_at"),
+    (["scene.viewer.tour=[{name: 講台, position: [0, 1], look_at: [0, 1, 0]}, "
+      "{name: 講台, position: [1, 1], look_at: [0, 1, 0]}]"], "名稱重複"),
+])
+def test_m7e_viewer_errors(project: ProjectPaths, overs: list[str], msg: str) -> None:
+    """M7e 的設定檢查（場景 viewer 的走動模式鍵與導覽點）。"""
+    with pytest.raises(ConfigError, match=msg):
+        load_config(project, SCENE, overs)
+
+
+def test_m7e_viewer_defaults(project: ProjectPaths) -> None:
+    cfg = load_config(project, SCENE)
+    v = cfg.model.scene.viewer if cfg.model.scene is not None else None
+    assert v is not None and (v.eye_height_m, v.walk_speed_mps, v.fov_deg, v.tour) == (1.5, 1.2, 60.0, [])
+    assert cfg.model.params.export.evaluate_run is None
+    cfg = load_config(project, SCENE, ["scene.viewer.tour=[{name: 講台, position: [0.5, -3], look_at: [0, 1.2, 0]}]"])
+    tour = cfg.data["scene"]["viewer"]["tour"]
+    assert tour == [{"name": "講台", "position": (0.5, -3.0), "look_at": (0.0, 1.2, 0.0)}]
+
+
 def test_m6c_scene_accepts_auto_and_objects(project: ProjectPaths) -> None:
     cfg = load_config(project, SCENE, ["scene.crop=auto", "scene.measured.object_dims_mm=null",
                                            "scene.measured.objects=[{name: 盒子, dims_mm: [210, 140, 105]}]"])

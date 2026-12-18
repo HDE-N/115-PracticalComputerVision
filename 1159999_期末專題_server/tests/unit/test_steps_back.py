@@ -949,6 +949,7 @@ def test_export_without_gpu(project: ProjectPaths, tmp_path: Path, monkeypatch: 
     cfg = read_json(web / "assets" / f"{SCENE}.json")
     assert cfg == st["web_config"] == read_json(run / f"{SCENE}.json")
     assert cfg["position"] == [0.45, 0.35, 0.45] and cfg["antialiased"] is False and cfg["object_dims_mm"] is None
+    assert not {"type", "room", "walk", "tour"} & set(cfg) and "room_web" not in st      # 物品場景不加教室的鍵（M7e）
     assert (web / "assets" / f"{SCENE}.splat").samefile(run / f"{SCENE}.splat")
     html = (run / "site" / "index.html").read_text(encoding="utf-8")
     assert f'<meta name="default-scene" content="{SCENE}">' in html and (run / "site" / ".nojekyll").is_file()
@@ -966,6 +967,87 @@ def test_export_fails_size_keeps_web(project: ProjectPaths, tmp_path: Path, monk
     st = read_json(run / "stats.json")
     assert st["web_assets"] is None and st["site"] is None and (run / f"{SCENE}.json").is_file()
     assert read_latest(run.parent) is None
+
+
+def test_export_no_latest_keeps_web(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7e：--no-latest 不更新 web/assets/，只產生 run 內的 site/。"""
+    _no_gpu(monkeypatch, "export")
+    _chain(project)
+    web = _web_dir(tmp_path)
+    assert main([*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}",
+                 "--no-latest"]) == 0
+    run = _last_run(project, "export")
+    assert not (web / "assets").exists() and (run / "site" / "assets" / f"{SCENE}.splat").is_file()
+    st = read_json(run / "stats.json")
+    assert st["web_assets"] is None and st["site"].endswith(f"{run.name}/site") and read_latest(run.parent) is None
+
+
+def test_export_room(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7e：教室場景 —— 網頁設定的 type、room、walk、tour；可走範圍放進 run、site/、web/assets/；三項只警告的檢查。"""
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    _no_gpu(monkeypatch, "export")
+    _, _, cleanup = _chain(project)
+    write_ply(cleanup / "cleaned.ply", _room_gaussians(np.random.default_rng(21)))
+    room = ["--set", "scene.type=room", "--set", "scene.crop={min: [-4.5, -0.1, -3.5], max: [4.5, 3.2, 3.5]}"]
+    assert main([*_g(project), "run", "evaluate", "--scene", SCENE, *room]) == 0
+    ev = _latest(project, "evaluate")
+    r = read_json(ev / "metrics.json")["room"]
+    web = _web_dir(tmp_path)
+    base = [*_g(project), "run", "export", "--scene", SCENE, "--set", f"params.export.web_dir={web}", *room]
+    tour = ("scene.viewer.tour=[{name: 走道, position: [0.02, -0.68], look_at: [0.0, 1.2, -3.0]}, "
+            "{name: 桌子, position: [2.0, 1.3], look_at: [0.0, 1.2, 0.0]}]")
+    assert main([*base, "--set", tour, "--set", "scene.viewer.eye_height_m=1.6"]) == 0
+    run = _latest(project, "export")
+    wf = f"{SCENE}_walkable.json"
+    cfg = read_json(run / f"{SCENE}.json")
+    assert cfg["type"] == "room" and cfg["room"] == {k: r[k] for k in EX.ROOM_WEB_KEYS}
+    assert cfg["walk"] == {"file": wf, "floor_y": pytest.approx(-0.0024), "eye_height_m": 1.6, "speed_mps": 1.2,
+                           "fov_deg": 60.0, "evaluate_run": ev.name, "crop_xz": [[-4.5, -3.5], [4.5, 3.5]]}
+    assert cfg["tour"] == [{"name": "走道", "position": [0.02, -0.68], "look_at": [0.0, 1.2, -3.0]},
+                           {"name": "桌子", "position": [2.0, 1.3], "look_at": [0.0, 1.2, 0.0]}]
+    assert (run / wf).read_text(encoding="utf-8") == (ev / "walkable.json").read_text(encoding="utf-8")
+    assert (web / "assets" / wf).is_file() and read_json(web / "assets" / f"{SCENE}.json") == cfg
+    ok, detail = EX.check_site(run / "site", SCENE, run / f"{SCENE}.splat")
+    assert ok and "5 個檔案" in detail and f"assets/{wf}" in detail
+    st = read_json(run / "stats.json")
+    assert st["room_web"] == {"evaluate_run": ev.name, "walkable": wf, "walkable_cleanup_run": cleanup.name,
+                              "n_walkable": r["walkable"]["n_cells"], "tour_not_walkable": ["桌子"]}
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert checks["可走範圍"]["ok"] and checks["可走範圍"]["warn_only"] and checks["可走範圍與模型一致"]["ok"]
+    tc = checks["導覽點在可走範圍內"]
+    assert not tc["ok"] and tc["warn_only"] and "1/2" in tc["detail"] and "桌子" in tc["detail"]
+    (run / "site" / "assets" / wf).unlink()                       # site/ 少了可走範圍：檢查不通過（部署也會擋）
+    assert EX.check_site(run / "site", SCENE, run / f"{SCENE}.splat") == (False, f"缺少 ['assets/{wf}']")
+
+    # 指定別的 evaluate run（--no-latest：web/assets/ 不變）：可走範圍由別的 cleanup run 算出 → 只警告、照樣使用
+    other = ev.parent / "run_20991231_000000"
+    shutil.copytree(ev, other)
+    wj = read_json(other / "walkable.json")
+    _write_json(other / "walkable.json", {**wj, "cleanup_run": "run_20000101_000000"})
+    pick = ["--no-latest", "--set", f"params.export.evaluate_run={other.name}"]
+    assert main([*base, *pick]) == 0
+    run2 = _last_run(project, "export")
+    cfg2 = read_json(run2 / f"{SCENE}.json")
+    assert cfg2["walk"]["evaluate_run"] == other.name and cfg2["walk"]["file"] == wf and cfg2["tour"] == []
+    assert read_json(web / "assets" / f"{SCENE}.json") == cfg and (run2 / "site" / "assets" / wf).is_file()
+    checks = {c["name"]: c for c in read_json(run2 / "checks.json")["checks"]}
+    mc = checks["可走範圍與模型一致"]
+    assert not mc["ok"] and mc["warn_only"] and "run_20000101_000000" in mc["detail"]
+    assert "導覽點在可走範圍內" not in checks
+
+    # 沒有可走的格子：網頁只限制在裁切框內（walk.file = null，不複製）
+    _write_json(other / "walkable.json", {**wj, "rows": ["0" * wj["nx"]] * wj["nz"]})
+    assert main([*base, *pick]) == 0
+    run3 = _last_run(project, "export")
+    cfg3 = read_json(run3 / f"{SCENE}.json")
+    assert cfg3["walk"]["file"] is None and not (run3 / wf).exists() and not (run3 / "site" / "assets" / wf).exists()
+    checks = {c["name"]: c for c in read_json(run3 / "checks.json")["checks"]}
+    assert not checks["可走範圍"]["ok"] and "沒有可走的格子" in checks["可走範圍"]["detail"]
+    assert "可走範圍與模型一致" not in checks and read_json(run3 / "stats.json")["room_web"]["n_walkable"] == 0
+
+    # 指定的 evaluate run 不存在：執行錯誤
+    assert main([*base, "--no-latest", "--set", "params.export.evaluate_run=run_20990101_000000"]) == 1
 
 
 def test_export_trims_to_max_size(project: ProjectPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1004,9 +1086,31 @@ def test_export_site_helpers(tmp_path: Path) -> None:
     assert ok and "4 個檔案" in detail
     (site / "assets" / "s1.json").unlink()
     assert EX.check_site(site, "s1", splat) == (False, "缺少 ['assets/s1.json']")
+    # M7e：網頁設定有 walk.file 時多一個可走範圍；檔名要是 <場景>_walkable.json
+    walk = tmp_path / "walk.json"
+    walk.write_text('{"rows": ["1"]}', encoding="utf-8")
+    site3 = EX.build_site(index, tmp_path / "run3", "s1", splat, {"walk": {"file": "s1_walkable.json"}},
+                          {"s1_walkable.json": walk})
+    ok, detail = EX.check_site(site3, "s1", splat)
+    assert ok and "5 個檔案" in detail
+    assert (site3 / "assets" / "s1_walkable.json").read_text(encoding="utf-8") == '{"rows": ["1"]}'
+    assert EX.site_files("s1", {"walk": {"file": None}}) == EX.site_files("s1", {})
+    (site3 / "assets" / "s1.json").write_text('{"walk": {"file": "../x.json"}}', encoding="utf-8")
+    assert not EX.check_site(site3, "s1", splat)[0]
     index.write_text("<head></head>", encoding="utf-8")
     with pytest.raises(InputError, match="default-scene"):
         EX.build_site(index, tmp_path / "run2", "s1", splat, {})
+
+
+def test_viewer_html_room_mode() -> None:
+    """M7e：檢視器只有一個 default-scene（build_site 依賴）；教室模式用 OrbitControls、讀 walk 與 tour。"""
+    html = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert len(EX.META_RE.findall(html)) == 1
+    assert '"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"' in html
+    assert 'import("three/addons/controls/OrbitControls.js")' in html and "useBuiltInControls: false" in html
+    for key in ("cfg.type === \"room\"", "W.file", "W.floor_y", "W.eye_height_m", "W.speed_mps", "W.fov_deg",
+                "W.crop_xz", "cfg.tour", "cfg.room"):
+        assert key in html, key
 
 
 # ---------------------------------------------------------------- dense

@@ -12,7 +12,10 @@
   - components.csv 逐位元組相同。
   - summary.md 把產生時間與 run 名稱換掉後相同。
 - export（GPU）：匯入原版 cleanup（+ 它記錄的 train、align）與 evaluate 後執行。
-  - .splat 逐位元組相同；site/index.html 把 M6a 決定 6 的兩行（預設場景、沒有場景的提示）換回原版後逐位元組相同。
+  - .splat 逐位元組相同。
+  - site/index.html：原版的每一行（檔頭註解以外；預設場景那一行換成 M6a 決定 6 的寫法）都依原順序出現在新版，
+    也就是新版只多出行、沒有改或刪原版的行（M7e 加教室的走動模式後，2026-12-18 使用者同意改成這個比法；
+    原本是「M6a 的兩行換回原版後逐位元組相同」）。
   - 網頁設定除了 created、export_run 以外相同。
 - dense：匯入原版的 dense 工作區 run，以 `--reuse-dense` 執行（不跑 COLMAP；同原版加 `params.evaluate.table_y_m=0.0`）。
   - fused_crop.ply、mesh_*_crop.ply、components.csv 逐位元組相同。
@@ -89,15 +92,36 @@ WEB_DEFAULT_ORIG = b"""?.content || "box_001";\n"""
 WEB_HINT_LINE_START = b"""    if (!scene) throw new Error("""
 
 
-def _site_index_as_original(p: Path) -> bytes:
-    """site/index.html 把決定 6 的兩行換回原版（各必須剛好出現一次，其他位元組不動）。"""
-    data = p.read_bytes()
-    assert data.count(WEB_DEFAULT_NEW) == 1, "預設場景那一行不是 M6a 的寫法"
+def _without_header(data: bytes) -> list[bytes]:
+    """去掉檔頭的註解（第一個 `<!--` 行到第一個 `-->` 行，含）後的各行。"""
     lines = data.split(b"\n")
-    hint = [i for i, s in enumerate(lines) if s.startswith(WEB_HINT_LINE_START)]
-    assert len(hint) == 1, "沒有場景時顯示提示的那一行不是剛好一行"
-    del lines[hint[0]]
-    return b"\n".join(lines).replace(WEB_DEFAULT_NEW, WEB_DEFAULT_ORIG)
+    start, end = lines.index(b"<!--"), lines.index(b"-->")
+    return lines[:start] + lines[end + 1:]
+
+
+def _original_lines_missing(new_index: Path, orig_index: Path) -> list[bytes]:
+    """原版 site/index.html 的哪些行沒有依原順序出現在新版（空串列 = 新版只多出行）。
+
+    比較前：兩邊都去掉檔頭註解（程式來源說明，M7e 改寫）；原版的預設場景那一行換成 M6a 決定 6 的寫法。
+    M6a 的兩行各必須剛好出現一次。比法：依序在新版中找原版的每一行（子序列；貪婪地找最早的相符行即可判定）。
+    """
+    data = new_index.read_bytes()
+    assert data.count(WEB_DEFAULT_NEW) == 1, "預設場景那一行不是 M6a 的寫法"
+    assert sum(s.startswith(WEB_HINT_LINE_START) for s in data.split(b"\n")) == 1, \
+        "沒有場景時顯示提示的那一行不是剛好一行"
+    new = _without_header(data)
+    orig = _without_header(orig_index.read_bytes().replace(WEB_DEFAULT_ORIG, WEB_DEFAULT_NEW))
+    missing: list[bytes] = []
+    i = 0
+    for line in orig:
+        j = i
+        while j < len(new) and new[j] != line:
+            j += 1
+        if j == len(new):
+            missing.append(line)
+        else:
+            i = j + 1
+    return missing
 
 
 def _drop(d: dict[str, Any], keys: set[str]) -> dict[str, Any]:
@@ -241,8 +265,8 @@ def test_export_matches_original(cuda: None, parity_output: Path, project: Proje
 
     _same_files(new, orig, [f"{SCENE}.splat"])
     _same_files(new / "site", orig / "site", [f"assets/{SCENE}.splat"])
-    assert _site_index_as_original(new / "site" / "index.html") == (orig / "site" / "index.html").read_bytes(), \
-        "site/index.html 與原版不同（M6a 決定 6 的兩行以外）"
+    missing = _original_lines_missing(new / "site" / "index.html", orig / "site" / "index.html")
+    assert not missing, f"site/index.html 有 {len(missing)} 行原版的內容被改或刪，例：{missing[:3]}"
     skip_cfg = {"created", "export_run"}
     wn, wo = _json(new / f"{SCENE}.json"), _json(orig / f"{SCENE}.json")
     assert wn["export_run"] == new.name

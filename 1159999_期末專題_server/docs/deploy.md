@@ -30,6 +30,7 @@ gs3d deploy --scene table_001 --run run_20261215_224916
   gs3d_deploy.json      每個場景目前部署的 export run（data_contracts 第 19 節）
   .nojekyll             讓 GitHub Pages 原樣發布（不經 Jekyll）
   <場景>/               export run 的 site/ 的複本：index.html、.nojekyll、assets/<場景>.json、assets/<場景>.splat
+                        （教室場景另有 assets/<場景>_walkable.json，M7e）
 ```
 
 - 網址：`<base_url><場景>/`；一個 Pages 儲存庫可以放多個場景（例：教室、物品）。
