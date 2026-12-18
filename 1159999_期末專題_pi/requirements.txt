@@ -1,6 +1,10 @@
-# 拍攝端（Pi，conda 環境 rig）：pip install -r requirements.txt
+# 拍攝端相依套件
+# P5a 起（B0397）：Pi 上用系統 Python，以 apt 安裝（picamera2 只在系統 Python）：
+#   sudo apt install python3-flask python3-opencv python3-yaml
+#   （python3-picamera2、python3-numpy 是 Raspberry Pi OS 內建）
+# 伺服器跑單元測試時（conda 環境）：pip install -r requirements.txt
 numpy
-opencv-python-headless>=4.8   # V4L2 擷取（保存 MJPEG 原始資料）、縮小解碼、清晰度；4.7 起 cv2.aruco 在主套件中（P2 標定）
+opencv-python-headless>=4.8   # 縮小解碼、清晰度、標定；4.7 起 cv2.aruco 在主套件中（P2 標定）
 PyYAML
 Flask>=3.0                    # 網頁
-# 系統指令：v4l2-ctl（v4l-utils）、vcgencmd（Raspberry Pi OS 內建）
+# 系統指令：i2cset（i2c-tools，HAT 模式）、vcgencmd（Raspberry Pi OS 內建）；USB 相機（P5d 前）另需 v4l2-ctl

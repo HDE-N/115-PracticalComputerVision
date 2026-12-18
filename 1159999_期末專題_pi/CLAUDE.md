@@ -31,7 +31,7 @@
 | 項目 | 事實 |
 |------|------|
 | 主機 | **2026-12-13 起：Raspberry Pi 4 Model B Rev 1.5（8 GB），主機名稱 `res4`**（使用者確認）。原資料夾實測時用的是 Pi 5（2 GB，`immich-vv202`），本表其他列若是 Pi 5 時的紀錄會註明。作業系統版本待確認 |
-| Python | conda 環境 `rig`；OpenCV 5.x（`cv2.aruco` 可用）、numpy、PyYAML、Flask；**沒有 scipy** |
+| Python | **P5a 起 pi_rig 用系統 Python 3.13**（picamera2 只在系統 Python）；Flask、OpenCV、PyYAML 以 `apt` 安裝（python3-flask、python3-opencv、python3-yaml；實際版本待使用者在 Pi 上查）。P4 之前用 conda 環境 `rig`（OpenCV 5.x、numpy、PyYAML、Flask；沒有 scipy），只剩 USB 相機時使用 |
 | 相機 | 通用 USB 相機（USB ID `5843:e603`，「WebCamera」），預設 2 台，USB 2.0 |
 | 格式 | MJPG 2048×1536 / 1920×1080 / 1280×720 皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG 2048×1536，保存原始 JPEG bytes** |
 | 相機路徑 | Pi 4（2026-12-13 `ls -l /dev/v4l/by-path/`）：cam0 `/dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.3:1.0-video-index0`、cam1 `…-usb-0:1.4:1.0-video-index0`（左右待網頁畫面確認）。**一律用 by-path**，`/dev/videoN` 會互換；換主機或換 USB 孔路徑就會變，要請使用者重新查 |
@@ -83,8 +83,10 @@ grep -v '^#' /etc/fstab       # 開機是否自動掛載（只讀，不改）
   - 原資料夾的 `S1/cam_web.py` 與 `S5/capture_rig.py` 各自開相機、不能同時執行，本專案合併成一個。
 - **只允許一個串流連線**（2026-12-13 使用者要求）：新的連線接手，舊的連線在下一個影格就結束；重新整理頁面不會留下未釋放的串流。
   兩台相機合成一張畫面，用一條 MJPEG 串流傳送。
-- **相機**：OpenCV V4L2、`CAP_PROP_CONVERT_RGB = 0` 取得 MJPEG 原始 bytes，不解碼、不重新壓縮；
-  控制項用 `v4l2-ctl` 子行程設定與讀回，**開始串流之後**再套用；每台相機有自己的對焦值。
+- **相機（P5 起，2026-12-18 使用者同意）**：B0397，picamera2 取 4 合 1 畫面（4056×3040 12-bit，影格時間 100 ms，實際 5 fps），
+  JpegEncoder 品質 90；cam0–cam3 = RX0–RX3 的 4 格。保存 4 合 1 的 JPEG，不在 Pi 上切格、不轉正（方向交給標定，只在畫面上旋轉）。
+  4 顆共用曝光、增益、白平衡；對焦是手動轉鏡頭（程式讀不到）。PLAN.md 第 10 節。
+  - USB 相機（P0–P3）：OpenCV V4L2 取 MJPEG 原始 bytes、`v4l2-ctl` 設定控制項。P5d 完成前保留給拍照、標定、錄影的舊程式與測試。
 - **自動調整相機參數**（2026-12-13 使用者要求）：每台相機各自調整，結果固定並儲存到 `pi.yaml`，兩台的值可以不同。
   - 對焦取清晰度最高的值；gain 依亮度規則挑，不用清晰度，因為雜訊與銳化會讓清晰度指標變高。
   - 對焦和 `rig.yaml` 標定時的值不同時，網頁要警告需要重新標定。

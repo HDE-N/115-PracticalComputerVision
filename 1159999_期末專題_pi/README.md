@@ -9,41 +9,63 @@
 | P1 | 拍照、檔案管理 | 驗收通過（2026-12-13，Pi 4 實機；伺服器 ingest 延後到第一次實際傳輸） |
 | P2 | 標定、重新標定、寫入 rig.yaml | 驗收通過（2026-12-14 Pi 實機：內參 RMS 0.33 / 0.32 px、外參 0.86 px、基線誤差 0.27%） |
 | P3 | 片段錄影（每段最多 1 分鐘） | 驗收通過（2026-12-14 Pi 實機：2 段各約 4 分鐘，fps 29.84、掉幀 0、最高 73°C；連續 10 分鐘待日後確認） |
-| P4 | B0397 四鏡頭相機的評估工具（即時預覽對焦、fps / 解析度測試；PLAN.md 第 9 節） | 工具完成，待 Pi 實機執行 |
+| P4 | B0397 四鏡頭相機的評估工具（即時預覽對焦、fps / 解析度測試；PLAN.md 第 9 節） | 完成（2026-12-18 Pi 實機執行，第 9.3.1 節） |
+| P5a | 改用 B0397：相機、4 格串流、曝光 / 增益 / 白平衡、對焦的清晰度、顯示旋轉（PLAN.md 第 10.12 節） | 程式完成，待驗收 |
+| P5b–P5d | B0397 的拍照、4 顆標定、錄影（PLAN.md 第 10.10 節） | 待 P5a 驗收後 |
 
-## 安裝（Pi，conda 環境 `rig`）
+**P5a 期間**：相機已換成 B0397，拍照、標定、錄影還沒改寫（P5b–P5d），網頁上這三區停用。
+檔案區照常可以瀏覽、下載、刪除以前的資料。
+
+## 安裝（Pi，系統 Python）
+
+B0397 用 picamera2，它只裝在 Pi 的**系統 Python**（Debian 套件），所以 pi_rig 也改用系統 Python 執行，不用 conda 環境 rig。
 
 ```bash
-conda activate rig
-pip install -r requirements.txt      # numpy、opencv-python-headless、PyYAML、Flask（已有的不會重裝）
+sudo apt install python3-flask python3-opencv python3-yaml    # 第一次（需要 root，由使用者執行）
+python3 -c "import cv2, flask, yaml, picamera2; print(cv2.__version__, flask.__version__)"   # 確認
 ```
 
-需要系統指令 `v4l2-ctl`（v4l-utils）與 `vcgencmd`（Raspberry Pi OS 內建）。
+需要系統指令 `i2cset`（i2c-tools，切換 HAT 模式）與 `vcgencmd`（Raspberry Pi OS 內建）；使用者要在 `i2c` 群組。
 
 ## 使用
 
 ```bash
+conda deactivate                     # 有開 conda 環境時先關掉
 cd 1159999_期末專題_pi
-python -m pi_rig                     # 依 config/pi.yaml 開啟相機，套用 default_profile 的控制項
-python -m pi_rig --profile object --port 8000
+python3 -m pi_rig                    # 依 config/pi.yaml 開啟 B0397，套用 default_profile 的曝光、增益、白平衡
+python3 -m pi_rig --profile object --port 8000
 ```
 
 筆電瀏覽器開 `http://<Pi 的 IP>:8000`（查 IP：`hostname -I`），Ctrl+C 結束。
 
 - **同一時間只有一個分頁能看串流**：重新整理或在另一個分頁開啟時，新的接手，舊的停止（不會留下未釋放的連線）。
-- **相機同一時間只能被一支程式開啟**：不要與原資料夾的 `S1/cam_web.py`、`S5/capture_rig.py` 同時執行。
+- **相機同一時間只能被一支程式開啟**：不要和 `tools/b0397_preview.py`、`tools/b0397_bench.py`、`rpicam-*` 同時執行。
+- HAT 的 4 個座都要接相機；啟動時偶爾會逾時（Camera frontend has timed out），程式會自動重新啟動相機（最多 3 次）。
+  執行中超過 2 秒沒有影格也會自動重新啟動，次數顯示在相機設定區。
 
-### 自動調整相機參數
+### 畫面與相機設定（B0397）
 
-1. 把 ChArUco 板或有紋理的物體放在拍攝距離（object 約 0.5–1 m）、畫面中央的框內，兩台都要看得到；拍攝期間不要移動。
-2. 按「自動調整」，約 1–2 分鐘。兩台相機各自調整：
-   - gain：亮度 100–150、過曝 < 1% 中最小的值（gain 越小雜訊越少）；
-   - 對焦：清晰度最高的值（粗掃 0–1023，再在最佳值附近細掃）。
-3. 看每台的結果與警告；沒問題就按「儲存」（二次確認），寫入 `config/pi.yaml` 的 `profiles.<設定檔>.cameras`。
-   之後程式啟動時都用這組值，不會自動再調。
-4. **對焦改變後，相機內參要重新標定**（P2）。
+- 串流是 4 格 2×2：上排 RX0、RX1，下排 RX2、RX3。每格依「顯示旋轉」轉正（只影響畫面，存檔的影像不轉）。
+  - 相機設定區每格一個旋轉選單（0 / 90 / 180 / 270），選了立刻套用；按「儲存」寫入 `config/pi.yaml` 的 `quadcam.display_rotation`。
+  - 4 合 1 畫面中哪一格是哪個 RX 寫在 `quadcam.tiles`；要改時先關掉 pi_rig，用 `tools/b0397_preview.py` 的單顆畫面確認。
+- **4 顆共用**一組曝光時間、類比增益與白平衡（HAT 的限制）：
+  - 曝光時間（µs）決定動態模糊，移動拍攝時要短（預設 10000）。上限是影格時間（100000 µs）。
+  - 增益 1–16；越高越亮，雜訊也越多。
+  - 白平衡：「自動」會一直調整；「鎖定」固定在目前的值（拍攝中顏色不會漂移）。
+- **對焦是手動轉鏡頭**：表格顯示每格的清晰度（中央一半區域，越大越清楚）與最高值，轉到接近最高值時停住；
+  換一顆前按「清除最高值」。清晰度和畫面內容有關，不同格的數值不能直接比較。
+  - 程式讀不到鏡頭的位置：**標定後鏡頭不能再轉**（建議用膠帶固定），轉了就要重新標定。
 
-也可以在網頁上手動調整每台的對焦與 gain，再按「儲存」。
+### 自動調整（增益與白平衡）
+
+1. 畫面放有紋理的東西，照明調成拍攝時的狀態；先設好曝光時間。
+2. 按「自動調整」，約 30 秒：
+   - 白平衡：自動 2 秒後鎖定。
+   - 增益：依序試 1、1.5、2、3、4、6、8、12、16，取「4 格亮度的中位數 100–150、過曝最多的一格 < 1%」中最小的增益。
+3. 看結果與警告；沒問題就按「儲存」（二次確認），寫入 `config/pi.yaml` 的 `profiles.<設定檔>.controls`
+   （曝光、增益、白平衡）與 `quadcam.display_rotation`。之後程式啟動時都用這組值。
+
+也可以手動設定曝光與增益，再按「儲存」。
 
 ### 拍照
 
@@ -189,7 +211,7 @@ python3 -m tools.b0397_bench --configs full --encoders none --fps-list 8 --expos
 
 | 檔案 | 內容 |
 |------|------|
-| `config/pi.yaml` | 相機（by-path）、解析度、控制項、對焦設定檔與每台相機的值、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`：觸發後收幾張、時間差上限、對焦檢查）、供電（`power`：電壓不足幾組就停止）、標定板檔名與相機間距實測值、錄影（`record`：片段長度、佇列、fsync 間隔、錄影中預覽 fps、檢查間隔、緩衝時間的容許差） |
+| `config/pi.yaml` | B0397（`quadcam`：感光元件模式、影格時間、JPEG 品質、4 格對應的 RX、顯示旋轉、固定的控制項）、設定檔（`profiles.<p>.controls`：曝光、增益、白平衡）、儲存位置（`storage`）、網頁、自動調整的參數、標定板檔名與相機間距實測值；USB 相機的段落（`cameras`、`stream`、`controls`、`capture`、`record`）在 P5b–P5d 改寫前保留 |
 | `config/board.yaml` | ChArUco 標定板（複製原資料夾） |
 | `config/calib.yaml` | 標定門檻（原資料夾 `params.yaml` 的 `calib` 段，數值不變） |
 | `config/rig.yaml` | 標定結果（網頁「寫入 rig.yaml」更新；第一版複製原資料夾，對焦 150 時的標定）；`config/rig_history/` 是寫入前的備份 |
@@ -205,7 +227,7 @@ ruff check .
 python -m pytest
 ```
 
-測試使用假相機，不需要實際相機與 Pi。
+測試使用假相機（B0397 用假的 picamera2），不需要實際相機與 Pi。
 
 ## 程式來源
 
@@ -213,7 +235,8 @@ python -m pytest
 |------|------|
 | `pi_rig/cameras.py` | 原資料夾 `common/pi_common.py`（Camera、v4l2_set / v4l2_get、decode_reduced、sharpness、is_valid_jpeg） |
 | `pi_rig/config.py` | 原資料夾 `common/pi_common.py`（wanted_controls、write_profile_camera_controls） |
-| `pi_rig/tuning.py` | 原資料夾 `common/pi_common.py`（software_autofocus）；gain 的規則來自原資料夾 `S1/README.md` 第 4 步 |
+| `pi_rig/quadcam.py` | 自行撰寫；picamera2（create_video_configuration、post_callback、JpegEncoder、Output；時間戳的算法依其原始碼 `Encoder._timestamp`）、Arducam CamArray 文件（HAT 模式切換）；啟動重試同 `tools/b0397_lib.py` |
+| `pi_rig/tuning.py` | gain 的規則來自原資料夾 `S1/README.md` 第 4 步（P5a 改成類比增益、4 格合成；USB 的對焦掃描已刪除） |
 | `pi_rig/system.py` | 原資料夾 `common/pi_common.py`（get_throttled、read_temp_c、read_mem_used_mb） |
 | `pi_rig/calib.py` | 原資料夾 `common/pi_calib.py`（偵測、內參、外參、每組建議、分布圖、寫入 rig.yaml；計算方式不變，測試對照原版）與 `common/pi_common.py`（BoardCounter） |
 | `pi_rig/photo.py` | 原資料夾 `common/pi_common.py`（pick_synchronized；只改 lambda 的變數綁定，測試對照原版結果相同）與 `S5/capture_rig.py`（拍一組、待重拍判斷、session 檔案格式） |

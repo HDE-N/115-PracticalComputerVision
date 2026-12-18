@@ -4,12 +4,35 @@
 
 ## [未發布]
 
+### 新增（P5a：串流與相機設定改用 B0397，2026-12-18；待驗收）
+- `pi_rig/quadcam.py`（新）：`QuadCamera`，picamera2 取 4 合 1 畫面（4056×3040 12-bit、影格時間 100 ms、實際 5 fps）、
+  JpegEncoder 品質 90；啟動沒有影格就重試、執行中沒有影格就重新啟動；每張的感光元件時間與 metadata 對應；
+  `set_controls` / `readback` / `wait_controls`（等 metadata 顯示新值）。純函式 `tile_rect`、`split_tiles`、`rotate` 等。
+- `config.py`：`quadcam` 區塊的預設值與檢查、`quad_controls`、`write_yaml_value`（寫入一行 `鍵: {…}`，保留註解，讀回驗證）。
+- `pi.yaml`：`quadcam` 區塊、`profiles.object.controls`（曝光 10000 µs、增益 4.0）、`tuning` 改成類比增益與白平衡、
+  `web.preview_fps` 5。
+- `tuning.py`：`QuadTuner`（白平衡自動 2 秒後固定 → 掃類比增益 → 4 格合成：亮度取中位數、過曝取最大）；刪 USB 的對焦掃描。
+- `stream.py`：`compose_quad`（4 格排成 2×2、每格顯示旋轉、標清晰度與最高值），取代 `compose_preview`。
+- `app.py`：`/api/quad/control`、`/api/quad/awb`、`/api/quad/rotation`、`/api/quad/peaks/reset`；`/api/profile`、
+  `/api/tune`、`/api/save` 改成 B0397（儲存寫 `profiles.<設定檔>.controls` 與 `quadcam.display_rotation`）；刪 `/api/control`。
+  拍照、標定、錄影改寫前（P5b–P5d）只能用 USB 相機（`legacy_cams`，單元測試用），Pi 上回覆「尚未改成 B0397」。
+- 網頁：相機設定改成曝光、增益、白平衡、每格旋轉與清晰度表；自動調整的結果表；拍照、標定、錄影停用並顯示說明。
+- 測試：`test_quadcam.py`（新，假的 picamera2）、`FakeQuad`；`test_tuning`、`test_stream`、`test_config`、`test_app` 改寫。
+- 執行環境改成 Pi 的系統 Python（apt 安裝 Flask、OpenCV、PyYAML）；CLAUDE.md、README、requirements.txt 更新。
+
+### 計劃（P5：pi_rig 改用 B0397，2026-12-18；待使用者同意第 10.11 節）
+- PLAN.md 第 9.5 節：記錄使用者的決定（4 顆都用、方向不轉正、存 4 合 1 原始 JPEG、以 B0397 取代 USB 相機）。
+- PLAN.md 第 10 節（新）：P5 計劃。系統 Python 執行、`quadcam.py` 取代 `cameras.py`、4 格的串流與顯示旋轉、
+  共用的曝光 / 增益 / 白平衡、手動對焦的清晰度顯示、`quad.jpg` / `quad.mjpeg` 格式、4 顆標定（RX0 為原點）、
+  上下兩排時間差的量測、伺服器需要的修改、P5a–P5d 子階段與 7 項待決定。
+
 ### 修正（P4：bench 的 top 裁切位置，2026-12-18）
 - Pi 實測：輸出 4056×1520 時，影格 metadata 的 ScalerCrop 是置中的一塊 `(8, 776, 4056, 1520)`，不是整張感光元件；
   `top` 取它的上半，裁到畫面中間。
 - `b0397_bench.py`：改用 `camera_controls["ScalerCrop"]` 的最大值（picamera2 手冊），啟動前設定；結果多記
   `scaler_crop_max`、`scaler_crop_frame`。`b0397_preview.py` 放大的基準也改用它。
 - PLAN.md 9.3.1：記錄 bench 結果（實際 fps 是設定值的一半、mjpeg 不能用、全解析度最高約 5.9 fps）。
+  重跑後：手動曝光鎖得住、top 裁切正確；相機在支架上的位置與對焦回報。9.5 第 1、4 項的建議依結果更新。
 
 ### 修正（P4：B0397 工具在 Pi 上卡住，2026-12-18）
 - Pi 實測：fps 高時 HAT 啟動容易逾時（Camera frontend has timed out）；picamera2 不會自己重新啟動，
