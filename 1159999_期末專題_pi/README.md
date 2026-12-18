@@ -159,9 +159,15 @@ Arducam B0397（4 顆 IMX477 + Camarray HAT）用的獨立工具，和 pi_rig �
 ```bash
 conda deactivate
 cd 1159999_期末專題_pi
-python3 -m tools.b0397_preview                 # 即時預覽：筆電開 http://<Pi IP>:8001，Ctrl+C 結束
-python3 -m tools.b0397_bench                   # fps / 解析度測試：約 6 分鐘，結果在 /mnt/ssd/3dgs_capture/bench/
-python3 -m tools.b0397_bench --exposure-us 10000 --gain 2    # 加上手動曝光，檢查是否鎖住
+python3 -m tools.b0397_preview                 # 即時預覽（12-bit、8 fps）：筆電開 http://<Pi IP>:8001，Ctrl+C 結束
+# fps / 解析度測試，結果在 /mnt/ssd/3dgs_capture/bench/bench_<時間>/summary.md
+# ① 掃 fps：不存檔，找出 HAT 穩定的最高 fps（超過模式上限的 fps 會合併，約 23 項 × 14 秒，約 6 分鐘）
+python3 -m tools.b0397_bench --configs full,binned --encoders none --bit-depths 10,12 \
+    --fps-list 6,8,10,12,14,20,30 --duration 10
+# ② 測存檔：fps 用 ① 中重試 0、掉幀低的最高值（例：10）（4 × 2 項 × 約 18 秒，約 3 分鐘）
+python3 -m tools.b0397_bench --encoders jpeg,mjpeg --fps-list 10
+# 加上手動曝光，檢查是否鎖住
+python3 -m tools.b0397_bench --configs full --encoders none --fps-list 8 --exposure-us 10000 --gain 2
 ```
 
 **即時預覽（對焦）**：
@@ -171,8 +177,10 @@ python3 -m tools.b0397_bench --exposure-us 10000 --gain 2    # 加上手動曝�
 - 4 合 1 的格子位置：0 左上、1 右上、2 左下、3 右下；對應哪個 RX 座，用單顆畫面確認。
 
 **fps / 解析度測試**：
-- 4 種設定（full、top、half、binned）× 3 種編碼器（none、jpeg、mjpeg），每項 20 秒。
-- 每項記錄：感光元件 fps、掉幀、實際存檔 fps、每張大小、CPU、溫度、曝光與增益。
+- 4 種設定（full、top、half、binned）× 位元深度 × fps × 3 種編碼器（none、jpeg、mjpeg），每項 15 秒。
+- 每項記錄：感光元件 fps、掉幀、啟動重試次數、實際存檔 fps、每張大小、CPU、溫度、曝光與增益。
+- fps 高時 HAT 啟動容易逾時（Camera frontend has timed out）：工具會自動重新啟動，最多 3 次；
+  3 次都失敗會記錄錯誤，換下一項。
 - 結果在 `bench_<時間>/summary.md`（表格）、`results.json`、`samples/`（每項第一張）。
 - 只跑部分項目：`--configs full,top --encoders jpeg`。
 - 結束時 HAT 會改回 4 合 1。

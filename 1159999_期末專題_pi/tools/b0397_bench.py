@@ -1,23 +1,27 @@
-"""B0397 的 fps / 解析度測試（PLAN.md 第 9.3 節）：每種「設定 × 編碼器」錄 N 秒，量能拿到多少資料。
+"""B0397 的 fps / 解析度測試（PLAN.md 第 9.3 節）：每種「設定 × 位元深度 × fps × 編碼器」錄 N 秒，量能拿到多少資料。
 
 執行（Pi；picamera2 只裝在系統 Python，不在 conda 環境 rig）：
     conda deactivate
     cd 1159999_期末專題_pi
-    python3 -m tools.b0397_bench                                 # 4 種設定 × 3 種編碼器，每項 20 秒（約 6 分鐘）
-    python3 -m tools.b0397_bench --exposure-us 10000 --gain 2    # 加上手動曝光：檢查曝光與增益是否鎖住
+    python3 -m tools.b0397_bench          # 預設：4 種設定 × 12-bit × fps 8 與上限 × 3 種編碼器（約 8 分鐘）
+    # 只掃感光元件的 fps 上限（不存檔，約 6 分鐘）：
+    python3 -m tools.b0397_bench --configs full,binned --encoders none --bit-depths 10,12 \
+        --fps-list 6,8,10,12,14,20,30 --duration 10
+    # 加上手動曝光：檢查曝光與增益是否鎖住
+    python3 -m tools.b0397_bench --configs full,top --encoders none --exposure-us 10000 --gain 2
 
 設定（tools.b0397_lib.BENCH_CONFIGS；HAT 都是 4 合 1）：
   full    感光元件 4056×3040、輸出 4056×3040：4 格各 2028×1520
   top     感光元件 4056×3040、只取上排（ScalerCrop）輸出 4056×1520：RX0、RX1 各 2028×1520
   half    感光元件 4056×3040、ISP 縮小輸出 2028×1520：4 格各 1014×760
   binned  感光元件 2028×1520（2×2 合併）：4 格各 1014×760
-編碼器：none（不存檔，只量感光元件 fps 上限）、jpeg（picamera2 JpegEncoder，CPU）、mjpeg（MJPEGEncoder，硬體）。
+編碼器：none（不存檔，只量感光元件 fps）、jpeg（picamera2 JpegEncoder，CPU）、mjpeg（MJPEGEncoder，硬體）。
+fps：清單中的每個值（max = 該模式上限）以 FrameDurationLimits 固定；超過上限的改成上限。
 
-每項記錄：感光元件 fps 與估計掉幀（SensorTimestamp 間隔）、實際存檔 fps（pts 檔）、每張大小與 MB/s、
+每項記錄：感光元件 fps 與估計掉幀（SensorTimestamp 間隔）、啟動重試次數、實際存檔 fps（pts 檔）、每張大小與 MB/s、
 整機 CPU、最高溫度、電壓旗標、曝光與增益範圍（手動曝光時檢查是否鎖住）、第一張的樣張。
-影格速率設為該感光元件模式的上限（FrameDurationLimits 固定），自動曝光時曝光時間受影格時間限制。
 
-結果：<out>/bench_<時間>/results.json、summary.md、samples/<設定>_<編碼>.jpg；錄下的影片量完就刪（--keep-video 保留）。
+結果：<out>/bench_<時間>/results.json、summary.md、samples/<項目>.jpg；錄下的影片量完就刪（--keep-video 保留）。
 寫入位置要在 SSD 上（量的是實際存檔的速度）。
 
 程式來源：
@@ -26,6 +30,11 @@
      ScalerCrop、AeEnable、ExposureTime、AnalogueGain）；i2c-tools 的 i2cset；Arducam CamArray 文件（模式切換）
   ② pi_rig.system（run_cmd、get_throttled、read_temp_c）
   ③ 自行撰寫：run_one、SystemSampler、結果整理（統計在 tools.b0397_lib）
+
+P4（2026-12-18 Pi 實測後修改）：
+  - fps 高時 HAT 啟動容易逾時，picamera2 不會自己重新啟動，所以改成沒有影格就重新啟動（lib.start_with_retry）。
+  - ScalerCrop 改從 post_callback 的 metadata 取，不再呼叫會等待影格的 capture_metadata。
+  - 加 --bit-depths、--fps-list，可以一次掃多個位元深度與 fps。
 """
 
 from __future__ import annotations
@@ -86,18 +95,20 @@ def first_jpeg(path: Path, limit: int = 64 * 1024 * 1024) -> bytes | None:
     return data[s:e + 2] if s >= 0 and e >= 0 else None
 
 
-def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, encoder: str, args: argparse.Namespace,
-            out_dir: Path, sensor_modes: list[dict[str, Any]]) -> dict[str, Any]:
-    tag = f"{cfg.name}_{encoder}"
-    res: dict[str, Any] = {"config": cfg.name, "desc": cfg.desc, "encoder": encoder, "sensor": list(cfg.sensor),
-                           "main": list(cfg.main), "tile_size": list(cfg.tile_size()), "error": None}
-    fps_max = mode_fps(sensor_modes, cfg.sensor, args.bit_depth)
-    fps = min(fps_max, args.fps) if (fps_max and args.fps) else (fps_max or args.fps)
-    res["mode_fps_max"], res["requested_fps"] = fps_max, fps
+def run_tag(cfg: lib.BenchConfig, bit_depth: int, fps: float | None, encoder: str) -> str:
+    return f"{cfg.name}_{bit_depth}b_{'free' if fps is None else f'{fps:g}'}fps_{encoder}"
+
+
+def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, bit_depth: int, fps: float | None,
+            fps_max: float | None, encoder: str, args: argparse.Namespace, out_dir: Path) -> dict[str, Any]:
+    tag = run_tag(cfg, bit_depth, fps, encoder)
+    res: dict[str, Any] = {"tag": tag, "config": cfg.name, "desc": cfg.desc, "bit_depth": bit_depth,
+                           "encoder": encoder, "sensor": list(cfg.sensor), "main": list(cfg.main),
+                           "tile_size": list(cfg.tile_size()), "mode_fps_max": fps_max, "requested_fps": fps,
+                           "retries": None, "error": None}
     controls: dict[str, Any] = {}
     if fps:
-        frame_us = round(1e6 / fps)
-        controls["FrameDurationLimits"] = (frame_us, frame_us)
+        controls["FrameDurationLimits"] = (lib.frame_duration_us(fps),) * 2
     if args.exposure_us is not None:
         controls.update({"AeEnable": False, "ExposureTime": int(args.exposure_us),
                          "AnalogueGain": float(args.gain if args.gain is not None else 1.0)})
@@ -105,22 +116,21 @@ def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, encoder: st
 
     meta: list[tuple[int, Any, Any]] = []
     collecting = threading.Event()
+    first_frame = threading.Event()
+    first_md: dict[str, Any] = {}
 
     def on_request(req: Any) -> None:
+        md = req.get_metadata()
+        if not first_frame.is_set():
+            first_md.clear()
+            first_md.update(md)
+            first_frame.set()
         if collecting.is_set():
-            md = req.get_metadata()
             meta.append((md.get("SensorTimestamp"), md.get("ExposureTime"), md.get("AnalogueGain")))
 
     video, pts = out_dir / f"{tag}.mjpeg", out_dir / f"{tag}.pts"
-    sampler = SystemSampler()
-    started = False
-    try:
-        config = picam2.create_video_configuration(
-            main={"size": cfg.main, "format": "YUV420"},
-            sensor={"output_size": cfg.sensor, "bit_depth": args.bit_depth},
-            buffer_count=args.buffers, controls=controls)
-        picam2.configure(config)
-        picam2.post_callback = on_request
+
+    def start() -> None:
         if encoder == "none":
             picam2.start()
         elif encoder == "jpeg":
@@ -128,9 +138,26 @@ def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, encoder: st
         else:
             picam2.start_recording(mods["MJPEGEncoder"](), mods["FileOutput"](str(video), pts=str(pts)),
                                    quality=mods["Quality"].VERY_HIGH)
+
+    def stop() -> None:
+        if encoder == "none":
+            picam2.stop()
+        else:
+            picam2.stop_recording()
+
+    sampler = SystemSampler()
+    started = False
+    try:
+        config = picam2.create_video_configuration(
+            main={"size": cfg.main, "format": "YUV420"},
+            sensor={"output_size": cfg.sensor, "bit_depth": bit_depth},
+            buffer_count=args.buffers, controls=controls)
+        picam2.configure(config)
+        picam2.post_callback = on_request
+        res["retries"] = lib.start_with_retry(start, stop, first_frame, tries=args.start_tries)
         started = True
-        full = picam2.capture_metadata().get("ScalerCrop")
-        if (crop := lib.crop_for(cfg, tuple(int(v) for v in full))) is not None:
+        full = first_md.get("ScalerCrop")
+        if full and (crop := lib.crop_for(cfg, tuple(int(v) for v in full))) is not None:
             picam2.set_controls({"ScalerCrop": crop})
             res["scaler_crop"] = list(crop)
         time.sleep(args.warmup)
@@ -147,10 +174,7 @@ def run_one(picam2: Any, mods: dict[str, Any], cfg: lib.BenchConfig, encoder: st
             sampler.stop()
         if started:
             try:
-                if encoder == "none":
-                    picam2.stop()
-                else:
-                    picam2.stop_recording()
+                stop()
             except Exception as e:
                 res["error"] = (res["error"] or "") + f"；停止時 {type(e).__name__}: {e}"
         picam2.post_callback = None
@@ -191,10 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="B0397 的 fps / 解析度測試")
     p.add_argument("--configs", default=",".join(lib.BENCH_CONFIGS), help=f"可用：{','.join(lib.BENCH_CONFIGS)}")
     p.add_argument("--encoders", default=",".join(ENCODERS), help=f"可用：{','.join(ENCODERS)}")
-    p.add_argument("--duration", type=float, default=20.0, help="每項量測秒數（不含暖機）")
+    p.add_argument("--bit-depths", default="12", help="感光元件位元深度清單，例：10,12")
+    p.add_argument("--fps-list", default="8,max", help="fps 清單（max = 模式上限），例：6,8,10,12,max")
+    p.add_argument("--duration", type=float, default=15.0, help="每項量測秒數（不含暖機）")
     p.add_argument("--warmup", type=float, default=3.0, help="每項開始後先等幾秒（自動曝光穩定）")
-    p.add_argument("--bit-depth", type=int, default=10, choices=[8, 10, 12])
-    p.add_argument("--fps", type=float, default=None, help="影格速率上限（預設用感光元件模式的上限）")
+    p.add_argument("--start-tries", type=int, default=3, help="啟動後沒有影格時，最多啟動幾次")
     p.add_argument("--quality", type=int, default=90, help="jpeg 編碼器的品質（q）")
     p.add_argument("--buffers", type=int, default=4, help="緩衝區數（全解析度 4 張約 74 MB）")
     p.add_argument("--exposure-us", type=int, default=None, help="手動曝光時間（µs）；不給就用自動曝光")
@@ -213,6 +238,8 @@ def main(argv: list[str] | None = None) -> None:
     encoders = [e for e in args.encoders.split(",") if e]
     if bad := [e for e in encoders if e not in ENCODERS]:
         raise SystemExit(f"不支援的編碼器：{bad}")
+    bit_depths = [int(b) for b in args.bit_depths.split(",") if b]
+    fps_req = lib.parse_fps_list(args.fps_list)
     root = Path(args.out)
     check_out_root(root, args.allow_sd)
     try:  # picamera2 只在 Pi 的系統 Python 有；放在這裡，伺服器的單元測試才能匯入本模組
@@ -237,19 +264,21 @@ def main(argv: list[str] | None = None) -> None:
                 "args": vars(args),
                 "sensor_modes": [{"size": list(m["size"]), "bit_depth": m.get("bit_depth"), "fps": m.get("fps")}
                                  for m in sensor_modes]}
-        total = len(configs) * len(encoders)
-        for i, cfg in enumerate(configs):
-            for j, enc in enumerate(encoders):
-                k = i * len(encoders) + j + 1
-                print(f"[{k}/{total}] {cfg.name}（{cfg.desc}）× {enc} …", flush=True)
-                r = run_one(picam2, mods, cfg, enc, args, out_dir, sensor_modes)
-                fr = r.get("frames") or {}
-                print(f"    感光元件 {fr.get('fps')} fps、掉幀 {fr.get('dropped_pct')}%、"
-                      f"存檔 {r.get('saved_fps')} fps、每張 {r.get('bytes_per_frame_mb')} MB、"
-                      f"CPU {r.get('cpu')}、錯誤 {r.get('error')}", flush=True)
-                results.append(r)
-                (out_dir / "results.json").write_text(
-                    json.dumps({"info": info, "results": results}, ensure_ascii=False, indent=1))
+        plan = []
+        for cfg in configs:
+            for bd in bit_depths:
+                fmax = mode_fps(sensor_modes, cfg.sensor, bd)
+                plan += [(cfg, bd, fps, fmax, enc) for fps in lib.fps_plan(fps_req, fmax) for enc in encoders]
+        for k, (cfg, bd, fps, fmax, enc) in enumerate(plan, 1):
+            print(f"[{k}/{len(plan)}] {run_tag(cfg, bd, fps, enc)}（{cfg.desc}）…", flush=True)
+            r = run_one(picam2, mods, cfg, bd, fps, fmax, enc, args, out_dir)
+            fr = r.get("frames") or {}
+            print(f"    感光元件 {fr.get('fps')} fps、掉幀 {fr.get('dropped_pct')}%、重試 {r.get('retries')}、"
+                  f"存檔 {r.get('saved_fps')} fps、每張 {r.get('bytes_per_frame_mb')} MB、"
+                  f"CPU {r.get('cpu')}、錯誤 {r.get('error')}", flush=True)
+            results.append(r)
+            (out_dir / "results.json").write_text(
+                json.dumps({"info": info, "results": results}, ensure_ascii=False, indent=1))
     finally:
         picam2.close()
         run_cmd(lib.i2cset_args(lib.hat_mode_value("all"), args.i2c_bus))

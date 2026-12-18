@@ -14,12 +14,17 @@
   ② 清晰度用中央一半區域的 Laplacian 變異數，同 pi_rig.cameras.sharpness
      （核心同 cv2.Laplacian ksize=1，只取內部像素）；
      過曝門檻 250 同 pi_rig.cameras.image_stats
-  ③ 自行撰寫：tile_rects、tile_stats、zoom_crop、BenchConfig、frame_stats、cpu_percent、markdown_table
+  ③ 自行撰寫：tile_rects、tile_stats、zoom_crop、BenchConfig、fps_plan、frame_stats、cpu_percent、markdown_table
+
+P4（2026-12-18）：加 parse_fps_list、fps_plan、frame_duration_us、start_with_retry
+  （Pi 實測：fps 高時 HAT 啟動容易逾時，要重試、要掃 fps）；
+  Markdown 表加位元、要求 fps、重試次數。
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -136,6 +141,55 @@ BENCH_CONFIGS: dict[str, BenchConfig] = {c.name: c for c in [
 ]}
 
 
+def parse_fps_list(text: str) -> list[float | None]:
+    """'8,10,max' → [8.0, 10.0, None]；None = 該感光元件模式的上限。"""
+    out: list[float | None] = []
+    for tok in (t.strip().lower() for t in text.split(",")):
+        if not tok:
+            continue
+        if tok == "max":
+            out.append(None)
+            continue
+        v = float(tok)
+        if v <= 0:
+            raise ValueError(f"fps 要大於 0：{tok}")
+        out.append(v)
+    if not out:
+        raise ValueError("fps 清單是空的")
+    return out
+
+
+def fps_plan(requested: Sequence[float | None], mode_max: float | None) -> list[float | None]:
+    """要測的 fps：超過模式上限的改成上限，重複的去掉；回傳 None 表示不限制（模式上限也不知道時）。"""
+    out: list[float | None] = []
+    for r in requested:
+        v = mode_max if r is None else (min(r, mode_max) if mode_max else r)
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def frame_duration_us(fps: float) -> int:
+    return round(1e6 / fps)
+
+
+def start_with_retry(start: Callable[[], None], stop: Callable[[], None], first_frame: threading.Event,
+                     tries: int = 3, wait_s: float = 3.0) -> int:
+    """啟動相機並等第一張影格；沒有影格就停止再啟動，回傳重試次數。
+
+    Pi 實測（2026-12-18）：fps 高時 HAT 在啟動時偶爾逾時（Camera frontend has timed out）。
+    rpicam 會自己重新啟動，picamera2 不會，會一直等不到影格，所以由這裡重試。
+    first_frame 由 post_callback 在收到影格時 set。
+    """
+    for attempt in range(tries):
+        first_frame.clear()
+        start()
+        if first_frame.wait(wait_s):
+            return attempt
+        stop()
+    raise RuntimeError(f"啟動 {tries} 次都沒有影格（Camera frontend timeout）；試試較低的 fps")
+
+
 def crop_for(config: BenchConfig, full: Rect) -> Rect | None:
     """測試設定的 ScalerCrop；不裁切回傳 None。"""
     if config.crop is None:
@@ -208,9 +262,9 @@ def is_locked(r: dict[str, float] | None, tol: float = 0.01) -> bool | None:
 
 def markdown_table(results: Sequence[dict[str, Any]]) -> str:
     """bench 結果 → Markdown 表（summary.md）。"""
-    head = ("| 設定 | 編碼 | 每格 | 感光元件 fps | 掉幀 % | 存檔 fps | 每張 MB | MB/s | CPU 平均 / 最高 % | 最高溫度 | "
-            "曝光 µs | 增益 | 錯誤 |")
-    rows = [head, "|" + "---|" * 13]
+    head = ("| 設定 | 位元 | 編碼 | 每格 | 要求 fps | 感光元件 fps | 掉幀 % | 重試 | 存檔 fps | 每張 MB | MB/s | "
+            "CPU 平均 / 最高 % | 最高溫度 | 曝光 µs | 增益 | 錯誤 |")
+    rows = [head, "|" + "---|" * 16]
 
     def f(v: Any, nd: int = 1) -> str:
         return "—" if v is None else (f"{v:.{nd}f}" if isinstance(v, float) else str(v))
@@ -218,8 +272,9 @@ def markdown_table(results: Sequence[dict[str, Any]]) -> str:
     for r in results:
         fr, cpu, exp, gain = r.get("frames") or {}, r.get("cpu") or {}, r.get("exposure_us"), r.get("gain")
         rows.append("| " + " | ".join([
-            r["config"], r["encoder"], "×".join(str(v) for v in r.get("tile_size", [])),
-            f(fr.get("fps")), f(fr.get("dropped_pct"), 2), f(r.get("saved_fps")),
+            r["config"], f(r.get("bit_depth")), r["encoder"], "×".join(str(v) for v in r.get("tile_size", [])),
+            f(r.get("requested_fps"), 2), f(fr.get("fps")), f(fr.get("dropped_pct"), 2), f(r.get("retries")),
+            f(r.get("saved_fps")),
             f(r.get("bytes_per_frame_mb"), 2), f(r.get("mb_per_s")),
             f"{f(cpu.get('mean'))} / {f(cpu.get('max'))}" if cpu else "—", f(r.get("temp_max_c")),
             f"{f(exp['min'], 0)}–{f(exp['max'], 0)}" if exp else "—",
