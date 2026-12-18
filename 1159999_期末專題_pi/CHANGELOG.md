@@ -4,6 +4,18 @@
 
 ## [未發布]
 
+### 修正（P4：B0397 工具在 Pi 上卡住，2026-12-18）
+- Pi 實測：fps 高時 HAT 啟動容易逾時（Camera frontend has timed out）；picamera2 不會自己重新啟動，
+  預覽工具在 `capture_metadata` 一直等，畫面卡住。rpicam-hello 實測限制 8 fps 時各模式都沒有逾時。
+- `tools/b0397_lib.py`：加 `start_with_retry`（3 秒沒有影格就停止再啟動，最多 3 次）、`parse_fps_list`、`fps_plan`、
+  `frame_duration_us`；Markdown 表加位元、要求 fps、重試次數。
+- `b0397_preview.py`：用 `start_with_retry`；畫面與 metadata 改在 post_callback 取得，不呼叫會等待影格的函式；
+  預設改成 12-bit、8 fps（`--fps`）。
+- `b0397_bench.py`：用 `start_with_retry`；加 `--bit-depths`（預設 12）、`--fps-list`（預設 `8,max`）、`--start-tries`；
+  每項記錄要求的 fps 與重試次數；每項預設 15 秒。
+- 測試：fps 清單、fps 計劃、重試（模擬啟動沒有影格）、新的表格欄位與預設值。
+- PLAN.md 9.1～9.3、README、CLAUDE.md 第 2 節同步。
+
 ### 新增（P4：B0397 評估工具，2026-12-18；待伺服器檢查與 Pi 實機執行）
 - `tools/`（新，和 pi_rig 網頁無關；系統 Python 執行，因為 picamera2 只在系統 Python）：
   - `b0397_preview.py`：即時預覽（埠 8001）。切換 4 合 1 / 單顆 RX0–RX3、1:1 放大，

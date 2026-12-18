@@ -12,12 +12,18 @@
 - 結束時 HAT 改回 4 合 1。HAT 要 4 個座都接相機才會輸出影像（Arducam 疑難排解；2026-12-18 實測）。
 
 程式來源：
-  ① picamera2（Picamera2、JpegEncoder、FileOutput、capture_request；串流輸出的寫法參考 picamera2 範例
+  ① picamera2（Picamera2、JpegEncoder、FileOutput、post_callback、make_array；串流輸出的寫法參考 picamera2 範例
      mjpeg_server.py 的 StreamingOutput，BSD 2-Clause）、Python 標準函式庫 http.server；i2c-tools 的 i2cset；
      Arducam CamArray 文件（模式切換）
   ② pi_rig.system（run_cmd、get_throttled、decode_throttled、read_temp_c）；
      單一串流規則與 multipart 格式同 pi_rig.stream
   ③ 自行撰寫：Previewer（切換畫面、放大、統計執行緒）、網頁
+
+P4（2026-12-18 Pi 實測後修改）：
+  - 第一次執行時，4056×3040 10-bit 一啟動就逾時，picamera2 不會自己重新啟動，程式卡住。
+  - 改成啟動後 3 秒沒有影格就重新啟動，最多 3 次（lib.start_with_retry）。
+  - 畫面與 metadata 改在 post_callback 取得，不再呼叫會等待影格的 capture_metadata / capture_request。
+  - 預設改成 12-bit、8 fps（rpicam-hello 實測：8 fps 時各模式都沒有逾時）。
 """
 
 from __future__ import annotations
@@ -80,25 +86,49 @@ class Previewer:
         self.state: dict[str, Any] = {}
         self.error = ""
         self.stream_seq = 0
+        self.retries = 0
+        # post_callback 收到影格時更新（不在其他執行緒呼叫會等待影格的函式，HAT 逾時時才不會卡住）
+        self.first_frame = threading.Event()
+        self.latest_md: dict[str, Any] = {}
+        self.latest_arr: Any = None
+        self._last_grab = 0.0
         self.picam2 = Picamera2()
+        controls = {"FrameDurationLimits": (lib.frame_duration_us(args.fps),) * 2} if args.fps else {}
         self.config = self.picam2.create_video_configuration(
             main={"size": self.size, "format": "YUV420"},
             sensor={"output_size": lib.parse_size(args.sensor), "bit_depth": args.bit_depth},
-            buffer_count=4)
+            buffer_count=4, controls=controls)
         self.picam2.configure(self.config)
+        self.picam2.post_callback = self._on_request
 
     # ---------------------------------------------------------------- 相機
+    def _on_request(self, req: Any) -> None:
+        """每張影格（相機執行緒）：記下 metadata；每 stats_every 秒複製一次畫面給統計執行緒。"""
+        self.latest_md = req.get_metadata()
+        self.first_frame.set()
+        now = time.monotonic()
+        if now - self._last_grab >= self.args.stats_every:
+            self._last_grab = now
+            try:
+                self.latest_arr = req.make_array("main")
+            except Exception as e:  # 不影響串流，顯示在網頁
+                self.error = f"取畫面失敗 {type(e).__name__}: {e}"
+
     def _set_hat(self, view: str) -> None:
         code, out = run_cmd(lib.i2cset_args(lib.hat_mode_value(view), self.args.i2c_bus))
         if code != 0:
             raise RuntimeError(f"i2cset 失敗：{out}")
 
     def _start(self) -> None:
-        self.picam2.start_recording(self._JpegEncoder(q=self.args.quality), self._FileOutput(self.buf))
+        def start() -> None:
+            self.picam2.start_recording(self._JpegEncoder(q=self.args.quality), self._FileOutput(self.buf))
+
+        self.latest_arr = None
+        self.retries = lib.start_with_retry(start, self.picam2.stop_recording, self.first_frame)
         self.running = True
         if self.full_crop is None:
             # 未放大時的 ScalerCrop（感光元件座標）；之後放大 / 取消放大都以它為準
-            crop = self.picam2.capture_metadata().get("ScalerCrop")
+            crop = self.latest_md.get("ScalerCrop")
             self.full_crop = tuple(int(v) for v in crop) if crop else None  # type: ignore[assignment]
 
     def _stop(self) -> None:
@@ -158,13 +188,9 @@ class Previewer:
         while not self.stop_evt.wait(self.args.stats_every):
             try:
                 with self.lock:
-                    if not self.running:
+                    arr, md = self.latest_arr, self.latest_md
+                    if not self.running or arr is None:
                         continue
-                    req = self.picam2.capture_request()
-                    try:
-                        arr, md = req.make_array("main"), req.get_metadata()
-                    finally:
-                        req.release()
                     layout = "quad" if self.view == "all" and self.zoom is None else "single"
                     w, h = self.size
                     tiles = lib.tile_stats(lib.y_plane(arr, w, h), lib.tile_rects(w, h, layout))
@@ -177,7 +203,7 @@ class Previewer:
                     thr = get_throttled()
                     self.state = {
                         "view": self.view, "zoom": self.zoom, "layout": layout, "tiles": tiles,
-                        "stream_fps": round(fps, 1) if fps is not None else None,
+                        "stream_fps": round(fps, 1) if fps is not None else None, "retries": self.retries,
                         "exposure_us": md.get("ExposureTime"), "gain": round(md.get("AnalogueGain", 0.0), 2),
                         "lux": round(md.get("Lux", 0.0), 1), "colour_temp": md.get("ColourTemperature"),
                         "temp_c": read_temp_c(), "throttled": None if thr is None else hex(thr),
@@ -235,7 +261,7 @@ async function tick(){
  try{const r=await fetch('/api/state');const j=await r.json();st=j.state||{};
   document.getElementById('err').textContent=j.error||'';
   document.getElementById('info').textContent=st.time?
-   `${st.time}　串流 ${st.stream_fps} fps　曝光 ${st.exposure_us} µs　`+
+   `${st.time}　串流 ${st.stream_fps} fps（啟動重試 ${st.retries}）　曝光 ${st.exposure_us} µs　`+
    `增益 ${st.gain}　Lux ${st.lux}　色溫 ${st.colour_temp} K　溫度 ${st.temp_c} °C　電壓旗標 ${st.throttled} `+
    `${(st.throttled_text||[]).join('、')}`:'等待中…';
   const t=document.getElementById('tbl');
@@ -329,7 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8001, help="網頁埠（pi_rig 用 8000）")
     p.add_argument("--size", default="1440x1080", help="串流大小（4:3）")
     p.add_argument("--sensor", default="4056x3040", help="感光元件模式（4 合 1 時 = 合成畫面大小）")
-    p.add_argument("--bit-depth", type=int, default=10, choices=[8, 10, 12])
+    p.add_argument("--bit-depth", type=int, default=12, choices=[8, 10, 12])
+    p.add_argument("--fps", type=float, default=8.0,
+                   help="影格速率（Pi 實測：fps 高時 HAT 啟動容易逾時；對焦用 8 就夠）；0 = 不限制")
     p.add_argument("--quality", type=int, default=80, help="串流 JPEG 品質")
     p.add_argument("--view", default="all", choices=list(lib.HAT_MODES), help="啟動時的畫面")
     p.add_argument("--stats-every", type=float, default=0.5, help="清晰度統計的間隔（秒）")

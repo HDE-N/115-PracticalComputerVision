@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import cv2
 import numpy as np
 import pytest
@@ -135,24 +137,67 @@ def test_value_range_and_lock() -> None:
 
 
 def test_markdown_table() -> None:
-    rows = [{"config": "full", "encoder": "jpeg", "tile_size": [2028, 1520],
-             "frames": {"fps": 13.9, "dropped_pct": 0.0}, "saved_fps": 9.5, "bytes_per_frame_mb": 1.8,
-             "mb_per_s": 17.1, "cpu": {"mean": 80.0, "max": 95.0}, "temp_max_c": 70.0,
+    rows = [{"config": "full", "bit_depth": 12, "encoder": "jpeg", "tile_size": [2028, 1520], "requested_fps": 8.0,
+             "frames": {"fps": 8.0, "dropped_pct": 0.0}, "retries": 1, "saved_fps": 7.9, "bytes_per_frame_mb": 1.8,
+             "mb_per_s": 14.2, "cpu": {"mean": 80.0, "max": 95.0}, "temp_max_c": 70.0,
              "exposure_us": {"min": 10000.0, "max": 10000.0}, "gain": {"min": 2.0, "max": 2.0}, "error": None},
             {"config": "top", "encoder": "mjpeg", "tile_size": [2028, 1520], "frames": {},
              "error": "RuntimeError: x|y"}]
     md = lib.markdown_table(rows)
     lines = md.strip().splitlines()
-    assert len(lines) == 4 and all(line.count("|") == 14 for line in lines)
-    assert "2028×1520" in lines[2] and "RuntimeError: x/y" in lines[3]
+    assert len(lines) == 4 and all(line.count("|") == 17 for line in lines)
+    assert "| full | 12 | jpeg | 2028×1520 | 8.00 | 8.0 | 0.00 | 1 |" in lines[2]
+    assert "RuntimeError: x/y" in lines[3]
+
+
+def test_parse_fps_list_and_plan() -> None:
+    assert lib.parse_fps_list("8, 10,max,") == [8.0, 10.0, None]
+    for bad in ("", "0", "-5", "abc"):
+        with pytest.raises(ValueError):
+            lib.parse_fps_list(bad)
+    # 超過模式上限 → 改成上限；重複的去掉；max → 上限
+    assert lib.fps_plan([8.0, 12.0, 20.0, None], 11.72) == [8.0, 11.72]
+    assert lib.fps_plan([8.0, None], None) == [8.0, None]     # 不知道上限：照要求，max = 不限制
+    assert lib.frame_duration_us(8) == 125000 and lib.frame_duration_us(11.72) == 85324
+
+
+class _FakeCam:
+    """模擬 HAT 啟動逾時：前 n_bad 次啟動沒有影格。"""
+
+    def __init__(self, n_bad: int, evt: threading.Event) -> None:
+        self.n_bad, self.evt, self.starts, self.stops = n_bad, evt, 0, 0
+
+    def start(self) -> None:
+        self.starts += 1
+        if self.starts > self.n_bad:
+            self.evt.set()          # 相當於 post_callback 收到第一張影格
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+def test_start_with_retry() -> None:
+    evt = threading.Event()
+    cam = _FakeCam(0, evt)
+    assert lib.start_with_retry(cam.start, cam.stop, evt, wait_s=0.01) == 0 and (cam.starts, cam.stops) == (1, 0)
+    evt = threading.Event()
+    cam = _FakeCam(2, evt)
+    assert lib.start_with_retry(cam.start, cam.stop, evt, wait_s=0.01) == 2 and (cam.starts, cam.stops) == (3, 2)
+    evt = threading.Event()
+    evt.set()                       # 上一次留下的 set 要被清掉，否則沒有影格也會當成成功
+    cam = _FakeCam(5, evt)
+    with pytest.raises(RuntimeError, match="啟動 3 次"):
+        lib.start_with_retry(cam.start, cam.stop, evt, tries=3, wait_s=0.01)
+    assert (cam.starts, cam.stops) == (3, 3)
 
 
 def test_tools_import_and_defaults() -> None:
     """伺服器沒有 picamera2：兩支工具照樣能匯入，參數預設值正確（picamera2 只在執行時才匯入）。"""
     a = b0397_preview.build_parser().parse_args([])
-    assert (a.port, a.size, a.sensor, a.bit_depth, a.view) == (8001, "1440x1080", "4056x3040", 10, "all")
+    assert (a.port, a.size, a.sensor, a.bit_depth, a.fps, a.view) == (8001, "1440x1080", "4056x3040", 12, 8.0, "all")
     b = b0397_bench.build_parser().parse_args([])
     assert b.configs.split(",") == list(lib.BENCH_CONFIGS) and b.encoders.split(",") == list(b0397_bench.ENCODERS)
+    assert (b.bit_depths, b.fps_list, b.start_tries) == ("12", "8,max", 3)
     assert b.exposure_us is None and b.out == "/mnt/ssd/3dgs_capture/bench"
 
 
@@ -166,3 +211,7 @@ def test_bench_helpers(tmp_path) -> None:
     assert b0397_bench.first_jpeg(p) == b"\xff\xd8AAA\xff\xd9"
     with pytest.raises(SystemExit):
         b0397_bench.check_out_root(tmp_path / "missing", allow_sd=True)
+    full = lib.BENCH_CONFIGS["full"]
+    assert b0397_bench.run_tag(full, 12, 8.0, "jpeg") == "full_12b_8fps_jpeg"
+    assert b0397_bench.run_tag(full, 10, 11.72, "none") == "full_10b_11.72fps_none"
+    assert b0397_bench.run_tag(full, 10, None, "none") == "full_10b_freefps_none"
