@@ -4,6 +4,19 @@
 
 ## [未發布]
 
+### 新增（M9a：讀取 B0397 四鏡頭相機的照片，2026-12-18，驗收通過 2026-12-18：695 單元測試、parity 20、p5b_test ingest / preprocess）
+- 細節計劃 PLAN.md 第 5.23 節（使用者：「都照建議」）。USB 相機的 session 輸出、檢查與門檻不變。
+- ingest：`session.json` 有 `format_version: 2` 時讀 B0397 的照片 session（每組一個 4 合 1 的 `quad.jpg`）。
+  - `manifest.csv` 每組 4 列，多一欄 `crop`；`groups.csv` 多 Pi 讀回的 `exposure_us, analogue_gain, colour_gains`（只記錄）。
+  - 不做「時間差比例」與「對焦讀回與標定相同」；新增必要條件「4 格的位置（session.json 的 rect）」。
+  - 標定要有 4 顆、解析度 = 格才算（同 sfm），目前只警告、sfm 讓 COLMAP 自行估內參。
+  - 縮圖總覽的 4 格依 `display_rotation` 轉正。stats 有 `camera`、`quad`，`image_size` = 格的大小。
+- preprocess：B0397 的每組切成 4 格量測（規則與門檻不變），保留的格重新壓成 JPEG（品質 100、4:4:4）寫成
+  `images/cam<i>/<組>.jpg`（不轉正），stats 的 `tile_jpeg` 記錄與原圖切格的 PSNR。sfm 以後不用改。
+- 新模組 `core/quad.py`；`core/capture.py` 拆出 `measure_gray`（算法不變）。
+- 文件：docs/steps/ingest.md、docs/steps/preprocess.md「B0397」、docs/data_contracts.md 第 22 節。
+- `configs/scenes/p5b_test.yaml`：驗收用（Pi P5b 驗收時拍的 6 組），驗收後可刪。
+
 ### 新增（M7e：網頁走動模式，2026-12-16，驗收通過 2026-12-18：675 單元測試、parity 20、gpu 16、table_001 物體模式不變、教室模式瀏覽器確認；手機與 room_001 待補）
 - 細節計劃 PLAN.md 第 5.22 節（使用者：「同意，都照建議」）。物品場景的網頁、網頁設定 json 與 .splat 不變；門檻不變。
 - 教室場景（`type: room`）的網頁（`web/index.html`）：

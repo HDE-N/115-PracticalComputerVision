@@ -55,6 +55,22 @@ stats.json 的鍵：
 | 保留比例 | ≥ `min_keep_ratio` | |
 | 過曝的影像、過暗的影像 | 0 張 | 是 |
 
+### B0397 四鏡頭相機（M9a，2026-12-18；PLAN.md 第 5.23 節）
+
+ingest 的 `stats.json` 有 `camera: "B0397"` 時，每組的 4 張影像都在同一個 `quad.jpg`（manifest 的 `crop` 是各格的位置）：
+1. 量測：每組灰階解碼 `quad.jpg` 一次，依 `crop` 切成 4 格，每格的清晰度、平均亮度、過曝比例算法同 USB（每格當成一台相機）。
+   判定規則與門檻不變。
+2. 輸出（決定 1、2）：保留的組彩色解碼一次、切格，重新壓成 JPEG（品質 100、色彩不降取樣 4:4:4；
+   OpenCV `IMWRITE_JPEG_QUALITY`、`IMWRITE_JPEG_SAMPLING_FACTOR_444`），寫成 `images/cam<i>/<組>.jpg`（新檔，不是硬連結）。
+   - 不能無損裁切原 JPEG：寬 2028 不是 16 的倍數，右邊兩格的起點不在 JPEG 區塊邊界上。
+   - 格不轉正（方向交給標定與 sfm；`display_rotation` 只給人看）。
+   - 每張寫完後解碼，和原圖切出的格比 PSNR（只記錄）。
+   - 檔名、`images.csv`、`frames.csv`、`groups.csv` 的格式同 USB，sfm 以後的步驟不用改。
+3. 解碼與編碼用 CPU（OpenCV）：照片每組只有 1 張（組數少），與 USB 照片模式相同；4:4:4 取樣只有 OpenCV 的編碼器能設定。
+
+stats.json 另有：`camera: "B0397"`、`tile_jpeg{quality, sampling, source, n, psnr_db{min, mean}, total_mb}`
+（`psnr_db` 是重新壓縮後與原圖切格的 PSNR；完全相同時為 null）。
+
 ## 2. 錄影模式（M6a）
 
 ### 目的
@@ -139,6 +155,7 @@ stats.json 另有：
 ## 程式來源
 
 - 照片模式移植自原資料夾 `S7/preprocess.py`；量測在 `core/capture.py`，縮圖總覽在 `core/plots.py`，流程在 `steps/preprocess.py`。
+  B0397 的切格、重新壓縮與 PSNR 在 `core/quad.py`（M9a）。
 - 錄影模式：挑影格在 `core/video.py`（`select_frames`），GPU 量測在 `core/jpeg_gpu.py`，時間軸圖在 `core/plots.py`
   （`draw_timeline`），流程在 `steps/preprocess_video.py`；影像清單在 `core/image_table.py`。
 - 「Laplacian 變異數」清晰度指標：Pech-Pacheco et al., ICPR 2000。

@@ -9,6 +9,9 @@
   3. 同一組中模糊影像數 ≥ group_reject_bad 時整組剔除。
   4. 重複：與「上一個保留組」各相機縮圖的平均灰階絕對差 < dedupe_min_diff 時剔除。
   5. 曝光：過曝比例 > saturated_max_ratio、平均亮度 < dark_mean_min 只標記、不剔除。
+  - B0397（ingest stats 的 camera: "B0397"，M9a）：每組一個 quad.jpg，依 manifest 的 crop 切成 4 格，
+    每格當成一台相機量測、判定（規則與門檻不變）；保留的格重新壓成 JPEG（品質 100、4:4:4），
+    寫成 images/cam<i>/<組>.jpg（不轉正），記錄 PSNR。
 - 錄影模式（mode: video，M6a）：從錄影挑清晰的影格，見 steps/preprocess_video.py。
 
 兩種模式都輸出影像清單 images.csv（core/image_table.py，M6a）：下游依清單辨認影像，不從檔名推斷。
@@ -17,10 +20,12 @@
   ① NumPy（中位數、平均絕對差）；Python concurrent.futures.ThreadPoolExecutor（平行量測）
   ② 移植自原資料夾 S7/preprocess.py 的 main()（2026-12-12，判定、門檻、CSV 欄位與 stats 鍵不變）；
      core/capture.py（measure_image）、core/plots.py（draw_rejected_sheets）、core/images.py（imwrite）、
-     core/image_table.py（images.csv）、runtime（StepContext、load_csv、save_csv、link_or_copy、recorded_path）
+     core/image_table.py（images.csv）、core/quad.py（B0397 的切格量測、重新壓縮與 PSNR）、
+     runtime（StepContext、load_csv、save_csv、link_or_copy、recorded_path）
   ③ 自行撰寫（原資料夾撰寫）：以組為單位的判定流程、去重複、曝光旗標、輸出結構；
      M6a（2026-12-13）：拆成小函式（行為不變）、輸出 images.csv、依 mode 分到錄影模式；
-     M6d（2026-12-15）：多個 --input-run（多段錄影）交給 preprocess_video.run_video_sessions 合併
+     M6d（2026-12-15）：多個 --input-run（多段錄影）交給 preprocess_video.run_video_sessions 合併；
+     M9a（2026-12-18）：B0397 的照片（measure_quad_groups、write_quad_tiles；USB 的判定與輸出不變）
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from gs3d_pipeline.core.capture import measure_image
 from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, save_table
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.plots import draw_rejected_sheets
+from gs3d_pipeline.core.quad import MODEL, TILE_JPEG_QUALITY, TILE_JPEG_SAMPLING, measure_tiles, parse_rect, split_tiles
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import link_or_copy, load_csv, read_json, save_csv
@@ -93,6 +99,65 @@ def measure_groups(raw_dir: Path, groups: Mapping[str, Mapping[str, Any]], names
         for (g, c), r in zip(jobs, results, strict=True):
             rows[(g, c)] = r
     return rows
+
+
+def _quad_rects(frames: Mapping[int, Mapping[str, Any]], cams: Sequence[int]) -> dict[int, tuple[int, int, int, int]]:
+    return {c: parse_rect(frames[c]["crop"]) for c in cams}
+
+
+def measure_quad_groups(raw_dir: Path, groups: Mapping[str, Mapping[str, Any]], names: Sequence[str],
+                        cam_ids: Sequence[int], thumb_w: int) -> Rows:
+    """B0397（M9a）：每組灰階解碼 quad.jpg 一次，依 crop 切格後逐格量測（只量 ingest 判定正常的格）。"""
+    jobs: list[tuple[str, list[int]]] = []
+    for g in names:
+        fr = groups[g]["frames"]
+        cams = [c for c in cam_ids if c in fr and fr[c]["status"] == "ok"]
+        if cams:
+            jobs.append((g, cams))
+    rows: Rows = {}
+
+    def one(job: tuple[str, list[int]]) -> dict[int, dict[str, Any]]:
+        g, cams = job
+        fr = groups[g]["frames"]
+        return measure_tiles(raw_dir / fr[cams[0]]["file"], _quad_rects(fr, cams), thumb_w)
+
+    with ThreadPoolExecutor(max_workers=MEASURE_WORKERS) as ex:  # [引用] Python concurrent.futures
+        for (g, _cams), res in zip(jobs, ex.map(one, jobs), strict=True):
+            for c, r in res.items():
+                rows[(g, c)] = r
+    return rows
+
+
+def write_quad_tiles(ctx: StepContext, raw_dir: Path, groups: Mapping[str, Mapping[str, Any]], kept: Sequence[str],
+                     cam_ids: Sequence[int]) -> dict[str, Any]:
+    """B0397（M9a）：保留的組切格、重新壓成 JPEG（品質 100、4:4:4），寫成 images/cam<i>/<組>.jpg。
+
+    回傳 stats 的 tile_jpeg（品質、取樣、張數、與原圖切格的 PSNR、總大小）。
+    """
+    for c in cam_ids:
+        (ctx.run_dir / "images" / f"cam{c}").mkdir(parents=True, exist_ok=True)
+
+    def one(g: str) -> list[tuple[float | None, int]]:
+        fr = groups[g]["frames"]
+        path = raw_dir / fr[cam_ids[0]]["file"]
+        res = split_tiles(path.read_bytes(), _quad_rects(fr, cam_ids))
+        if res is None:
+            raise InputError(f"{ctx.paths.rel(path)} 無法解碼（量測時可以解碼，檔案可能被改動）")
+        out: list[tuple[float | None, int]] = []
+        for c, (data, psnr) in res.items():
+            (ctx.run_dir / "images" / f"cam{c}" / f"{g}.jpg").write_bytes(data)
+            out.append((psnr, len(data)))
+        return out
+
+    with ThreadPoolExecutor(max_workers=MEASURE_WORKERS) as ex:  # [引用] Python concurrent.futures
+        results = [x for res in ex.map(one, kept) for x in res]
+    psnrs = [p for p, _n in results if p is not None]
+    return {"quality": TILE_JPEG_QUALITY, "sampling": TILE_JPEG_SAMPLING,
+            "source": "quad.jpg 依 ingest manifest.csv 的 crop 切格（不轉正），重新壓成 JPEG",
+            "n": len(results),
+            "psnr_db": {"min": round(min(psnrs), 2) if psnrs else None,
+                        "mean": round(float(np.mean(psnrs)), 2) if psnrs else None},
+            "total_mb": round(sum(n for _p, n in results) / 1e6, 2)}
 
 
 def camera_medians(rows: Rows, cam_ids: Sequence[int]) -> dict[int, float]:
@@ -190,13 +255,16 @@ def run_photo(ctx: StepContext, P: PreprocessParams, up: Path, ingest_stats: Map
     log = ctx.log
     manifest = load_csv(up / "manifest.csv")
     cam_ids = [int(c) for c in ingest_stats["cameras"]]
-    log.info(f"影像來源：{ctx.paths.rel(raw_dir)}（{ingest_stats['n_groups']} 組、相機 {cam_ids}）")
+    quad = ingest_stats.get("camera") == MODEL          # B0397（M9a）：4 台相機在同一個 quad.jpg
+    log.info(f"影像來源：{ctx.paths.rel(raw_dir)}（{ingest_stats['n_groups']} 組、相機 {cam_ids}"
+             + (f"；{MODEL}：每組的 quad.jpg 切成 {len(cam_ids)} 格" if quad else "") + "）")
     groups = group_manifest(manifest)
     names = sorted(groups)
 
     # ---- 1. 逐張量測 ----
     with ctx.stage("量測清晰度與曝光"):
-        rows = measure_groups(raw_dir, groups, names, cam_ids, P.thumb_width)
+        measure = measure_quad_groups if quad else measure_groups
+        rows = measure(raw_dir, groups, names, cam_ids, P.thumb_width)
     med = camera_medians(rows, cam_ids)
     for c in cam_ids:
         log.info(f"cam{c} 清晰度中位數 {med[c]:.1f}（模糊門檻 {max(P.blur_abs_min, med[c] * P.blur_rel_ratio):.1f}）")
@@ -206,11 +274,15 @@ def run_photo(ctx: StepContext, P: PreprocessParams, up: Path, ingest_stats: Map
 
     # ---- 3. 輸出保留的影像（硬連結）與影像清單 ----
     kept = [x["group"] for x in groups_out if x["keep"]]
+    tile_jpeg: dict[str, Any] | None = None
     with ctx.stage("輸出 images/cam{i}/"):
-        for g in kept:
-            for c in cam_ids:
-                link_or_copy(raw_dir / groups[g]["frames"][c]["file"], ctx.run_dir / "images" / f"cam{c}" / f"{g}.jpg",
-                             allow_link=allow_link)
+        if quad:
+            tile_jpeg = write_quad_tiles(ctx, raw_dir, groups, kept, cam_ids)
+        else:
+            for g in kept:
+                for c in cam_ids:
+                    link_or_copy(raw_dir / groups[g]["frames"][c]["file"],
+                                 ctx.run_dir / "images" / f"cam{c}" / f"{g}.jpg", allow_link=allow_link)
     save_table(ctx.run_dir / IMAGE_TABLE, photo_image_table(groups, kept, cam_ids))
     save_csv(ctx.run_dir / "frames.csv", frames_out, FRAMES_FIELDS)
     save_csv(ctx.run_dir / "groups.csv", groups_out)
@@ -224,8 +296,14 @@ def run_photo(ctx: StepContext, P: PreprocessParams, up: Path, ingest_stats: Map
     stats = photo_checks_and_stats(ctx, P, up, ingest_stats, raw_dir, allow_link, cam_ids, med, frames_out,
                                    groups_out, kept, sheets)
     n, out_dir = len(groups_out), ctx.paths.rel(ctx.run_dir / "images")
-    log.info(f"保留 {len(kept)}/{n} 組（{len(kept) * len(cam_ids)} 張）→ {out_dir}"
-             + ("（上游是匯入的 run：影像以複製方式輸出）" if not allow_link else ""))
+    if tile_jpeg is not None:
+        stats.update(camera=MODEL, tile_jpeg=tile_jpeg)
+        note = (f"（切格重新壓成 JPEG 品質 {tile_jpeg['quality']}、{tile_jpeg['sampling']}，"
+                f"共 {tile_jpeg['total_mb']} MB；與原圖切格的 PSNR 最低 {tile_jpeg['psnr_db']['min']} dB、"
+                f"平均 {tile_jpeg['psnr_db']['mean']} dB）")
+    else:
+        note = "（上游是匯入的 run：影像以複製方式輸出）" if not allow_link else ""
+    log.info(f"保留 {len(kept)}/{n} 組（{len(kept) * len(cam_ids)} 張）→ {out_dir}" + note)
     if sheets:
         log.info(f"剔除 / 標記的影像：{', '.join(p.name for p in sheets)}")
     return stats

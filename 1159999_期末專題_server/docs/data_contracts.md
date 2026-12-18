@@ -508,3 +508,27 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
 - `tour`：場景檔 `viewer.tour`（沒有時空清單）；`position` 是地板上的 x、z（高度用眼睛高度）。
 
 **`site/`**：教室場景有可走範圍時多 `assets/<scene>_walkable.json`（部署時一起複製）。
+
+## 22. B0397 照片 session（M9a：ingest 的輸入）
+
+Pi 專案 P5b 的格式（`../1159999_期末專題_pi/PLAN.md` 第 10.13 節；Pi 端為準，這裡列出 ingest、preprocess 用到的部分）：
+
+```
+<session>/
+  session.json            format_version: 2（沒有這個欄位 = USB 相機）、camera: "B0397"、mode: "scene"、scene、session、profile、
+                          quad{size [寬, 高], tile [寬, 高], bit_depth, frame_duration_us, expected_fps, jpeg_quality,
+                               tiles{"<RX>": [列, 行]}, display_rotation{"<RX>": 0 | 90 | 180 | 270}}、
+                          cameras[{id: 0–3, name: "RX<i>", tile: [列, 行], rect: [x, y, 寬, 高]}]、
+                          controls{wanted, readback, mismatch}（4 顆共用）
+  session_summary.json、SHA256SUMS、notes.txt：同 USB
+  group_xxxxx/
+    quad.jpg              4 合 1 原始 JPEG（Pi 的編碼器輸出，品質 90、YUV 4:2:0）
+    group.json            frames[{cam: "quad", file: "quad.jpg", t_mono, t_wall, t_sensor, bytes, raw_mjpeg}]、
+                          controls_wanted、controls_readback{ExposureTime, AnalogueGain, ColourGains, Lux, ColourTemperature}
+                          （讀不到時 null）、throttled、temp_c、time、retake、retake_reasons（沒有 skew_ms、focus_readback）
+```
+
+- 相機 `cam<i>` = `cameras` 中 `id` 為 i 的那一格（`rect`，x、y 是左上角）；`quad.tile` = `quad.size` 的一半。
+- `display_rotation` 是順時針角度，只用於顯示（Pi 的畫面、ingest 的縮圖總覽）；切出的格不轉正。
+- 上下兩排約差一幀（Pi PLAN 第 10.8 節）；照片拍攝時 rig 不動，不處理（錄影在 M9c 處理）。
+- ingest 的 `manifest.csv` 多一欄 `crop`（`x,y,寬,高`，同 `rect`）；preprocess 依它切格（docs/steps/preprocess.md 第 1 節）。
