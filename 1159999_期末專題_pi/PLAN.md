@@ -4,7 +4,7 @@
 > P4（B0397 四鏡頭相機的評估工具，第 9 節）：2026-12-18 使用者要求（即時預覽對焦、fps / 解析度測試、規劃相機方向的處理），
 > 工具完成，2026-12-18 Pi 實機執行（第 9.3.1 節）；第 9.5 節四項使用者同意（2026-12-18）。
 > P5（pi_rig 改用 B0397，第 10 節）：使用者同意（2026-12-18：「同意，七項都照建議，開始寫 P5a」）；
-> P5a（相機與串流，第 10.12 節）2026-12-18 Pi 實機驗收完成**。
+> P5a（相機與串流，第 10.12 節）2026-12-18 Pi 實機驗收完成；P5b（拍照與檔案，第 10.13 節）使用者同意（2026-12-18：「同意，五項都照建議，開始寫 P5b」），程式與單元測試完成，2026-12-18 伺服器檢查通過（ruff 全過、pytest 165 通過），待 Pi 實機驗收**。
 > 第 4 節的 6 項都採用建議值。
 > 來由（2026-12-13 使用者）：
 > 1. Pi 的程式單獨放在 `1159999_期末專題_pi`。
@@ -1127,3 +1127,100 @@ video/<scene>/<session>/seg_0001/
 
 **P5a 驗收完成（2026-12-18）。** Pi 上儲存過的 pi.yaml 已拿回伺服器；使用者決定預設曝光改成 8333 µs
 （`quadcam.default_controls`）；pi.yaml 的 tiles 註解改成已確認。
+
+### 10.13 P5b 細節：拍照與檔案（2026-12-18 使用者同意，開始實作）
+
+**範圍**：拍照改用 B0397；檔案頁的照片 session 顯示 4 格。
+- 標定（P5c）、錄影（P5d）仍是 USB 的舊程式，Pi 上照舊停用；網頁的說明改成「尚未改成 B0397（標定 P5c、錄影 P5d）」。
+- 伺服器不改（第 10.9 節；P5b 驗收後寫伺服器計劃）。伺服器目前的 ingest 讀不了新格式（沒有 cam0.jpg）。
+
+**拍一組**（取代第 6.2 節的第 1、2、4 點；其他不變）
+1. 觸發後等 B0397 的下一張影格（`capture.timeout_s` 逾時）。沒有影格就不存檔，網頁顯示錯誤。
+   - 4 合 1 是同一張畫面，不用挑同步。`pick_synchronized` 只留給 USB 的標定，P5c 後刪。
+   - 上下兩排差約一幀（第 10.8 節）。拍照時 rig 不動，不影響；伺服器怎麼處理在伺服器計劃決定。
+2. 編碼器輸出的 JPEG 原樣寫成 `quad.jpg` 並 fsync（不解碼、不重新壓縮）。
+3. **讀回檢查**（取代對焦讀回；決定 2）：這張影格的 metadata（以感光元件時間對應，P5a 的 `metadata_for`）中的
+   曝光、增益、白平衡（鎖定時）和設定比對。
+   - 相對差 > 2% → 待重拍「相機設定讀回不同」。2% 是 P5a 的 `controls_mismatch`（曝光讀回會量化，例：8333 → 8317）。
+   - 對不到 metadata → 待重拍「讀不到這張的相機設定」。
+4. 電壓不足、溫度、連續 3 組電壓不足就停止、剩餘空間：同第 6.2 節。
+5. 網頁顯示：組號、曝光 / 增益讀回、待重拍原因、溫度；最近一組的 4 格合成縮圖。
+
+**檔案格式**（第 10.6 節的細節；第 6.1 節的欄位都保留，只列不同的地方）
+```
+photo/<scene>/<session>/
+├── session.json   新增 format_version: 2（沒有這個欄位 = USB，第 6.1 節的格式）、camera: "B0397"、
+│                  quad: {size, tile, bit_depth, frame_duration_us, expected_fps, jpeg_quality, tiles, display_rotation}；
+│                  cameras 改成 4 顆邏輯相機 [{id: 0–3, name: "RX0"…, tile: [列, 行], rect: [x, y, 寬, 高]}]
+│                  （伺服器依 rect 切格）；controls 改成 4 顆共用一組 {wanted, readback, mismatch}；刪 stream（USB）
+├── group_00001/
+│   ├── quad.jpg
+│   └── group.json group、t_trigger_wall、time、
+│                  frames: [{cam: "quad", file: "quad.jpg", t_mono, t_wall, t_sensor, bytes, raw_mjpeg: true}]、
+│                  controls_wanted、controls_readback、throttled、throttled_text、temp_c、retake、retake_reasons
+│                  （刪 skew_ms、focus_readback、focus_wanted）
+└── notes.txt、session_summary.json、SHA256SUMS：同第 6.1 節；
+    summary 的 camera_disconnects 改成 B0397 的 {start_retries, restarts, events}
+```
+- `t_sensor`：這張的感光元件時間（秒），P5d 錄影與伺服器對時用。
+
+**session 開著時**：曝光、增益、白平衡、自動調整、套用設定檔都拒絕（P5a 已經是這樣）；
+顯示旋轉與「清除最高值」照樣可用（只影響畫面）。
+- 更正（2026-12-18 實作時發現）：計劃原本寫「儲存」也拒絕，但 P5a 的程式允許。曝光等已鎖定，儲存只會寫入相同的值
+  與顯示旋轉，沒有影響，維持允許。
+
+**接續**（決定 4）：設定檔相同，而且 `session.json` 的 `controls.wanted` 和目前的設定相同（曝光、增益、白平衡；容許 2%），
+否則拒絕「相機設定和這個 session 不同，請開新的 session」。USB 的舊 session（沒有 `format_version`）不能接續。
+
+**檔案頁**
+- 照片 session 的每組縮圖（決定 3）：`quad.jpg` 1/8 尺寸解碼後，依 `session.json` 的 tiles 與 display_rotation
+  排成 2×2 並轉正，標 RX 編號（和串流同一個 `compose_quad`）。點開的大圖用 1/2 尺寸解碼，同樣合成。
+- 下載是原始 `quad.jpg`（4 合 1、不轉正）。
+- 每組顯示曝光 / 增益讀回，取代時間差與對焦。
+- 舊的 USB session（cam0.jpg、cam1.jpg）照舊顯示。列表、備註、刪除、rsync 指令不變。
+
+**模組的修改**
+| 模組 | 修改 |
+|------|------|
+| `photo.py` | `PhotoSession` 分成共用部分（資料夾、組號、電壓、溫度、group.json、結束、SHA256SUMS）與相機部分（決定 5）：`QuadShot`（B0397：取一張、讀回檢查、session.json 的 quad 欄位）、`UsbShot`（現在的同步挑影格與對焦讀回，只給標定用，P5c 後刪）。拍照用 `QuadShot`，標定照舊用 `UsbShot` |
+| `files.py` | `session_detail` 每組加 `controls_readback`、`camera`；縮圖可依 session.json 合成 4 格 |
+| `app.py` | 拍照改用 B0397（不再需要 USB 相機）；`/files/thumb` 遇到 B0397 session 的 `quad.jpg` 就合成；`NOT_YET` 改成只有標定與錄影 |
+| `config.py`、`pi.yaml` | `capture.controls_check: true`（新：每組讀回檢查）。USB 的 `max_skew_ms`、`focus_check` 保留到 P5c（標定用） |
+| `stream.py` | 不變（`compose_quad` 檔案頁共用） |
+| `web/index.html` | 拍照區啟用、最近一組的合成縮圖與讀回；檔案頁的組表 |
+
+**測試**（伺服器，假 B0397）
+- 開始 → 拍 3 組 → 結束：`quad.jpg` 和假相機給的 bytes 完全相同；group.json、session.json（`format_version`、quad、
+  cameras 的 rect）的欄位；`SHA256SUMS` 與實際檔案一致。
+- 待重拍：讀回和設定不同（假相機給錯的 metadata）、讀不到 metadata、電壓不足；連續 3 組電壓不足就停止；逾時沒有影格不存檔。
+- 接續：設定相同時可以，組號接著編；設定不同、USB 舊 session 都拒絕。
+- session 開著時：改曝光、自動調整被拒絕；改顯示旋轉可以。
+- 檔案頁：合成縮圖的大小，以及旋轉後 RX 的位置（每格塗不同顏色的假畫面）；USB 舊 session 照舊。
+- 標定（USB 假相機）的既有測試全部照舊通過。
+
+**P5b 驗收步驟**（使用者在 Pi 上；結果記在本節）
+1. 伺服器：`ruff check` 與 `pytest` 全過；Pi `git pull`。
+2. `python3 -m pi_rig`，場景填 `p5b_test`，開始拍照，拍 5 組：沒有待重拍（曝光、增益、白平衡讀回都和設定相同）。
+3. session 開著時改曝光會被拒絕；改顯示旋轉可以（改完改回來）。
+4. 結束；檔案頁：5 組的縮圖 4 格都轉正、RX 編號正確；點開大圖；下載一張 `quad.jpg`，看得到 4 合 1 的原圖。
+5. 對這個 session 按「接續拍攝」，拍 1 組（組號 group_00006），結束。
+6. 再開一個 session，拍 1 組、結束、刪除，列表中消失。
+
+**需要使用者決定**（建議值寫在前面）
+1. **取哪一張**：建議**觸發後收到的第 1 張**（拍照時 rig 不動，按鈕在筆電上，不會晃到 rig）。
+   另一個選項：第 2 張（多等約 0.2 秒，確保整張在按下之後才開始曝光；Pi 內部的處理延遲沒量過）。
+2. **讀回檢查（新的檢查定義）**：建議曝光、增益、白平衡（鎖定時）和設定相對差 > 2%，或讀不到 metadata，就標記待重拍。
+   另一個選項：只記錄在 group.json，不標記待重拍。
+3. **檔案頁縮圖**：建議依 session.json 的旋轉合成 2×2、轉正（和串流一樣）。
+   另一個選項：直接顯示 4 合 1 原圖縮小（不轉正，程式改動最少）。
+4. **接續的條件**：建議設定檔相同**而且**曝光、增益、白平衡相同（同一個 session 的外觀一致）。
+   另一個選項：只檢查設定檔名稱。
+5. **過渡期的程式結構**：建議 `PhotoSession` 共用、相機部分分成 B0397 與 USB 兩個小類別（USB 的 P5c 後刪）。
+   另一個選項：另寫一個 B0397 專用的 session 類別（重複的程式較多，P5c 後刪舊類別）。
+
+**使用者的決定**（2026-12-18：「同意，五項都照建議，開始寫 P5b」）
+1. 取觸發後收到的第 1 張。
+2. 讀回檢查：曝光、增益、白平衡（鎖定時）相對差 > 2% 或讀不到 metadata → 待重拍。
+3. 檔案頁縮圖依 session.json 的旋轉合成 2×2、轉正。
+4. 接續：設定檔相同，而且曝光、增益、白平衡相同。
+5. `PhotoSession` 共用，相機部分分成 `QuadShot` 與 `UsbShot`（USB 的 P5c 後刪）。

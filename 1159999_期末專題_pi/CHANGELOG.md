@@ -4,6 +4,21 @@
 
 ## [未發布]
 
+### 新增（P5b：拍照與檔案改用 B0397，2026-12-18；伺服器檢查通過：ruff 全過、pytest 165 通過；待 Pi 驗收）
+- `pi_rig/photo.py`：`PhotoSession` 的相機部分拆成 `QuadShot`（B0397）與 `UsbShot`（USB，P5c 前標定仍用）。
+  - 拍照取觸發後的第 1 張 4 合 1，原樣存成 `quad.jpg`。
+  - 讀回檢查：這張的曝光、增益、白平衡（鎖定時）和設定相對差 > 2%，或對不到 metadata → 待重拍。
+  - `session.json`：`format_version: 2`、`camera: "B0397"`、`quad`（尺寸、格位置、顯示旋轉等）、
+    4 顆邏輯相機的切格位置 `cameras[].rect`、共用的 `controls`；`group.json` 記 `t_sensor` 與讀回值。
+  - 接續：設定檔、曝光、增益、白平衡都相同才可以；USB 與 B0397 的 session 不能互相接續。
+- `pi_rig/files.py`：B0397 照片的縮圖依 session.json 的格位置與顯示旋轉排成 2×2（`quad_thumbnail`）；每組加讀回值。
+- `pi_rig/stream.py`：`compose_quad` 加 `box` 參數（縮圖不畫清晰度的框）。
+- `pi_rig/app.py`：拍照改用 B0397，不需要 USB 相機；session.json 記目前畫面用的顯示旋轉。
+- `config/pi.yaml`、`config.py`：`capture.controls_check: true`。
+- 網頁：拍照區啟用；最近一組與檔案頁顯示 4 格縮圖與曝光 / 增益讀回。
+- 測試：B0397 拍照（檔案格式、原始 bytes、讀回檢查、逾時、電壓不足、接續條件）、4 格縮圖的位置與旋轉、網頁流程。
+- 伺服器的 ingest 還讀不了新格式（P5b 驗收後另寫伺服器計劃）。
+
 ### 驗收（P5a，2026-12-18 Pi 實機）
 - 7 步通過 / 完成（PLAN.md 第 10.12 節）：5 fps、10 分鐘執行中重新啟動 0 次、重新整理後執行緒回到原值、
   `quadcam.tiles` 預設值正確、顯示旋轉 90 / 180 / 270 / 0、對焦、自動調整選增益 6；下排比上排晚約一幀（第 10.8 節）。

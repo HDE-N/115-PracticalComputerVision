@@ -8,12 +8,15 @@
   請求要帶 confirm = session 名稱（片段：片段名稱）；開著或正在錄影的 session 不能刪。
 - 錄影片段沒有 segment.json 表示沒有正常結束（例：斷電）。
 - 原資料夾 S5 留在 storage.root 下的舊資料夾（例：calib_object/）不在 photo/、calib/、video/ 之下，不會列出也不會被刪。
+- B0397 的照片（P5b，PLAN.md 第 10.13 節）：quad.jpg 的縮圖依 session.json 的 quad.tiles 與 display_rotation
+  排成 2×2 並轉正（同串流）；下載照舊是原檔。
 
 程式來源：
   ① Python 標準函式庫 contextlib、json、os、shutil；OpenCV imencode
   ② pi_rig.photo（名稱規則、檔名）、pi_rig.recorder（片段名稱、讀取片段影格）、pi_rig.storage（safe_path、fsync）、
-     pi_rig.cameras（decode_reduced）
+     pi_rig.cameras（decode_reduced）、pi_rig.stream（compose_quad）
   ③ 自行撰寫
+P5b（2026-12-18）：B0397 照片的 4 格縮圖（quad_thumbnail）；每組加 controls_readback。
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import contextlib
 import json
 import os
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +38,8 @@ from pi_rig.photo import (
     KINDS,
     NOTES_NAME,
     PHOTO_DIR,
+    QUAD_FILE,
+    QUAD_FORMAT,
     SCENE_RE,
     SESSION_RE,
     SUMMARY_NAME,
@@ -45,6 +51,7 @@ from pi_rig.photo import (
 )
 from pi_rig.recorder import SEG_RE, SEGMENT_NAME, segment_frame
 from pi_rig.storage import fsync_dir, safe_path, write_bytes_fsync
+from pi_rig.stream import compose_quad
 
 NOTES_MAX_BYTES = 10 * 1024
 THUMB_SCALES = (2, 8)
@@ -127,6 +134,7 @@ def _files_under(d: Path, rel: str) -> list[str]:
 def session_detail(root: Path | str, scene: str, session: str, kind: str = PHOTO_DIR) -> dict[str, Any]:
     d = session_path(root, scene, session, kind)
     rel = f"{kind}/{scene}/{session}"
+    sj = _read_json(d / "session.json")
     groups = []
     for g in _groups(d):
         gj = _read_json(g / "group.json") or {}
@@ -134,6 +142,7 @@ def session_detail(root: Path | str, scene: str, session: str, kind: str = PHOTO
         groups.append({"group": g.name, "time": gj.get("time"), "skew_ms": gj.get("skew_ms"),
                        "retake": bool(gj.get("retake")), "reasons": gj.get("retake_reasons", []),
                        "temp_c": gj.get("temp_c"), "focus_readback": gj.get("focus_readback"),
+                       "readback": gj.get("controls_readback"),
                        "corners": gj.get("charuco_corners"),
                        "images": [f for f in files if f.endswith(".jpg")], "files": files,
                        "has_json": (g / "group.json").is_file()})
@@ -144,7 +153,8 @@ def session_detail(root: Path | str, scene: str, session: str, kind: str = PHOTO
     segments = [_segment_info(s, rel) for s in _segments(d)] if kind == VIDEO_DIR else []
     notes = (d / NOTES_NAME).read_text(encoding="utf-8", errors="replace") if (d / NOTES_NAME).is_file() else ""
     return {"kind": kind, "scene": scene, "session": session, "path": rel,
-            "session_json": _read_json(d / "session.json"), "summary": _read_json(d / SUMMARY_NAME),
+            "camera": (sj or {}).get("camera", "USB"),
+            "session_json": sj, "summary": _read_json(d / SUMMARY_NAME),
             "groups": groups, "segments": segments, "files": top, "results": results, "notes": notes,
             "bytes": _dir_size(d)}
 
@@ -179,18 +189,43 @@ def resolve_file(root: Path | str, rel: str) -> Path:
 
 
 def thumbnail(path: Path, scale: int = 8, quality: int = 80) -> bytes:
-    """JPEG 縮小解碼（1/2 或 1/8）後重新壓縮；只給網頁看，原檔不變。"""
+    """JPEG 縮小解碼（1/2 或 1/8）後重新壓縮；只給網頁看，原檔不變。
+
+    B0397 session（session.json 的 format_version 2）的 quad.jpg：依拍攝時的格位置與顯示旋轉合成 2×2（決定 3）。
+    """
     if path.suffix.lower() != ".jpg":
         raise ValueError("只有 .jpg 有縮圖")
+    if path.name == QUAD_FILE:
+        sj = _read_json(path.parent.parent / "session.json") or {}
+        if sj.get("format_version") == QUAD_FORMAT and isinstance(sj.get("quad"), dict):
+            return quad_thumbnail(path.read_bytes(), sj["quad"], scale, quality, path.name)
     return thumbnail_bytes(path.read_bytes(), scale, quality, path.name)
 
 
-def thumbnail_bytes(data: bytes, scale: int = 8, quality: int = 80, name: str = "影格") -> bytes:
+def _decode_thumb(data: bytes, scale: int, name: str) -> Any:
     if scale not in THUMB_SCALES:
         raise ValueError(f"scale 只能是 {THUMB_SCALES}")
     img = decode_reduced(data, scale)
     if img is None:
         raise ValueError(f"{name} 無法解碼")
+    return img
+
+
+def quad_thumbnail(data: bytes, quad: Mapping[str, Any], scale: int = 8, quality: int = 80,
+                   name: str = QUAD_FILE) -> bytes:
+    """4 合 1 JPEG → 2×2、每格轉正、標 RX 編號的縮圖（同串流的 compose_quad，不畫清晰度的框）。"""
+    img = _decode_thumb(data, scale, name)
+    h, w = img.shape[:2]
+    tiles = {int(k): v for k, v in quad["tiles"].items()}
+    rotation = {int(k): int(v) for k, v in (quad.get("display_rotation") or {}).items()}
+    jpg = compose_quad(img, tiles, rotation, {rx: f"RX{rx}" for rx in tiles}, (w // 2, h // 2), quality, box=False)
+    if jpg is None:
+        raise ValueError("縮圖壓縮失敗")
+    return jpg
+
+
+def thumbnail_bytes(data: bytes, scale: int = 8, quality: int = 80, name: str = "影格") -> bytes:
+    img = _decode_thumb(data, scale, name)
     ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise ValueError("縮圖壓縮失敗")

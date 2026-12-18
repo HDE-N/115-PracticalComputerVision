@@ -7,6 +7,7 @@ ImageCamera：拍照時依序送出指定的 JPEG（合成的 ChArUco 照片，�
 錄影：假相機不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
 FakeQuad（P5a）：與 quadcam.QuadCamera 介面相同的假 B0397；4 格棋盤格，各格亮度 = 基準亮度 × 類比增益；
   控制項立即生效；曝光讀回值依感光元件的行時間量化（10000 → 9976，同實機）；白平衡自動時讀回固定的 AWB_GAINS。
+  P5b：metadata_for 回傳目前設定的讀回值（測試以 md_override 替換其中的值、md_missing 模擬對不到 metadata）。
 
 程式來源：
   ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
@@ -27,7 +28,7 @@ import pytest
 
 from pi_rig.cameras import Frame
 from pi_rig.config import DEFAULT_CONFIG, QUAD_RX, load_config
-from pi_rig.quadcam import EXPOSURE_MIN_US, GAIN_RANGE, controls_mismatch, tile_rect, tile_size
+from pi_rig.quadcam import EXPOSURE_MIN_US, GAIN_RANGE, READBACK_KEYS, controls_mismatch, tile_rect, tile_size
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 QUAD_SENSOR = [512, 384]          # 測試用的小畫面（每格 256×192）
@@ -163,6 +164,9 @@ class FakeQuad:
         self.t_sensor = 100.0
         self.stopped = False
         self.subs: list[Any] = []
+        self.md_override: dict[str, Any] = {}      # metadata_for 回傳前替換的值（模擬讀回不同）
+        self.md_missing = False                    # True：metadata_for 回傳 None（對不到 metadata）
+        self.no_frames = False                     # True：frames_after 回傳空（逾時沒有影格）
 
     # -- 控制項
     def control_range(self, name: str) -> tuple[float, float]:
@@ -187,6 +191,8 @@ class FakeQuad:
         return float(self._wanted.get("AnalogueGain", 1.0))
 
     def readback(self, md: dict[str, Any] | None = None) -> dict[str, Any]:
+        if md is not None:          # 同 QuadCamera.readback(md)：只取讀回的項目，tuple 轉成 list
+            return {k: (list(v) if isinstance(v, tuple) else v) for k, v in md.items() if k in READBACK_KEYS}
         w = self._wanted
         cg = w.get("ColourGains") if w.get("AwbEnable") is False else self.AWB_GAINS
         return {"ExposureTime": int(int(w.get("ExposureTime", 10000)) * 0.9976), "AnalogueGain": self.gain(),
@@ -215,7 +221,18 @@ class FakeQuad:
         return Frame(time.monotonic(), time.time(), buf.tobytes(), True, self.t_sensor)
 
     def frames_after(self, t_mono: float, n: int, timeout: float, min_t_buf: float | None = None) -> list[Frame]:
+        if self.no_frames:
+            return []
         return [self._frame() for _ in range(n)]
+
+    def metadata_for(self, f: Frame) -> dict[str, Any] | None:
+        """這張的 metadata（libcamera 的型別：ColourGains 是 tuple）；值 = 目前設定的讀回值。"""
+        if self.md_missing:
+            return None
+        md: dict[str, Any] = {**self.readback(), "SensorTimestamp": int(f.t_buf * 1e9)}
+        md["ColourGains"] = tuple(md["ColourGains"])
+        md.update(self.md_override)
+        return md
 
     def latest(self) -> Frame | None:
         return self._frame()

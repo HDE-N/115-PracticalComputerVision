@@ -202,14 +202,17 @@ def test_save_requires_exposure_and_gain(client: Any, rig: Rig, pi_yaml: Path) -
 
 
 def test_legacy_disabled_without_usb(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad) -> None:
-    """Pi 上沒有 USB 相機：拍照、標定、錄影回覆尚未改成 B0397；相機設定與自動調整照常。"""
+    """Pi 上沒有 USB 相機：標定、錄影回覆尚未改成 B0397；拍照（P5b 起用 B0397）、相機設定與自動調整照常。"""
     rig = Rig(cfg, pi_yaml, fake_quad, "object")
     client = create_app(rig).test_client()
-    for url, js in [("/api/photo/start", {"scene": "box"}), ("/api/photo/resume", {"scene": "box", "session": "x"}),
-                    ("/api/calib/start", {}), ("/api/calib/resume", {"scene": "object", "session": "x"}),
+    for url, js in [("/api/calib/start", {}), ("/api/calib/resume", {"scene": "object", "session": "x"}),
                     ("/api/record/start", {"scene": "box"})]:
         r = client.post(url, json=js)
         assert r.status_code == 400 and r.get_json()["error"] == NOT_YET, url
+    assert "拍照" not in NOT_YET
+    assert client.post("/api/photo/start", json={"scene": "box"}).get_json()["ok"]
+    assert client.post("/api/photo/capture").get_json()["files"][0].endswith("/quad.jpg")
+    assert client.post("/api/photo/end").get_json()["ok"]
     s = client.get("/api/status").get_json()
     assert s["legacy"] is False and s["not_yet"] == NOT_YET and s["cameras"] == []
     assert s["rig"] == {"state": "none", "text": "B0397 尚未標定（P5c）"}
@@ -228,39 +231,52 @@ def test_tune_record_skipped_when_storage_bad(client: Any, rig: Rig, tmp_path: P
     assert any("沒有存檔" in m for m in s["messages"])
 
 
-# ---------------------------------------------------------------- 拍照與檔案（P1）
-def test_photo_and_files_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+# ---------------------------------------------------------------- 拍照與檔案（P1；P5b 起拍照用 B0397）
+def test_photo_and_files_flow(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: dict[str, Any]) -> None:
+    assert client.post("/api/profile", json={"profile": "object"}).get_json()["ok"]
     assert client.post("/api/photo/capture").status_code == 400            # 還沒開始
     assert client.post("/api/photo/start", json={"scene": "bad name"}).status_code == 400
+    deg = (rig.rotation[0] + 90) % 360
+    assert client.post("/api/quad/rotation", json={"rx": 0, "deg": deg}).get_json()["ok"]
     r = client.post("/api/photo/start", json={"scene": "box_test"}).get_json()
     assert r["ok"] and r["path"].startswith("photo/box_test/")
     sess = r["session"]
     assert client.post("/api/photo/start", json={"scene": "box_test"}).status_code == 409
+    sj = json.loads((Path(cfg["storage"]["root"]).resolve() / r["path"] / "session.json").read_text(encoding="utf-8"))
+    assert sj["format_version"] == 2 and sj["quad"]["display_rotation"]["0"] == deg   # 目前畫面用的旋轉
 
-    # session 開著時鎖定相機設定
+    # session 開著時鎖定相機設定；顯示旋轉照樣可改（只影響畫面）
     assert client.post("/api/tune").status_code == 409
     assert client.post("/api/profile", json={"profile": "room"}).status_code == 409
     r = client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2})
     assert r.status_code == 409 and "拍照 session" in r.get_json()["error"]
+    assert client.post("/api/quad/awb", json={"mode": "auto"}).status_code == 409
+    assert client.post("/api/quad/rotation", json={"rx": 0, "deg": 0}).get_json()["ok"]
 
     shots = [client.post("/api/photo/capture").get_json() for _ in range(2)]
-    assert all(s["ok"] and not s["retake"] for s in shots), shots
+    assert all(s["ok"] and not s["retake"] and s["readback"] for s in shots), shots
+    assert all(s["files"] == [f"photo/box_test/{sess}/{s['group']}/quad.jpg"] for s in shots)
+    fake_quad.md_override = {"AnalogueGain": 99.0}                           # 讀回不同 → 待重拍
+    bad = client.post("/api/photo/capture").get_json()
+    assert bad["ok"] and bad["retake"] and "相機設定讀回不同" in bad["reasons"][0]
+    assert any("待重拍" in m for m in client.get("/api/status").get_json()["messages"])
+    fake_quad.md_override = {}
     st = client.get("/api/status").get_json()
-    assert st["photo"]["groups"] == 2 and st["photo"]["groups_ok"] == 2 and st["photo"]["session"] == sess
+    assert st["photo"]["groups"] == 3 and st["photo"]["groups_ok"] == 2 and st["photo"]["groups_retake"] == 1
+    assert st["photo"]["session"] == sess
     listing = client.get("/api/files").get_json()
     assert listing["sessions"][0]["open"] is True
     r = client.post("/api/files/delete", json={"scene": "box_test", "session": sess, "confirm": sess})
     assert r.status_code == 400 and "正在拍攝" in r.get_json()["error"]
 
     r = client.post("/api/photo/end").get_json()
-    assert r["ok"] and r["summary"]["groups_total"] == 2
+    assert r["ok"] and r["summary"]["groups_total"] == 3
     assert client.get("/api/status").get_json()["photo"] is None
     assert client.post("/api/photo/end").status_code == 400
 
     d = client.get("/api/files/session", query_string={"scene": "box_test", "session": sess}).get_json()
-    assert d["ok"] and len(d["groups"]) == 2 and not d["open"]
+    assert d["ok"] and len(d["groups"]) == 3 and not d["open"] and d["camera"] == "B0397"
+    assert d["groups"][0]["readback"] and d["groups"][2]["retake"]
     assert d["rsync"].startswith("rsync -av --progress ") and f"/photo/box_test/{sess}/ " in d["rsync"]
     assert client.get("/api/files/session", query_string={"scene": "box_test", "session": "20000101_000000"}
                       ).status_code == 404
@@ -268,6 +284,8 @@ def test_photo_and_files_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera]
     f = shots[0]["files"][0]
     r = client.get("/files/thumb", query_string={"path": f, "scale": "8"})
     assert r.status_code == 200 and r.mimetype == "image/jpeg"
+    side = QUAD_SENSOR[0] // 8 // 2                                         # 4 格合成（files.quad_thumbnail）
+    assert cv2.imdecode(np.frombuffer(r.data, np.uint8), cv2.IMREAD_COLOR).shape == (2 * side + 4, 2 * side + 4, 3)
     r = client.get("/files/download", query_string={"path": f})
     assert r.status_code == 200 and "attachment" in r.headers["Content-Disposition"]
     assert r.data == (Path(cfg["storage"]["root"]).resolve() / f).read_bytes()
@@ -279,8 +297,8 @@ def test_photo_and_files_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera]
 
     assert client.post("/api/photo/resume", json={"scene": "box_test"}).status_code == 400   # 沒給 session
     r = client.post("/api/photo/resume", json={"scene": "box_test", "session": sess}).get_json()
-    assert r["ok"] and r["groups"] == 2
-    assert client.post("/api/photo/capture").get_json()["group"] == "group_00003"
+    assert r["ok"] and r["groups"] == 3
+    assert client.post("/api/photo/capture").get_json()["group"] == "group_00004"
     assert client.post("/api/photo/end").get_json()["ok"]
 
     r = client.post("/api/files/delete", json={"scene": "box_test", "session": sess, "confirm": "x"})

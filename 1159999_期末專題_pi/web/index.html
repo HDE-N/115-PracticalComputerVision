@@ -3,6 +3,7 @@
   拍攝端網頁（pi_rig）：串流、狀態列、相機設定、自動調整相機參數（P0）；拍照、檔案管理（P1）；標定（P2）；錄影（P3）。
   P5a（2026-12-18）：相機改成 B0397（4 格）：相機設定區改成曝光、增益、白平衡、每格的顯示旋轉與清晰度；
   自動調整改成增益與白平衡；拍照、標定、錄影在改寫前（P5b–P5d）停用。
+  P5b（2026-12-18）：拍照改用 B0397（啟用）；最近一組與檔案頁的 quad.jpg 縮圖是 4 格合成；顯示曝光 / 增益讀回。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -52,6 +53,8 @@
   .group { display: inline-block; vertical-align: top; margin: 4px; padding: 6px; background: #1e1f22; border-radius: 6px; font-size: 12px; }
   .group img { width: 160px; display: block; margin-top: 3px; border-radius: 3px; }
   .group.retake { outline: 2px solid #f2cc60; }
+  .thumbs img.quad { width: 512px; max-width: 100%; }
+  .group img.quad { width: 256px; }
   a { color: #8cc4ff; }
   #rsync, .cmd { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
   #notes { width: 100%; height: 60px; }
@@ -88,7 +91,6 @@
       對焦：轉鏡頭直到該格的清晰度最高（sharp / max），換一顆前按「清除最高值」。</p>
     <div class="panel">
       <h2>拍照</h2>
-      <div class="warn notYet"></div>
       <div id="photoRig" class="muted"></div>
       <div class="row">
         <label style="width:auto">場景</label>
@@ -96,7 +98,8 @@
         <button id="btnPhotoStart">開始拍照</button>
         <button id="btnPhotoEnd" class="danger">結束拍照</button>
       </div>
-      <p class="muted">場景名稱：英數字、_、-（要和伺服器 configs/scenes/&lt;場景&gt;.yaml 同名）。拍照或標定 session 開著時不能自動調整或改對焦與 gain。</p>
+      <p class="muted">場景名稱：英數字、_、-（要和伺服器 configs/scenes/&lt;場景&gt;.yaml 同名）。拍照或標定 session 開著時不能自動調整、改曝光 / 增益 / 白平衡（顯示旋轉可以改）。
+        每組讀回這張的曝光、增益、白平衡，和設定不同就標記待重拍。</p>
       <div class="row"><button id="btnShot" disabled>拍攝（空白鍵）</button> <span id="photoInfo" class="muted">沒有開著的 session</span></div>
       <div id="photoMsg"></div>
       <div class="thumbs" id="photoThumbs"></div>
@@ -359,7 +362,7 @@ function render(s) {
   renderQuad(s.quad, busy || open);
   $("btnSave").disabled = busy || !!s.recording;
   for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著或錄影中時鎖定相機設定
-  // 拍照、標定、錄影改寫成 B0397 之前（P5b–P5d）停用
+  // 標定、錄影改寫成 B0397 之前（P5c、P5d）停用
   document.querySelectorAll(".notYet").forEach((el) => { el.textContent = s.not_yet || ""; });
 
   renderTune(s.tune);
@@ -373,8 +376,7 @@ function render(s) {
 let shooting = false;
 function renderPhoto(p) {
   const calibOpen = !!(lastStatus && lastStatus.calib.session);
-  const noLegacy = !!(lastStatus && !lastStatus.legacy);
-  $("btnPhotoStart").disabled = !!p || calibOpen || !!(lastStatus && lastStatus.recording) || noLegacy;
+  $("btnPhotoStart").disabled = !!p || calibOpen || !!(lastStatus && lastStatus.recording);
   $("btnPhotoEnd").disabled = !p;
   $("btnShot").disabled = !p || shooting || !!(p && p.stopped);
   if (!p) { $("photoInfo").textContent = calibOpen ? "標定 session 開著" : "沒有開著的 session"; return; }
@@ -393,14 +395,22 @@ function showShot(r, kind) {
       (r.retake ? "（待重拍，請在同一位置再拍一次）" : "（照片已保存）");
     tone(330, 500);
   } else {
-    m.className = "ok"; m.textContent = `${r.group} 完成，時間差 ${r.skew_ms} ms${corners}，溫度 ${fmt(r.temp_c)}°C`;
+    m.className = "ok"; m.textContent = `${r.group} 完成，${shotText(r)}${corners}，溫度 ${fmt(r.temp_c)}°C`;
     tone(880, 120);
   }
   if (r.stopped) m.textContent += `；已停止：${r.stopped}`;
   th.innerHTML = r.files.map((f) =>
     `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
-    `<img src="/files/thumb?scale=8&path=${encodeURIComponent(f)}" alt="${esc(f)}"></a>`).join("");
+    `<img ${quadImg(f)}src="/files/thumb?scale=8&path=${encodeURIComponent(f)}" alt="${esc(f)}"></a>`).join("");
 }
+// B0397（P5b）：讀回的曝光、增益；USB：時間差
+function shotText(g) {
+  const rb = g.readback;
+  if (rb) return `曝光 ${rb.ExposureTime ?? "—"} µs、增益 ${rb.AnalogueGain != null ? fmt(rb.AnalogueGain, 2) : "—"}`;
+  return g.skew_ms != null ? `時間差 ${g.skew_ms} ms` : "讀回 —";
+}
+// B0397 的 quad.jpg 縮圖是 4 格合成，顯示大一點
+function quadImg(f) { return f.endsWith("/quad.jpg") ? 'class="quad" ' : ""; }
 async function shoot() {
   if (shooting || !lastStatus) return;
   const kind = lastStatus.photo ? "photo" : (lastStatus.calib.session ? "calib" : null);
@@ -706,11 +716,11 @@ async function loadDetail() {
   const d = await (await fetch("/api/files/session?" + q, {cache: "no-store"})).json().catch(() => ({ok: false}));
   if (!d.ok) { $("detail").innerHTML = `<p class="bad">${esc(d.error || "讀取失敗")}</p>`; return; }
   const groups = d.groups.map((g) =>
-    `<div class="group ${g.retake ? "retake" : ""}"><b>${esc(g.group)}</b> ${g.skew_ms ?? "—"} ms` +
+    `<div class="group ${g.retake ? "retake" : ""}"><b>${esc(g.group)}</b> ${esc(shotText(g))}` +
     (g.corners ? `<div>角點 ${esc(Object.entries(g.corners).map(([k, v]) => `${k} ${v}`).join("、"))}</div>` : "") +
     (g.reasons.length ? `<div class="warn">${esc(g.reasons.join("；"))}</div>` : "") +
     g.images.map((f) => `<a href="/files/thumb?scale=2&path=${encodeURIComponent(f)}" target="_blank">` +
-      `<img loading="lazy" src="/files/thumb?scale=8&path=${encodeURIComponent(f)}"></a>`).join("") +
+      `<img loading="lazy" ${quadImg(f)}src="/files/thumb?scale=8&path=${encodeURIComponent(f)}"></a>`).join("") +
     `<div>${g.files.map(fileLink).join(" ")}</div></div>`).join("");
   const video = kind === "video";
   const count = video ? `${d.segments.length} 段` : `${d.groups.length} 組`;

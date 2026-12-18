@@ -3,8 +3,8 @@
 - Rig：持有相機與設定；同一時間只做一件事（busy），例：自動調整中不能手動改控制項。
 - 相機（P5a 起）：B0397（quadcam.QuadCamera）。曝光、增益、白平衡 4 顆共用；每格的顯示旋轉只影響畫面。
   「儲存」把曝光、增益、白平衡寫入 pi.yaml 的 profiles.<設定檔>.controls，顯示旋轉寫入 quadcam.display_rotation。
-- 過渡期（P5a–P5c）：拍照、標定、錄影仍是 USB 相機的程式（legacy_cams，單元測試用）；沒有 USB 相機時
-  這些 API 回覆「尚未改成 B0397」。P5d 改寫完成後刪除。
+- 過渡期（P5b–P5c）：標定、錄影仍是 USB 相機的程式（legacy_cams，單元測試用）；沒有 USB 相機時
+  這些 API 回覆「尚未改成 B0397」。P5d 改寫完成後刪除。拍照 P5b 起用 B0397（photo.QuadShot）。
 - 單一串流：/stream 每次連線向 StreamHub 拿新序號，新的接手、舊的結束（stream.py）。
 - 狀態：/api/status 每秒被網頁讀一次；4 格的亮度、過曝、清晰度最多每 1 秒算一次（1/2 尺寸解碼），清晰度記最高值。
 - 拍照（P1）：拍照 session 開著時鎖定相機設定（自動調整、套用設定檔、手動調整都拒絕）；程式結束時自動結束 session。
@@ -24,6 +24,7 @@
 
 P5a（2026-12-18）：改用 B0397。刪 USB 的 /api/control；新增 /api/quad/control、/api/quad/awb、/api/quad/rotation、
   /api/quad/peaks/reset；/api/profile、/api/tune、/api/save 改成 B0397；預覽改成 4 格（compose_quad）。
+P5b（2026-12-18）：拍照改用 B0397（不需要 USB 相機；session.json 記目前的顯示旋轉）。
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ STATS_INTERVAL_S = 0.5
 QUAD_STATS_INTERVAL_S = 1.0
 SAVE_KEYS = ("ExposureTime", "AnalogueGain", "ColourGains")   # 寫入 profiles.<設定檔>.controls 的項目
 KIND_TEXT = {PHOTO_DIR: "拍照", CALIB_DIR: "標定"}
-NOT_YET = "尚未改成 B0397（拍照 P5b、標定 P5c、錄影 P5d）"
+NOT_YET = "尚未改成 B0397（標定 P5c、錄影 P5d）"
 
 
 class BusyError(RuntimeError):
@@ -339,18 +340,23 @@ class Rig:
     def _open_session(self, kind: str, scene: str, session: str | None) -> dict[str, Any]:
         """開始新的 session；session 不是 None 時接續該 session（空字串會因名稱不合規則被拒絕）。"""
         what = KIND_TEXT[kind]
-        self._legacy()
+        if kind == CALIB_DIR:
+            self._legacy()                         # 標定 P5c 前仍用 USB 相機
         self.begin(f"開始{what}")
         try:
             if self.photo is not None:
                 p = self.photo
                 raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 還開著，請先結束")
-            kw = self._calib_kw() if kind == CALIB_DIR else {}
+            if kind == CALIB_DIR:
+                camera: Any = self.cams
+                kw = self._calib_kw()
+            else:                                  # 拍照：B0397，記下目前畫面用的顯示旋轉
+                camera, kw = self.quad, {"rotation": dict(self.rotation)}
             if session is not None:
-                s = PhotoSession.resume(self.cfg, self.cams, self.profile, scene, session, kind=kind, **kw)
+                s = PhotoSession.resume(self.cfg, camera, self.profile, scene, session, kind=kind, **kw)
                 self.note(f"接續{what} {s.rel}（已有 {s.group_idx} 組）")
             else:
-                s = PhotoSession.start(self.cfg, self.cams, self.profile, scene, kind=kind, **kw)
+                s = PhotoSession.start(self.cfg, camera, self.profile, scene, kind=kind, **kw)
                 self.note(f"開始{what} {s.rel}（設定檔 {self.profile}）")
             self.photo = s
             if kind == CALIB_DIR:
@@ -453,7 +459,7 @@ class Rig:
             summary = calib.run_calibration(p.session_dir, load_yaml(f["board"]),
                                             [int(c["id"]) for c in self.cfg["cameras"]], params,
                                             self.calib["baseline_mm"],
-                                            {f"cam{k}": v for k, v in p.focus_wanted.items()}, progress)
+                                            {f"cam{k}": v for k, v in p.shot.focus_wanted.items()}, progress)
             self.calib.update(summary=summary, session_dir=p.session_dir, profile=p.profile)
             res = "通過" if summary["passed"] else "未通過：" + "；".join(summary["problems"])
             intr = "，".join(f"cam{c} RMS {v.get('rms_px')} px" for c, v in summary["intrinsic"].items())

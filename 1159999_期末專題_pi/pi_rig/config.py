@@ -41,7 +41,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "camera": {"ring_size": 6, "reconnect_after_s": 2.0, "first_frame_timeout_s": 5.0,
                "settle_before_controls_s": 0.5},
     "storage": {"root": "/mnt/ssd/3dgs_capture", "allow_sd_card": False, "min_free_gb": 5},
-    "capture": {"frames_after_trigger": 3, "timeout_s": 2.0, "max_skew_ms": 20, "focus_check": True},
+    "capture": {"frames_after_trigger": 3, "timeout_s": 2.0, "max_skew_ms": 20, "focus_check": True,
+                "controls_check": True},                # controls_check：B0397 每組讀回檢查（P5b）
     "power": {"check_throttled": True, "stop_after_undervoltage": 3},
     "record": {"segment_s": 60, "queue_frames": 60, "fsync_every_s": 5, "preview_fps": 5, "check_every_s": 1,
                "buffer_lag_max_ms": 200},

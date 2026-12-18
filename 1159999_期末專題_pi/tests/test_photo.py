@@ -1,6 +1,9 @@
 """photo.py：同步挑影格（對照原版）、拍照 session 的檔案格式、待重拍、接續、SHA256SUMS；標定 session（P2）。
 
+USB 相機（UsbShot）的測試保留到 P5d；B0397（QuadShot，P5b）的測試在檔案後段。
+
 程式來源：① pytest、Python 標準函式庫 importlib、random ③ 自行撰寫
+P5b（2026-12-18）：新增 B0397 的拍照測試（quad.jpg、讀回檢查、接續條件、session.json 的格式）。
 """
 
 from __future__ import annotations
@@ -14,15 +17,18 @@ from typing import Any
 
 import pytest
 
-from conftest import FakeCamera, ImageCamera
+from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageCamera
 from pi_rig.calib import BoardCounter
 from pi_rig.cameras import Frame
-from pi_rig.config import load_yaml, wanted_controls
+from pi_rig.config import load_yaml, quad_controls, wanted_controls
 from pi_rig.photo import (
+    QUAD_FILE,
+    QUAD_FORMAT,
     SUMS_NAME,
     CaptureError,
     PhotoSession,
     check_scene_name,
+    controls_differ,
     pick_synchronized,
     sha256_file,
 )
@@ -260,3 +266,145 @@ def test_resume_rejects_other_mode(cfg: dict[str, Any], fake_cams: list[FakeCame
     s.session_dir.rename(dst)
     with pytest.raises(CaptureError, match="mode"):
         PhotoSession.resume(cfg, fake_cams, "object", "object", s.session)
+
+
+# ---------------------------------------------------------------- B0397（P5b，PLAN.md 第 10.13 節）
+ROT = {0: 90, 1: 180, 2: 270, 3: 0}
+# 測試用的固定設定（不依賴 pi.yaml 實機存的值）：白平衡鎖定
+Q0 = {"AwbEnable": False, "ColourGains": (2.0, 1.8), "ExposureTime": 8333, "AnalogueGain": 4.0}
+
+
+def _qstart(cfg: dict[str, Any], quad: FakeQuad, thr: list[int] | None = None,
+            scene: str = "box_quad") -> PhotoSession:
+    quad.set_controls(quad_controls(cfg, "object"))
+    quad.set_controls(Q0)
+    seq = iter(thr or [])
+    return PhotoSession.start(cfg, quad, "object", scene, rotation=ROT, throttled=lambda: next(seq, 0),
+                              temp=lambda: 45.0)
+
+
+def test_quad_session_files(cfg: dict[str, Any], fake_quad: FakeQuad, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _qstart(cfg, fake_quad)
+    d = s.session_dir
+    made: list[Frame] = []
+    frame = fake_quad._frame
+
+    def spy() -> Frame:
+        f = frame()
+        made.append(f)
+        return f
+
+    monkeypatch.setattr(fake_quad, "_frame", spy)
+    for _ in range(3):
+        r = s.capture()
+        assert r["ok"] and not r["retake"] and r["reasons"] == [], r
+        assert r["files"] == [f"{s.rel}/{r['group']}/{QUAD_FILE}"] and r["skew_ms"] is None
+        assert r["readback"]["AnalogueGain"] == 4.0 and abs(r["readback"]["ExposureTime"] - 8333) <= 0.02 * 8333
+    summary = s.end()
+    assert summary["groups_total"] == 3 and summary["groups_ok_this_run"] == 3
+    assert summary["camera_disconnects"] == {"quad": {"start_retries": 0, "restarts": 0, "events": []}}
+
+    # session.json：format_version、quad、4 顆邏輯相機的切格位置、共用的控制項
+    sj = json.loads((d / "session.json").read_text(encoding="utf-8"))
+    assert sj["format_version"] == QUAD_FORMAT and sj["camera"] == "B0397" and "stream" not in sj
+    assert sj["mode"] == "scene" and sj["scene"] == "box_quad" and sj["profile"] == "object"
+    tw, th = QUAD_SENSOR[0] // 2, QUAD_SENSOR[1] // 2
+    assert sj["quad"]["size"] == QUAD_SENSOR and sj["quad"]["tile"] == [tw, th]
+    assert sj["quad"]["display_rotation"] == {str(k): v for k, v in ROT.items()}
+    assert sj["quad"]["tiles"] == {str(k): list(v) for k, v in cfg["quadcam"]["tiles"].items()}
+    assert [c["name"] for c in sj["cameras"]] == ["RX0", "RX1", "RX2", "RX3"]
+    for c in sj["cameras"]:
+        row, col = c["tile"]
+        assert c["rect"] == [col * tw, row * th, tw, th]
+    assert sj["controls"]["wanted"]["AnalogueGain"] == 4.0 and sj["controls"]["mismatch"] == []
+
+    # group.json 與 quad.jpg：原始 bytes 不變
+    assert len(made) == 3
+    for i, f in enumerate(made, 1):
+        g = d / f"group_{i:05d}"
+        assert (g / QUAD_FILE).read_bytes() == f.data
+        gj = json.loads((g / "group.json").read_text(encoding="utf-8"))
+        assert gj["frames"] == [{"cam": "quad", "file": QUAD_FILE, "t_mono": f.t_mono, "t_wall": f.t_wall,
+                                 "t_sensor": f.t_buf, "bytes": len(f.data), "raw_mjpeg": True}]
+        assert gj["controls_wanted"] == {"AwbEnable": False, "ExposureTime": 8333, "AnalogueGain": 4.0,
+                                         "ColourGains": [2.0, 1.8]}
+        assert gj["controls_readback"]["ColourGains"] == [2.0, 1.8]
+        assert gj["retake"] is False and gj["throttled"] == 0 and gj["temp_c"] == 45.0
+        assert "skew_ms" not in gj and "focus_readback" not in gj
+
+    listed = {ln.split("  ", 1)[1] for ln in (d / SUMS_NAME).read_text(encoding="utf-8").splitlines()}
+    assert f"group_00001/{QUAD_FILE}" in listed and "session.json" in listed
+
+
+def test_quad_retake_reasons(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    s = _qstart(cfg, fake_quad)
+    fake_quad.md_override = {"AnalogueGain": 3.0}                  # 讀回和設定不同
+    r = s.capture()
+    assert r["retake"] and any("相機設定讀回不同" in x and "AnalogueGain 讀回 3.0" in x for x in r["reasons"])
+    fake_quad.md_override = {"ExposureTime": 8400}                 # 差 0.8% < 2%：通過
+    assert s.capture()["reasons"] == []
+    fake_quad.md_override = {}
+    fake_quad.md_missing = True                                     # 對不到 metadata
+    r = s.capture()
+    assert r["retake"] and r["reasons"] == ["讀不到這張的相機設定（metadata）"] and r["readback"] is None
+    gj = json.loads((s.session_dir / "group_00003" / "group.json").read_text(encoding="utf-8"))
+    assert gj["controls_readback"] is None and gj["retake"] is True
+    fake_quad.md_missing = False
+    cfg["capture"]["controls_check"] = False                        # 關閉讀回檢查
+    fake_quad.md_override = {"AnalogueGain": 3.0}
+    assert s.capture()["reasons"] == []
+    assert s.info()["groups_retake"] == 2 and s.info()["groups_ok"] == 2
+
+
+def test_quad_no_frame_and_undervoltage(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    s = _qstart(cfg, fake_quad, thr=[0x1, 0x1, 0x1])
+    fake_quad.no_frames = True
+    with pytest.raises(CaptureError, match="B0397 2 秒內沒有影格"):
+        s.capture()
+    assert s.group_idx == 0 and not list(s.session_dir.glob("group_*"))
+    fake_quad.no_frames = False
+    for _ in range(3):
+        r = s.capture()
+        assert "電壓不足" in r["reasons"] and r["retake"]
+    assert r["stopped"] and "連續 3 組" in r["stopped"]
+
+
+def test_quad_resume(cfg: dict[str, Any], fake_quad: FakeQuad) -> None:
+    s = _qstart(cfg, fake_quad)
+    s.capture()
+    s.end()
+    r = PhotoSession.resume(cfg, fake_quad, "object", "box_quad", s.session, temp=lambda: None)
+    assert r.group_idx == 1 and r.capture()["group"] == "group_00002"
+    r.end()
+    assert list(s.session_dir.glob("session_resume_*.json"))
+
+    fake_quad.set_controls({"AnalogueGain": 8.0})                  # 增益不同：拒絕
+    with pytest.raises(CaptureError, match=r"相機設定和這個 session 不同（AnalogueGain 4\.0 → 8\.0）"):
+        PhotoSession.resume(cfg, fake_quad, "object", "box_quad", s.session)
+    fake_quad.set_controls({"AnalogueGain": 4.0, "ExposureTime": 8300})   # 差 < 2%：可以
+    PhotoSession.resume(cfg, fake_quad, "object", "box_quad", s.session).end()
+    fake_quad.set_controls({"AwbEnable": True})                    # 白平衡改成自動：拒絕
+    with pytest.raises(CaptureError, match="白平衡 鎖定 → 自動"):
+        PhotoSession.resume(cfg, fake_quad, "object", "box_quad", s.session)
+    with pytest.raises(CaptureError, match="設定檔"):
+        PhotoSession.resume(cfg, fake_quad, "room", "box_quad", s.session)
+
+
+def test_resume_across_camera_types(cfg: dict[str, Any], fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> None:
+    """USB 的 session 不能用 B0397 接續，反之亦然（檔案格式不同）。"""
+    q = _qstart(cfg, fake_quad, scene="quad_only")
+    q.end()
+    with pytest.raises(CaptureError, match="B0397 的 session"):
+        PhotoSession.resume(cfg, fake_cams, "object", "quad_only", q.session)
+    u = _start(cfg, fake_cams, scene="usb_only")
+    u.end()
+    with pytest.raises(CaptureError, match="USB 相機的 session"):
+        PhotoSession.resume(cfg, fake_quad, "object", "usb_only", u.session)
+
+
+def test_controls_differ() -> None:
+    a = {"AwbEnable": False, "ExposureTime": 8333, "AnalogueGain": 6.0, "ColourGains": [2.47, 2.21]}
+    assert controls_differ(a, {**a, "ExposureTime": 8317, "ColourGains": (2.47, 2.21)}) == []
+    assert controls_differ(a, {**a, "AnalogueGain": 4.0}) == ["AnalogueGain 6.0 → 4.0"]
+    assert controls_differ(a, {"AwbEnable": True, "ExposureTime": 8333, "AnalogueGain": 6.0}) == [
+        "白平衡 鎖定 → 自動", "ColourGains [2.47, 2.21] → None"]

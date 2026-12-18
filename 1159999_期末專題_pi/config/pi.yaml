@@ -1,6 +1,6 @@
 # 拍攝端（Raspberry Pi）設定：python3 -m pi_rig 讀取本檔
 # P5a 起相機是 B0397（quadcam 區塊，PLAN.md 第 10 節）。下面 cameras / stream / controls 是 USB 相機的設定，
-# 拍照、標定、錄影改寫完成（P5d）前保留給舊程式與單元測試；Pi 上不再開啟 USB 相機。
+# 標定、錄影改寫完成（P5c、P5d）前保留給舊程式與單元測試（拍照 P5b 起用 B0397）；Pi 上不再開啟 USB 相機。
 
 quadcam:                               # B0397：4 顆 IMX477 + Camarray HAT，4 合 1 畫面（PLAN.md 第 9.3.1、10.4 節）
   sensor: [4056, 3040]                 # 感光元件模式 = 4 合 1 畫面；每格 2028×1520（標定後不可改：內參綁定解析度）
@@ -81,9 +81,11 @@ storage:                               # 資料存放位置（SSD），見 CLAUD
   allow_sd_card: false                 # true：允許 root 在 SD 卡的根檔案系統上（只供測試）
   min_free_gb: 5                       # 剩餘空間低於此值時拒絕開始拍攝 / 錄影
 
-capture:                               # 拍照（PLAN.md 第 6.2 節；數值複製自原資料夾 config/pi.yaml）
-  frames_after_trigger: 3              # 觸發後每台至少再收幾張，從中挑時間差最小的組合
+capture:                               # 拍照（PLAN.md 第 6.2、10.13 節；USB 的數值複製自原資料夾 config/pi.yaml）
   timeout_s: 2.0                       # 等待影格的逾時
+  controls_check: true                 # B0397：每組讀回這張的曝光、增益、白平衡，與設定差 > 2% 時標記「待重拍」
+  # 以下三項只給 USB 相機（P5c 前的標定）
+  frames_after_trigger: 3              # 觸發後每台至少再收幾張，從中挑時間差最小的組合
   max_skew_ms: 20                      # 同組時間差上限；超過標記「待重拍」
   focus_check: true                    # 每組讀回對焦值，與設定不同時標記「待重拍」
 
