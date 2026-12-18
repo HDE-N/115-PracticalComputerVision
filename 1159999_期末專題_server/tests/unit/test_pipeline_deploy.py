@@ -49,8 +49,9 @@ VIEWER = '<!DOCTYPE html><html><head><meta name="default-scene" content="box_001
 
 
 def make_export(project: ProjectPaths, run: str = RUN, *, status: str = "passed", latest: bool = True,
-                size: int = 1000, base: Path | None = None) -> Path:
-    """export run（manifest、.splat、stats.json、build_site 產生的 site/）；base：放在別的資料夾（匯入用）。"""
+                size: int = 1000, base: Path | None = None, walk: bool = False) -> Path:
+    """export run（manifest、.splat、stats.json、build_site 產生的 site/）；base：放在別的資料夾（匯入用）；
+    walk：教室場景，site/ 多一個可走範圍（M7e）。"""
     sdir = step_dir(project.runs_dir, "export", SCENE)
     rd = (base or sdir) / run
     rd.mkdir(parents=True)
@@ -60,7 +61,14 @@ def make_export(project: ProjectPaths, run: str = RUN, *, status: str = "passed"
     splat.write_bytes(b"\1" * size)
     viewer = project.root / "web_index.html"
     viewer.write_text(VIEWER, encoding="utf-8")
-    build_site(viewer, rd, SCENE, splat, {"scene": SCENE, "description": DESC, "splat": f"{SCENE}.splat"})
+    web_cfg: dict[str, Any] = {"scene": SCENE, "description": DESC, "splat": f"{SCENE}.splat"}
+    extra: dict[str, Path] = {}
+    if walk:
+        wf = rd / f"{SCENE}_walkable.json"
+        wf.write_text('{"rows": ["01"]}', encoding="utf-8")
+        web_cfg |= {"type": "room", "walk": {"file": wf.name}}
+        extra[wf.name] = wf
+    build_site(viewer, rd, SCENE, splat, web_cfg, extra)
     (rd / "stats.json").write_text(json.dumps({"splat": splat.name, "site": f"workspace/{run}/site"}),
                                    encoding="utf-8")
     if latest:
@@ -118,6 +126,19 @@ def test_first_deploy(project: ProjectPaths, target: Path) -> None:
     assert "第一次部署這個場景" in text and f"網址：{URL}{SCENE}/" in text
     assert f"git add -A {SCENE} index.html {DP.RECORD_FILE} .nojekyll" in text and "git push" in text
     assert lines[-1].startswith(f"  cd {target}")
+
+
+def test_deploy_room_site(project: ProjectPaths, target: Path) -> None:
+    """M7e：教室場景的 site/ 多一個可走範圍，部署時一起複製；少了它就不部署。"""
+    rd = make_export(project, walk=True)
+    entry, _ = run_deploy(project, target)
+    dest = target / SCENE
+    wf = f"assets/{SCENE}_walkable.json"
+    assert wf in listing(dest) and entry["files"] == 5
+    assert (dest / wf).read_text(encoding="utf-8") == '{"rows": ["01"]}'
+    (rd / "site" / wf).unlink()
+    with pytest.raises(InputError, match="不完整"):
+        run_deploy(project, target)
 
 
 def test_redeploy(project: ProjectPaths, target: Path) -> None:

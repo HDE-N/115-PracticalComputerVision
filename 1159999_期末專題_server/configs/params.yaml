@@ -180,3 +180,4 @@ export:                       # 網頁匯出（輸入：cleanup 的 cleaned.ply�
   splat_alpha_threshold: 5    # 網頁載入時忽略 alpha < 此值（0–255）的高斯
   site: true                  # 另外輸出可直接部署的靜態網站 run_*/site/
   trim_to_max_size: true      # .splat 會超過 max_size_mb 時，依重要度只保留上限內的高斯（只警告；需要 sort_by_importance）
+  evaluate_run: null          # 教室網頁用的 evaluate run（可走範圍、房間尺寸；null = latest；M7e）

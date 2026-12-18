@@ -14,7 +14,8 @@
 M8d（2026-12-16）：pipeline.deploy（部署到 GitHub Pages，DeployConfig）；
 M7b（2026-12-16）：params.crop_auto 的教室鍵（room_*）；
 M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）；
-M7d（2026-12-16）：params.evaluate 的教室模式鍵、場景的 measured.room_dims_m
+M7d（2026-12-16）：params.evaluate 的教室模式鍵、場景的 measured.room_dims_m；
+M7e（2026-12-16）：場景 viewer 的走動模式鍵與導覽點（TourPoint）、params.export.evaluate_run
 """
 
 from __future__ import annotations
@@ -409,6 +410,7 @@ class ExportParams(Section):
     splat_alpha_threshold: Annotated[int, Field(ge=0, le=255)]
     site: bool
     trim_to_max_size: bool                       # M6c：超過 max_size_mb 時依重要度只保留上限內的高斯
+    evaluate_run: str | None                     # M7e：網頁用的 evaluate run（None = latest）
 
 
 class ParamsConfig(Section):
@@ -469,10 +471,31 @@ class Measured(Section):
         return self
 
 
+class TourPoint(Section):
+    """網頁走動模式的導覽點（M7e）：名稱、地板上的位置 [x, z]、看的點 [x, y, z]（對齊後座標，公尺）。"""
+
+    name: Annotated[str, Field(min_length=1, max_length=20)]
+    position: tuple[float, float]
+    look_at: Vec3
+
+
 class Viewer(Section):
     camera_up: Vec3
     position: Vec3
     look_at: Vec3
+    # M7e：教室的走動模式（物品場景不會用到）
+    eye_height_m: Annotated[float, Field(ge=0.3, le=2.5)] = 1.5
+    walk_speed_mps: Annotated[float, Field(ge=0.1, le=5.0)] = 1.2
+    fov_deg: Annotated[float, Field(ge=30.0, le=110.0)] = 60.0
+    tour: list[TourPoint] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _tour_names(self) -> Viewer:
+        names = [t.name for t in self.tour]
+        dup = sorted({n for n in names if names.count(n) > 1})
+        if dup:
+            raise ValueError(f"tour 的名稱重複：{dup}")
+        return self
 
 
 class SceneConfig(Section):

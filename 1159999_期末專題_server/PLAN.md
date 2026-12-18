@@ -59,6 +59,12 @@
 >   覆蓋率 58.1% / 53.2%，高斯 3,188,393 / 3,000,000，訓練 364 / 495 分，GPU 5.3 / 6.1 GB。
 > **M7d 細節（房間量測與平面圖，第 5.21 節）：使用者同意（2026-12-16：「同意，六項都照建議，開始寫 M7d」）；
 > 驗收通過（2026-12-16，第 1–4 項；第 5 項 room_001 拍好後補做）**（實作說明、驗收數據見第 5.21 節末）。
+> M7d 已 commit（957dfcb，2026-12-16，使用者授權：「請修改成驗收通過，並commit」；未 push）。
+> **M7e 細節（網頁走動模式，第 5.22 節）：使用者同意（2026-12-16：「同意，都照建議」，八項都選 (a)）；
+> 驗收通過（2026-12-18，第 1–4 項；第 5 項手機延後、第 6 項 room_001 拍好後補做）**（驗收紀錄、實作說明見第 5.22 節）。
+> parity 的 `site/index.html` 比法改成「原版的每一行依原順序出現在新版」（2026-12-18 使用者同意）。
+> **M9（讀取 B0397 四鏡頭相機的資料，第 5.23 節）：使用者同意（2026-12-18：「都照建議」）**。分成 M9a 照片、
+> M9b 4 顆標定（Pi P5c 後）、M9c 錄影（Pi P5d 後）。決定 5：先完成 M7e 的驗收與 commit，再開始 M9a。
 > - M6e 驗收執行（2026-12-16，使用者執行；輸出在 `workspace/m6e_*.log`）：
 >   - `bash scripts/check.sh`：第一次 ruff 2 項（串列寫法、測試 import 排序）未過，修正（只改寫法）後全過（499 個單元測試）；
 >     `pytest -m parity` 20 passed、`pytest -m gpu` 15 passed。
@@ -2887,6 +2893,284 @@ M7 決定 7 (a)（房間尺寸只列出，不當門檻）、決定 8 (a)（由�
   `room_check.jpg`、`walkable.json`；1554 個相機位置中 727 個在格點範圍內，95.3% 在空地上。
   - 修正（驗收時發現）：格點範圍外的相機也畫在平面圖上，蓋到標題與比例尺；`draw_floorplan` 改為只畫格點範圍內的相機
     （範圍外的數量照舊寫在 log），`test_drawings` 加對應的檢查。修正後重跑第 1、4 項（run_20261216_223229）全過，圖正常。
+
+### 5.22 M7e 細節：網頁走動模式（2026-12-16；**使用者同意：「同意，都照建議」**）
+
+**背景**：使用者 2026-12-16：「請撰寫 M7e 計劃」。M7 決定 9 (a)（走動 + 環繞兩種，碰撞、導覽點、手機搖桿都做）已同意；
+M7 決定 10（部署）已在 M8d 完成（`gs3d deploy`），M7e 只剩走動模式與導覽點。
+
+**範圍**（第 5.12 節 M7e 第 1 項）
+- 教室場景（`type: room`）的網頁加「走動」模式：固定眼睛高度、電腦用鍵盤與滑鼠、手機用搖桿與手指，用 `walkable.json` 擋牆與桌椅；
+  保留「環繞」模式；導覽點。
+- export 把 `walkable.json`、房間尺寸、走動設定放進網頁設定與 `site/`（M7d 時 export 不改，這次改）。
+- 物品場景（`object`）的網頁與 export 輸出不變：網頁設定 json 不加鍵，檢視器走原本的程式（box_001 的 parity 照樣通過）。
+- 不在 M7e：
+  - 手機版較小的模型（決定 6）；
+  - 碰撞以外的物理（樓梯、跳躍、上下樓）；教室只有一層地板；
+  - 建築外觀、多個房間的連接。
+
+**現況（2026-12-16 查過程式與官方文件）**
+- 檢視器 `web/index.html`（單一檔案，export 只把它複製到 `site/`）：GaussianSplats3D 0.4.7 的 `Viewer`，用內建的環繞操作
+  （OrbitControls），初始視角來自場景檔 `viewer`（`camera_up`、`position`、`look_at`）。
+- export（`steps/export.py`）讀 evaluate latest 的 `metrics.json` 的 `object` 給網頁；教室時是 null，網頁不顯示尺寸。
+  不讀 `walkable.json`、`room`。
+- 流程順序 cleanup → evaluate → export：export 時 evaluate 已經有結果。
+- export 門檻通過就更新 `web/assets/`（`--no-latest` 也一樣，見決定 5）；`site/` 在 run 資料夾。
+- 網頁介面（M8）的「模型」頁用 iframe 開 `/viewer/?scene=`（`web/`），部署（M8d）整個複製 `site/`：
+  `site/` 多一個檔案時，兩者都不用改做法，只要 `check_site` 認得。
+- GaussianSplats3D 0.4.7（2026-12-16 讀 v0.4.7 的 README、`src/Viewer.js`、`src/DropInViewer.js`）：
+  - `useBuiltInControls: false`：不建立 OrbitControls，也不註冊滑鼠與 `keydown` 事件（內建快捷鍵 C、I、P、O、方向鍵等都不作用）；
+  - `camera`：可以傳入自己的 three.js 相機（`usingExternalCamera`），`cameraUp`、`initialCameraPosition` 只用在它自己建的相機；
+  - `selfDrivenMode`（預設 true）：`start()` 後每個畫面呼叫 `update()`、`render()`，用 `this.camera` 畫，
+    相機位置或方向有變就重畫，所以自己移動相機即可；
+  - 沒有設定 fov / near / far 的選項（內建相機 fov 50°、near 0.1、far 1000）：自己的相機自己設；
+  - README 的已知問題：「Sub-optimal performance on mobile devices」（手機效能較差）。
+  - 自己的相機時，視窗大小改變要不要自己更新 `aspect`：`updateForRendererSizeChanges` 沒讀到，實作時讀原始碼確認，沒處理就自己更新。
+- 伺服器環境沒有 node.js（2026-12-16 `which node` 沒有結果）：網頁的 JavaScript 無法自動測試（決定 8）。
+
+**做法**
+1. **網頁設定 json**（export，只有 `type: room` 時加鍵；物品場景的鍵不變）：
+   - `type: "room"`；
+   - `room`：evaluate 的 `length_m`、`width_m`、`height_m`、`yaw_deg`、`floor_y_m`、`measured_m`（沒有量到房間時 null）；
+   - `walk`：`file`（`<場景>_walkable.json`）、`floor_y`、`eye_height_m`、`speed_mps`、`fov_deg`、`evaluate_run`；
+     沒有 `walkable.json` 時 `file` 為 null（決定 4）；
+   - `tour`：導覽點清單（下面第 4 項）。
+2. **export 的改動**（`steps/export.py`）：
+   - evaluate run：latest；新參數 `params.export.evaluate_run`（null = latest）可指定（驗收用 `--set` 指定沒有設成 latest 的 run）。
+   - `walkable.json` 複製成 `<run>/<場景>_walkable.json`，門檻通過時再放到 `web/assets/` 與 `site/assets/`。
+   - 新檢查（都只警告）：
+     | 檢查 | 內容 |
+     |---|---|
+     | 可走範圍 | 有 `walkable.json` 且至少 1 格可走；沒有時網頁的走動只限制在裁切框內（決定 4） |
+     | 可走範圍與模型一致 | `walkable.json` 的 `cleanup_run` = export 的 cleanup run；不同時照樣使用（同一座標系），只提醒重跑 evaluate |
+     | 導覽點在可走範圍內 | 每個導覽點的格子可走；不可走的列出名稱，網頁上仍顯示（移過去時移到最近的可走格子） |
+   - `check_site`：網頁設定 json 有 `walk.file` 時，也檢查 `assets/<場景>_walkable.json` 存在（部署的檢查跟著生效）。
+   - `--no-latest`：不更新 `web/assets/`，只產生 run 內的 `site/`（決定 5）。
+3. **檢視器 `web/index.html`**（仍是單一檔案；物品場景走原本的程式，一行都不改它的行為）：
+   - 教室場景（設定 json 的 `type: "room"`）：
+     - 自己建立 three.js 的 `PerspectiveCamera`（fov `fov_deg` 預設 60°、near 0.05、far 200），傳給 `Viewer`，
+       並設 `useBuiltInControls: false`（決定 1）；
+     - **走動模式**（預設）：
+       - 眼睛高度 = 地板 y + `eye_height_m`（預設 1.5 m），不能上下移動；
+       - 電腦：W / S / ↑ / ↓ 前後、A / D 左右平移、← / → 轉身、滑鼠左鍵拖曳轉頭（上下最多 ±80°）、Shift 加速 2 倍（決定 2）；
+       - 手機：左下角虛擬搖桿（前後左右）、其他地方單指拖曳轉頭；
+       - 速度 `speed_mps`（預設 1.2 m/s）；每個畫面依實際經過的時間移動（不同手機的畫面更新率不影響速度）。
+     - **碰撞**：位置 (x, z) → 格子 `(floor((z − z0) / cell), floor((x − x0) / cell))`（同 `core/room.py` 的 `cells_of`），
+       只能站在 `1` 的格子：
+       - 每次移動拆成不超過半格的小步，不會一次跨過一格寬的牆；
+       - 整步不能走時，分別試只走 x、只走 z（沿著牆滑動）；
+       - 起點：第一個導覽點；沒有導覽點時用場景檔 `viewer.position`（高度換成眼睛高度），
+         所在格子不能走時移到最近的可走格子（網頁上提示）。
+       - 離障礙的距離已經在 evaluate 留了 0.25 m（`walk_clearance_m`），網頁用點碰撞即可。
+       - 沒有 `walkable.json` 時：只限制在場景的裁切框（x、z）內，資訊框提示「沒有可走範圍，不擋牆」。
+     - **環繞模式**：three.js 0.160.0 的 `OrbitControls`（`three/addons/controls/OrbitControls.js`，與 GaussianSplats3D 同版本的 three），
+       繞房間中心看整間教室（不碰撞，可以飛到房間外俯看）；切回走動時回到切換前的位置。
+     - **導覽點**：資訊框列出名稱，點一下用約 1 秒平滑移動過去（走動模式）。
+     - **小地圖**（決定 3）：右下角畫可走範圍、障礙、目前位置與面向；點小地圖上可走的地方就移過去。
+     - **目前座標**：資訊框顯示 x、z 與面向角度；「複製這個位置」按鈕把目前位置與看的方向複製成場景檔的一行
+       `- {name: "", position: [x, z], look_at: [x, y, z]}`（決定 3；給使用者加導覽點）。
+       瀏覽器剪貼簿只在 https 或 localhost 可用，不能用時改成顯示文字讓使用者自己選取複製。
+     - 資訊框：房間尺寸（量測、實測）、操作說明（依模式與電腦 / 手機切換）、走動 / 環繞切換按鈕。
+   - 程式來源標註與 `[引用]`：同現在的 index.html（GaussianSplats3D 的選項、three.js 的 OrbitControls）。
+4. **場景檔**（`config/schema.py` 的 `Viewer`，都可以省略）：
+   - `eye_height_m`（預設 1.5，0.3–2.5）、`walk_speed_mps`（預設 1.2，0.1–5）、`fov_deg`（預設 60，30–110）；
+   - `tour`：`[{name, position: [x, z], look_at: [x, y, z]}]`（預設空），名稱 1–20 字、不重複；
+   - 物品場景寫了這些鍵也不會用到（不報錯，網頁照舊環繞）。
+   - `_template_room.yaml`：加上這些鍵與註解（`tour` 用註解的範例，room_001 走過一次後再填）。
+5. **參數**：`params.yaml` 的 `export:` 加 `evaluate_run: null`。
+6. **文件**（先改文件再寫程式）：
+   - `docs/steps/export.md`：教室場景一節（加的檔案與鍵、檢查、`--no-latest`）；
+   - `docs/data_contracts.md`：網頁設定 json 的教室鍵、`site/` 的檔案；
+   - `docs/deploy.md`：`site/` 的檔案清單；
+   - README「教室場景」：網頁操作、加導覽點的步驟；`_template_room.yaml`。
+
+**需要使用者決定**（建議值寫在前面）
+1. 走動模式的相機與操作：
+   - (a) 教室場景用自己的 three.js 相機（`useBuiltInControls: false`），走動、環繞都由自己的程式控制，
+     切換模式不用重新載入模型；物品場景照舊用內建操作（建議）
+   - (b) 用網址參數 `?mode=walk` / `?mode=orbit` 切換，環繞模式沿用內建操作（程式較少，但切換時重新下載、處理約 100 MB 的模型）
+2. 電腦的操作：
+   - (a) WASD / 方向鍵、滑鼠拖曳轉頭、Shift 加速（建議；不用鎖定滑鼠，資訊框的按鈕照常可點）
+   - (b) 同 (a)，另加「點畫面鎖定滑鼠」（Pointer Lock，像電腦遊戲，移動滑鼠就轉頭，按 Esc 解除）
+3. 小地圖與座標：
+   - (a) 右下角小地圖（點一下移過去）+ 顯示目前座標、「複製這個位置」按鈕（建議；手機上找方向、加導覽點都方便）
+   - (b) 只顯示座標，不做小地圖
+4. 沒有 `walkable.json`（evaluate 沒跑、沒有量到可走範圍）時：
+   - (a) 走動模式照樣可用，只限制在裁切框內，網頁與 export 的 log 提示（建議）
+   - (b) 不提供走動模式，只有環繞
+5. `gs3d run export --no-latest`：
+   - (a) 不更新 `web/assets/`，只產生 run 內的 `site/`；物品場景也一樣（建議；試跑不會蓋掉網頁介面與本機檢視器看到的正式模型。
+     這是行為的改變：目前 `--no-latest` 仍會更新 `web/assets/`）
+   - (b) 照舊（驗收時改用 `--set params.export.web_dir=…` 指到另一個資料夾，但要先放一份 index.html）
+6. 手機效能：
+   - (a) 這次電腦與手機用同一個模型；驗收時記錄手機的載入時間與流暢度，不夠時另寫計劃做手機版較小的模型（建議；
+     要有教室的模型才知道實際效能）
+   - (b) 這次就做手機版（依重要度裁成約 100 萬顆，網頁依裝置自動選擇；site/ 多一個 .splat）
+7. 手機驗收：
+   - (a) 這次只驗收電腦；手機在 GitHub Pages 儲存庫建好後（或 room_001 時）再驗收（建議；網頁介面只聽本機，手機連不到）
+   - (b) 這次用區網：在伺服器的 `site/` 資料夾執行 `python -m http.server 8080 --bind 0.0.0.0`，手機連同一網路開
+     （要伺服器與手機在同一網路、防火牆允許）
+8. 網頁程式的測試：
+   - (a) 不加 JavaScript 自動測試（伺服器沒有 node.js）；碰撞的程式保持簡短，靠瀏覽器驗收清單（建議）
+   - (b) 在 gs3d 環境安裝 nodejs（由使用者執行 conda install），把走動與碰撞的程式拆成 `web/walk.js` 加 node 測試
+     （`site/` 多一個檔案，export、部署要跟著改）
+
+**測試**（單元測試）
+- export 端對端（合成的教室：沿用 `test_evaluate_room` 的 cleanup 與 evaluate，再跑 export）：
+  - 網頁設定 json 的 `type`、`room`、`walk`、`tour`；`<場景>_walkable.json` 在 run、`site/assets/`、`web/assets/`；
+  - 沒有 `walkable.json`、`cleanup_run` 不同、導覽點不可走時的警告；`params.export.evaluate_run` 指定 run；
+  - `--no-latest` 時不寫 `web/assets/`（決定 5 選 (a) 時）。
+- 物品場景：既有的 export 測試不改；加一項「網頁設定 json 沒有教室的鍵」。
+- `check_site`：有 `walk.file` 時缺檔要不通過；部署（`test_pipeline_deploy.py`）複製教室的 `site/`。
+- schema：`viewer` 新鍵的範圍、`tour` 的格式與名稱不重複。
+- 檢視器：`web/index.html` 的 import map 有 `three/addons/`、`<meta name="default-scene">` 仍只有一個（`build_site` 依賴）。
+
+**驗收**（使用者執行；不含手動停止）
+1. `bash scripts/check.sh` 全部通過。
+2. `pytest -m parity`、`pytest -m gpu` 全部通過（box_001 的 .splat 位元組相同）。
+3. `gs3d run export --scene table_001 --no-latest`：.splat 與 latest 的 export 位元組相同，網頁設定 json 的鍵相同
+   （時間與 run 名稱以外）；`web/assets/` 沒有被改（決定 5 選 (a) 時）。
+4. 教室模式的冒煙測試（桌子場景，只看功能，尺度沒有意義）：
+   `gs3d run export --scene table_001 --no-latest --set scene.type=room --set params.export.evaluate_run=run_20261216_223229
+   --set scene.viewer.eye_height_m=0.3 --set scene.viewer.walk_speed_mps=0.3`，
+   在該 run 的 `site/` 執行 `python -m http.server 8080`（從自己的電腦用 `ssh -L 8080:localhost:8080`），電腦瀏覽器確認：
+   - 走動：鍵盤、滑鼠拖曳、Shift；不能走進小地圖上的灰色格子、沿牆滑動；
+   - 環繞與走動切換；小地圖點一下移動；座標顯示與「複製這個位置」；
+   - 物品場景（`?scene=table_001` 的正式網頁）照舊。
+5. （決定 7）手機：載入、搖桿、拖曳轉頭、記錄載入時間與流暢度。
+6. （room_001 拍好後補做）在教室裡走動不穿牆、導覽點、整體觀感。
+
+**驗收紀錄**（第一次執行 2026-12-16，使用者執行；`workspace/m7e_*.log`，2026-12-18 Claude 讀 log 確認）
+- 第 1 項：ruff、mypy、675 個單元測試全過（`m7e_check.log`）。
+- 第 2 項：gpu 16 passed（`m7e_gpu.log`）；parity 19 passed、1 failed（`m7e_parity.log`）：
+  `test_export_matches_original` 的 `site/index.html` 比對。原因是計劃寫錯：M7e 把物品場景的程式移進 `else` 區塊
+  （新版多約 400 行），「M6a 的兩行換回原版後逐位元組相同」不可能成立；程式本身沒有問題。
+  - 比對原版與新版：檔頭註解、M6a 的兩行以外，原版的每一行都依原順序留在新版。
+  - 使用者同意（2026-12-18：「同意，照建議修改 parity 測試」）：改成「原版的每一行（檔頭註解以外；預設場景那一行換成
+    M6a 的寫法）都依原順序出現在新版」。`.splat`、網頁設定、stats 的比對不變。
+  - 重跑（2026-12-18）：`check.sh` 675 passed、全部通過（`m7e_check2.log`）；parity 20 passed（`m7e_parity2.log`）。
+- 第 3 項通過（`m7e_export_object.log`，run_20261216_235403）：`.splat` 與 latest（run_20261215_224916）位元組相同，
+  網頁設定 json 的鍵相同；`web/assets/table_001.*` 的修改時間仍是 2026-12-15（`--no-latest` 沒有改寫）。
+- 第 4 項通過：export（`m7e_export_room.log`，run_20261216_235422：可走 103 格、site/ 5 個檔案）；
+  瀏覽器確認（走動、環繞切換、小地圖、座標與複製、物品場景照舊）使用者完成（2026-12-18：「瀏覽器確認也做完了」）。
+- 第 5 項依決定 7 延後；第 6 項等 room_001。
+
+**時間估計**：程式與文件約 1 天（大部分是 index.html 的走動程式）；驗收第 3、4 項各約 1–2 分鐘（.splat 約 44 MB）。
+
+**實作說明**（2026-12-16；沒有執行任何程式）
+- `steps/export.py`：
+  - `evaluate_dir`：`params.export.evaluate_run` 指定時找不到就是執行錯誤；null 時用 latest，沒有 latest 照舊只提示。
+    物體尺寸也改從這個 run 讀（null 時與原本相同）。
+  - `room_web`：教室的 `type`、`room`、`walk`、`tour` 與三項只警告的檢查；`walkable.json` 沒有可走的格子時當成沒有
+    （`walk.file` 為 null，網頁只限制在裁切框內，不會被困在原地）。導覽點的格子用 `core/room.py` 的 `cells_of`。
+    地板高度：`walkable.json` 的 `floor_y`，沒有時用 evaluate `room` 的 `floor_y_m`，再沒有時用 board.yaml 推得的值。
+  - `walkable.json` 原樣複製（文字相同）成 `run_*/<scene>_walkable.json`，再硬連結到 `web/assets/`、`site/assets/`。
+  - `site_files`、`check_site`：網頁設定有 `walk.file` 時多檢查一個檔，且檔名必須是 `<scene>_walkable.json`
+    （部署讀的是 run 內的 json，檔名固定就不會複製到 `assets/` 以外）。物品場景的檢查內容與訊息不變。
+  - `--no-latest`：`web/assets/` 不更新，stats 的 `web_assets` 為 null（決定 5）；`site/` 照常產生。
+- `config/schema.py`：`Viewer` 加 `eye_height_m`、`walk_speed_mps`、`fov_deg`、`tour`（`TourPoint`，名稱不重複）；
+  `ExportParams.evaluate_run`。預設值會出現在 `config_used.yaml`（同 M7d 的 `room_dims_m`）。
+- `web/index.html`：
+  - 物品場景的程式移到 `else` 裡，內容不變（縮排也沒改，方便比對）。
+  - 教室場景：`startRoom` 用動態 `import()` 載入 three.js 與 OrbitControls（物品場景不多載入）；
+    自己的 `PerspectiveCamera` 傳給 `Viewer`（`useBuiltInControls: false`），每個畫面自己更新相機，繪製仍由檢視器自己的迴圈負責。
+  - 視窗大小改變時網頁自己更新相機的 `aspect`（沒有確認檢視器對外部相機會不會做；做兩次也沒有影響）。
+  - 拖曳轉頭是「拖曳畫面」的方向（往右拖 = 往左轉，同街景）；← / → 約每秒 90°；手機搖桿只在 `(pointer: coarse)` 的裝置顯示。
+  - 點標題可以收合資訊框（手機畫面小）。
+- 測試（伺服器沒有 node.js，網頁的程式只檢查關鍵字，行為靠驗收第 4 項）：
+  - `test_steps_back.py`：`test_export_room`（教室的網頁設定、可走範圍放進 run / site / web、三項檢查、
+    指定 evaluate run、cleanup run 不同、沒有可走的格子、指定的 run 不存在）、`test_export_no_latest_keeps_web`、
+    物品場景沒有教室的鍵、`test_export_site_helpers` 的可走範圍、`test_viewer_html_room_mode`；
+  - `test_pipeline_deploy.py`：`test_deploy_room_site`（部署一起複製、少了就不部署）；
+  - `test_config.py`：`viewer` 新鍵的範圍、導覽點格式與名稱重複、預設值。
+
+### 5.23 M9 計劃書：讀取 B0397 四鏡頭相機的資料（2026-12-18；**使用者同意：「都照建議」**）
+
+**背景**：拍攝端從 2 台 USB 相機換成 B0397（4 顆 IMX477，一張 4 合 1 畫面；`../1159999_期末專題_pi/PLAN.md` 第 10 節）。
+Pi 端 P5b（拍照）2026-12-18 驗收通過，照片格式已確定；P5 決定 7：「P5b 驗收後寫伺服器計劃」。
+伺服器目前只讀得懂 USB 的格式（`group_xxxxx/cam0.jpg、cam1.jpg`），B0397 的照片 session 匯入時會因為沒有 cam0.jpg 失敗。
+
+**B0397 照片的格式**（Pi PLAN 第 10.13 節，已驗收）
+```
+<session>/session.json   format_version: 2（沒有這個欄位 = USB）、camera: "B0397"、
+                         quad: {size [4056, 3040], tile [2028, 1520], bit_depth, frame_duration_us, expected_fps,
+                                jpeg_quality, tiles {"0": [列, 行]…}, display_rotation {"0": 90…}}、
+                         cameras: [{id: 0–3, name: "RX0"…, tile: [列, 行], rect: [x, y, 寬, 高]}]、
+                         controls: {wanted, readback, mismatch}（4 顆共用）
+<session>/group_xxxxx/quad.jpg      4 合 1 原始 JPEG（Pi 的編碼器輸出，品質 90、YUV 4:2:0）
+<session>/group_xxxxx/group.json    frames: [{cam: "quad", file: "quad.jpg", t_mono, t_wall, t_sensor, bytes, raw_mjpeg}]、
+                                    controls_wanted、controls_readback、throttled、temp_c、retake、retake_reasons
+                                    （沒有 skew_ms、focus_readback）
+session_summary.json、SHA256SUMS、notes.txt：同 USB
+```
+- 4 顆的邏輯相機 cam0–cam3 = RX0–RX3，各自是 `quad.jpg` 中 `rect` 的那一格（2028×1520）。
+- 影像不轉正（Pi 決定：方向交給標定；`display_rotation` 只給人看）。COLMAP、gsplat 不需要影像是正的。
+- 上下兩排差約一幀（Pi PLAN 第 10.8 節，平均 0.13 秒）。拍照時 rig 不動，照片不受影響；錄影才要處理（M9c）。
+
+**子階段**（一次一個；格式由 Pi 端先定）
+| 子階段 | 內容 | 何時 |
+|------|------|------|
+| **M9a 照片** | ingest、preprocess 讀 B0397 的照片 session；切格輸出 `images/cam0–3/`；之後的 sfm（不固定內參）、align 以後照舊 | 現在（本節細節） |
+| M9b 4 顆標定 | rig.yaml 4 顆相機的格式、align 的相機間距檢查改成 3 對、sfm 的 rig 設定與外參檢查（程式已支援任意台數，確認並測試） | Pi P5c（4 顆標定）驗收後另寫細節 |
+| M9c 錄影 | ingest、preprocess 讀 `quad.mjpeg`；下排比上排晚一幀的處理 | Pi P5d（錄影）驗收後另寫細節 |
+
+**M9a 細節**
+1. **ingest**（照片模式，依 `session.json` 的 `format_version` 分支；USB 的程式與輸出不變）
+   - 每組檢查 `quad.jpg`：SHA-256、JPEG 結構、可解碼、大小 = group.json、解析度 = `quad.size`（4056×3040）。
+   - `manifest.csv`：每組 4 列（cam 0–3），`file` 都是 `group_xxxxx/quad.jpg`，另加 `crop` 欄（`x,y,寬,高`）。
+     **USB session 的 CSV 欄位與內容不變**（box_001 的 parity 測試照舊通過）。
+   - stats 的 `image_size` = 格的大小 `quad.tile`（2028×1520），`cameras` = [0, 1, 2, 3]，另記 `camera: "B0397"`、`quad`。
+   - 標定比對：rig.yaml 的設定檔要有 4 顆、解析度 2028×1520；目前沒有 → 「設定檔已標定」只警告，sfm 讓 COLMAP 自行估內參（同現在沒有標定時）。
+   - **不適用的檢查**（決定 3）：「時間差 ≤ 20 ms 的組比例」（4 格是同一張畫面）、「對焦讀回與標定相同」（B0397 讀不到對焦）。
+   - 新記錄（只記錄，不檢查）：每組 Pi 讀回的曝光、增益寫進 `groups.csv`。Pi 已經依讀回檢查標記待重拍，ingest 照舊統計待重拍的組。
+   - 縮圖總覽：每組 4 格依 `display_rotation` 轉正後排列（只給人看）。
+2. **preprocess**（照片模式）
+   - 每組解碼一次 `quad.jpg`，依 `rect` 切成 4 格；模糊、重複、曝光的判定照舊（每格當成一台相機，門檻不變）。
+   - 輸出 `images/cam<i>/<組>.jpg`：切出的格重新壓成 JPEG（決定 1）。檔名、`images.csv` 的格式和 USB 相同，sfm 以後的步驟不用改。
+   - stats 記 `tile_jpeg`（品質、取樣方式）與切格來源，方便追查。
+3. **文件**：`docs/data_contracts.md`（B0397 的 session 格式）、`docs/steps/ingest.md`、`docs/steps/preprocess.md`、README。
+4. **測試**（合成資料，不需要 Pi）：
+   - 合成一個 B0397 照片 session（4 格各塗不同顏色與紋理、tiles 不是預設順序）→ ingest → preprocess：
+     `images/cam<i>/` 的內容是對的那一格、和原圖切格的差異很小（PSNR 下限寫在測試裡）、images.csv 有 4 台相機。
+   - ingest 的檢查：缺 `quad.jpg`、大小不符、解析度不符、`rect` 超出畫面；不適用的兩項不出現在 checks.json。
+   - USB 的既有測試與 parity 全部照舊。
+
+**M9a 驗收**（使用者）
+1. `bash scripts/check.sh` 全過；`pytest -m parity` 照舊通過。
+2. 把 Pi P5b 驗收拍的 `p5b_test` 傳到伺服器（rsync，Pi 網頁檔案頁有指令），新增 `configs/scenes/p5b_test.yaml`
+   （從 `_template_tabletop.yaml` 複製，只供驗收，之後可刪）。
+3. `gs3d run ingest --scene p5b_test --source <資料夾>`：必要條件全過；縮圖總覽 4 格都正確、轉正。
+4. `gs3d run preprocess --scene p5b_test`：`images/cam0–3/` 各 6 張（或扣掉 Pi 標記待重拍的組），
+   切格的 PSNR（相對原圖切格）記在 stats（只記錄）。
+5. （選做，只當觀察）`gs3d run sfm --scene p5b_test`：6 組 × 4 張 = 24 張，不固定內參，看能不能重建。
+
+**時間估計**：程式與文件約半天；驗收約 10 分鐘（不含選做的 sfm）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **切出的格怎麼存**：
+   - (a) 重新壓成 JPEG，品質 100、色彩不降取樣（4:4:4；OpenCV `IMWRITE_JPEG_SAMPLING_FACTOR`，gs3d 環境的 cv2 有這個選項，
+     實作前再查文件確認值）。檔名照舊 `.jpg`，下游不用改；多一次壓縮，誤差很小（測試量 PSNR）。每張約 2–4 MB（未實測）（建議）
+   - (b) PNG 無損：下游約 8 處寫死 `.jpg`（images.csv 重建、sfm 配對清單、views、plots 等）都要改；每張較大（未實測）。
+   - 不能無損裁切原 JPEG：寬 2028 不是 16 的倍數，右邊兩格的起點不在 JPEG 區塊邊界上。
+2. **在哪一步切格**：
+   - (a) preprocess（raw 只保存 Pi 的 `quad.jpg`，原始資料只增不刪；切出的格是 preprocess run 的產出）（建議）
+   - (b) ingest 時就切好存進 raw（raw 多一份資料，且不是 Pi 的原檔）
+3. **不適用的檢查**：B0397 的 session 不做「時間差比例」與「對焦讀回與標定相同」兩項（檢查定義的變更，需要同意）。
+   - (a) 不做，checks.json 不列（建議）
+   - (b) 列出但標成「不適用」並通過
+4. **Pi 讀回的曝光、增益**：
+   - (a) 只記錄在 `groups.csv`，不另加檢查（Pi 已標記待重拍）（建議）
+   - (b) 另加檢查：整個 session 的曝光、增益一致（新門檻）
+5. **和 M7e 的順序**：M7e（網頁走動模式）實作完成、待驗收，15 個檔案還沒 commit。
+   - (a) 先完成 M7e 的驗收與 commit，再開始 M9a（一次一個階段）（建議）
+   - (b) M7e 先放著，先做 M9a（之後兩者分開 commit）
+
+**使用者的決定**（2026-12-18：「都照建議」）
+1. 切出的格重新壓成 JPEG（品質 100、4:4:4），檔名照舊 `.jpg`。
+2. 在 preprocess 切格；raw 只保存 Pi 的 `quad.jpg`。
+3. B0397 的 session 不做「時間差比例」與「對焦讀回與標定相同」兩項，checks.json 不列。
+4. Pi 讀回的曝光、增益只記錄在 `groups.csv`，不另加檢查。
+5. 先完成 M7e 的驗收與 commit，再開始 M9a。
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

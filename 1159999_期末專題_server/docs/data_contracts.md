@@ -488,3 +488,23 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
 ```
 - `rows[i][j]`（`1` = 可走）是 z 第 i 列、x 第 j 行的格子，範圍 x ∈ [origin_x + j·cell, origin_x + (j+1)·cell)、
   z ∈ [origin_z + i·cell, origin_z + (i+1)·cell)；align 的公尺座標。共 `nz` 列，每列 `nx` 個字元。
+
+## 21. 教室的網頁設定（M7e：export 的教室場景，docs/steps/export.md）
+
+**網頁設定 `<scene>.json` 的教室鍵**（只有場景 `type: room` 時；物品場景沒有這四個鍵）：
+```json
+{"type": "room",
+ "room": {"length_m": 8.02, "width_m": 6.01, "height_m": 3.0, "yaw_deg": 10.0, "floor_y_m": -0.0024,
+          "measured_m": [8.0, 6.0, 3.0]},
+ "walk": {"file": "room_001_walkable.json", "floor_y": -0.0024, "eye_height_m": 1.5, "speed_mps": 1.2, "fov_deg": 60.0,
+          "evaluate_run": "run_…", "crop_xz": [[-5.0, -4.0], [5.0, 4.0]]},
+ "tour": [{"name": "講台", "position": [0.0, -3.5], "look_at": [0.0, 1.2, 0.0]}]}
+```
+- `room`：evaluate 的 `metrics.json` 的 `room`（取這幾個鍵）；沒有量到房間或沒有 evaluate 時 null。
+- `walk.file`：`assets/` 裡的可走範圍（`walkable.json` 的複本，格式同第 20 節）；沒有時 null。
+  `walk.floor_y`：`walkable.json` 的 `floor_y`；沒有時用 board.yaml 推得的地板高度。
+  `walk.crop_xz`：場景裁切框的 x、z 範圍 `[[x_min, z_min], [x_max, z_max]]`（沒有可走範圍時網頁只限制在這裡面；沒有框時 null）。
+  `walk.evaluate_run`：用到的 evaluate run（沒有時 null）。
+- `tour`：場景檔 `viewer.tour`（沒有時空清單）；`position` 是地板上的 x、z（高度用眼睛高度）。
+
+**`site/`**：教室場景有可走範圍時多 `assets/<scene>_walkable.json`（部署時一起複製）。

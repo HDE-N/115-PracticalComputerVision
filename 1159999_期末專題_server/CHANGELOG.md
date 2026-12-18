@@ -4,6 +4,22 @@
 
 ## [未發布]
 
+### 新增（M7e：網頁走動模式，2026-12-16，驗收通過 2026-12-18：675 單元測試、parity 20、gpu 16、table_001 物體模式不變、教室模式瀏覽器確認；手機與 room_001 待補）
+- 細節計劃 PLAN.md 第 5.22 節（使用者：「同意，都照建議」）。物品場景的網頁、網頁設定 json 與 .splat 不變；門檻不變。
+- 教室場景（`type: room`）的網頁（`web/index.html`）：
+  - 走動模式（預設）：眼睛高度固定；電腦 WASD / 方向鍵、滑鼠拖曳轉頭、Shift 加速；手機左下角搖桿、單指拖曳；
+    用 `walkable.json` 擋牆與桌椅、沿牆滑動；沒有可走範圍時只限制在裁切框內。
+  - 環繞模式（three.js OrbitControls）可以切換；導覽點；右下角小地圖（點一下移過去）；目前座標與「複製這個位置」。
+- export：教室場景的網頁設定加 `type`、`room`、`walk`、`tour`，`walkable.json` 複製成 `<scene>_walkable.json`
+  放進 `web/assets/` 與 `site/`（部署一起複製）；新檢查「可走範圍」「可走範圍與模型一致」「導覽點在可走範圍內」（都只警告）；
+  `params.export.evaluate_run`（null = latest）。
+- 場景檔 `viewer` 新增選填鍵 `eye_height_m`、`walk_speed_mps`、`fov_deg`、`tour`；`_template_room.yaml` 加上這些鍵。
+- **行為改變**：`gs3d run export --no-latest` 不再更新 `web/assets/`（只產生 run 內的 `site/`；物品場景也一樣）。
+- 文件：docs/steps/export.md「教室場景」、docs/data_contracts.md 第 21 節、docs/deploy.md、docs/api.md、README「教室場景」。
+- **parity 比法改變**（2026-12-18 使用者同意）：export 的 `site/index.html` 原本要「M6a 的兩行換回原版後逐位元組相同」，
+  M7e 把物品場景的程式移進 `else` 區塊後不可能相同；改成「原版的每一行（檔頭註解以外）都依原順序出現在新版」
+  （新版只多出行，物品場景的程式一字不改）。`.splat`、網頁設定、stats 的比對不變。
+
 ### 新增（M7d：房間量測與平面圖，2026-12-16，驗收通過 2026-12-16：663 單元測試、parity 20、gpu 16、table_001 物體模式不變、教室模式試跑；room_001 待拍）
 - 細節計劃 PLAN.md 第 5.21 節（使用者：「同意，六項都照建議，開始寫 M7d」）。物品場景的 evaluate 結果不變；
   其他步驟的做法、檢查與門檻不變；export 不改（M7e）。

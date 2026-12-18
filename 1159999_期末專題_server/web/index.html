@@ -2,13 +2,20 @@
 <!--
   S14 網頁檢視器：?scene=<名稱> 載入 assets/<名稱>.json（初始視角、資訊）與 assets/<名稱>.splat（S14/export.py 產生）。
   開啟方式：cd web && python -m http.server 8080 → http://localhost:8080/?scene=box_001（遠端用 ssh -L 8080:localhost:8080）
+  教室場景（設定 json 的 type 為 "room"，M7e）：走動模式（預設）與環繞模式，見 docs/steps/export.md「教室場景」。
+  物品場景的程式（下面 else 的部分）與 M7e 之前相同。
 
   程式來源：
     ① 外部（從 jsDelivr CDN 載入，未複製原始碼）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）
-       的 Viewer（含 antialiased 選項，2026-12-12 HQ_PLAN.md C 階段）、addSplatScene、SceneFormat；
-       three.js 0.160.0（MIT，GaussianSplats3D 的 peerDependency ≥ 0.160.0）
-    ② 本專題既有：S14/export.py 產生的 assets/<scene>.json、<scene>.splat
-    ③ 自行撰寫：參數讀取、載入流程、資訊框、錯誤顯示
+       的 Viewer（含 antialiased 選項，2026-12-12 HQ_PLAN.md C 階段；M7e：camera、useBuiltInControls 選項）、
+       addSplatScene、SceneFormat；
+       three.js 0.160.0（MIT，GaussianSplats3D 的 peerDependency ≥ 0.160.0；M7e：PerspectiveCamera、
+       examples/jsm 的 OrbitControls）
+    ② 本專題既有：S14/export.py 產生的 assets/<scene>.json、<scene>.splat；
+       M7e：evaluate 的 walkable.json（export 複製成 assets/<scene>_walkable.json；格子的換算同 core/room.py 的 cells_of）
+    ③ 自行撰寫：參數讀取、載入流程、資訊框、錯誤顯示；
+       M7e（2026-12-16）：教室的走動模式（鍵盤、滑鼠拖曳、手機搖桿、碰撞與沿牆滑動）、環繞模式切換、導覽點、
+       小地圖、目前座標與「複製這個位置」
 -->
 <html lang="zh-Hant">
 <head>
@@ -25,8 +32,21 @@
   #panel h1 { margin: 0 0 6px; font-size: 16px; }
   #panel .muted { color: #aaa; font-size: 12px; }
   #panel .err { color: #ff8a80; white-space: pre-wrap; }
+  #panel .warn { color: #ffd180; font-size: 12px; }
   #panel table { border-collapse: collapse; }
   #panel td { padding: 0 10px 0 0; vertical-align: top; }
+  #panel button { margin: 2px 4px 2px 0; padding: 3px 9px; border: 1px solid #666; border-radius: 4px;
+                  background: #2c2c2c; color: #eee; font-size: 13px; cursor: pointer; }
+  #panel button.on { background: #2e6bd8; border-color: #2e6bd8; }
+  #panel .tour { margin-top: 4px; }
+  /* M7e：走動模式的小地圖與手機搖桿 */
+  #minimap { position: fixed; right: 12px; bottom: 12px; z-index: 10; border: 1px solid #888; border-radius: 4px;
+             background: rgba(20, 20, 20, 0.6); image-rendering: pixelated; cursor: crosshair; touch-action: none; }
+  #joy { position: fixed; left: 24px; bottom: 24px; z-index: 10; width: 120px; height: 120px; border-radius: 50%;
+         background: rgba(255, 255, 255, 0.12); border: 2px solid rgba(255, 255, 255, 0.35); touch-action: none; }
+  #joy .knob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%;
+               background: rgba(255, 255, 255, 0.45); pointer-events: none; }
+  canvas { touch-action: none; }
 </style>
 <script type="importmap">
 {
@@ -81,6 +101,388 @@
     body.append(d);
   }
 
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  // ================================================================ 教室場景（M7e）
+  async function startRoom(cfg) {
+    // three.js 與 OrbitControls 只在教室場景載入（物品場景不多載入任何模組）
+    const THREE = await import("three");
+    // [引用] three.js 0.160.0 examples/jsm/controls/OrbitControls.js：環繞模式（target、enableDamping、update）
+    const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+
+    const W = cfg.walk || {};
+    const floorY = W.floor_y ?? 0;
+    const eyeY = floorY + (W.eye_height_m ?? 1.5);
+    const speed = W.speed_mps ?? 1.2;
+    const crop = W.crop_xz || null;                    // [[x_min, z_min], [x_max, z_max]]
+    const tour = Array.isArray(cfg.tour) ? cfg.tour : [];
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    const D2R = Math.PI / 180;
+    const PITCH_MAX = 80 * D2R;
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+    // ---- 可走範圍（walkable.json：rows[i][j] = z 第 i 列、x 第 j 行，"1" = 可走；同 core/room.py 的 cells_of）
+    let grid = null;
+    if (W.file) {
+      const r = await fetch(`assets/${W.file}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(`找不到 assets/${W.file}（HTTP ${r.status}）：請重新執行 gs3d run export`);
+      const g = await r.json();
+      grid = { x0: g.origin_xz[0], z0: g.origin_xz[1], cell: g.cell_m, nx: g.nx, nz: g.nz, rows: g.rows };
+    }
+    function walkable(x, z) {
+      if (grid) {
+        const i = Math.floor((z - grid.z0) / grid.cell), j = Math.floor((x - grid.x0) / grid.cell);
+        return i >= 0 && i < grid.nz && j >= 0 && j < grid.nx && grid.rows[i].charCodeAt(j) === 49;   // "1"
+      }
+      if (crop) return x >= crop[0][0] && x <= crop[1][0] && z >= crop[0][1] && z <= crop[1][1];
+      return true;
+    }
+    function nearestWalkable(x, z) {
+      if (walkable(x, z)) return [x, z];
+      if (!grid) return crop ? [clamp(x, crop[0][0], crop[1][0]), clamp(z, crop[0][1], crop[1][1])] : [x, z];
+      let best = [x, z], bd = Infinity;                // 格子中心中最近的可走格子（export 保證至少 1 格可走）
+      for (let i = 0; i < grid.nz; i++) {
+        const rw = grid.rows[i];
+        for (let j = 0; j < grid.nx; j++) {
+          if (rw.charCodeAt(j) !== 49) continue;
+          const cx = grid.x0 + (j + 0.5) * grid.cell, cz = grid.z0 + (i + 0.5) * grid.cell;
+          const d = (cx - x) ** 2 + (cz - z) ** 2;
+          if (d < bd) { bd = d; best = [cx, cz]; }
+        }
+      }
+      return best;
+    }
+
+    // ---- 狀態：位置 (x, z)、轉向 yaw（0 = 看向 −z）、俯仰 pitch
+    const pos = { x: 0, z: 0 };
+    let yaw = 0, pitch = 0;
+    let mode = "walk";                                 // "walk" | "orbit"
+    let orbit = null;                                  // 環繞模式的 OrbitControls（第一次切換時建立）
+    let anim = null;                                   // 平滑移動（導覽點、小地圖）
+    function lookFrom(x, y, z, at) {                   // 從 (x, y, z) 看向 at 的 yaw、pitch
+      const dx = at[0] - x, dy = at[1] - y, dz = at[2] - z;
+      return [Math.atan2(-dx, -dz), clamp(Math.atan2(dy, Math.hypot(dx, dz)), -PITCH_MAX, PITCH_MAX)];
+    }
+    const notes = [];
+    if (tour.length) {
+      pos.x = tour[0].position[0]; pos.z = tour[0].position[1];
+      [yaw, pitch] = lookFrom(pos.x, eyeY, pos.z, tour[0].look_at);
+    } else {
+      pos.x = cfg.position[0]; pos.z = cfg.position[2];
+      [yaw, pitch] = lookFrom(pos.x, eyeY, pos.z, cfg.look_at);
+    }
+    if (!walkable(pos.x, pos.z)) {
+      [pos.x, pos.z] = nearestWalkable(pos.x, pos.z);
+      notes.push("起點不在可走範圍內，已移到最近的可走位置。");
+    }
+
+    // ---- 相機與檢視器
+    // [引用] GaussianSplats3D 0.4.7 Viewer：camera（使用自己的 three.js 相機）、useBuiltInControls: false
+    //        （不建立內建的 OrbitControls、不註冊滑鼠與鍵盤事件）；selfDrivenMode（預設 true）每個畫面以 this.camera 繪製，
+    //        相機位置或方向改變時重畫（v0.4.7 src/Viewer.js，2026-12-16 讀）。其他選項同物品場景。
+    const camera = new THREE.PerspectiveCamera(W.fov_deg ?? 60, innerWidth / innerHeight, 0.05, 200);
+    camera.rotation.order = "YXZ";
+    function applyWalkCamera() {
+      camera.position.set(pos.x, eyeY, pos.z);
+      camera.rotation.set(pitch, yaw, 0, "YXZ");
+    }
+    applyWalkCamera();
+    addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+    const viewer = new GaussianSplats3D.Viewer({
+      camera,
+      useBuiltInControls: false,
+      sharedMemoryForWorkers: false,
+      gpuAcceleratedSort: false,
+      antialiased: !!cfg.antialiased,
+    });
+
+    // ---- 資訊框
+    const t = document.createElement("table");
+    t.append(row("高斯數", cfg.n_gaussians.toLocaleString()));
+    t.append(row("檔案", `${cfg.splat}（${cfg.size_mb} MB）`));
+    if (cfg.room) {
+      const r = cfg.room;
+      t.append(row("房間（量測）", `${r.length_m.toFixed(2)} × ${r.width_m.toFixed(2)} × 高 ${r.height_m.toFixed(2)} m`));
+      t.append(row("房間（實測）", r.measured_m ? r.measured_m.join(" × ") + " m" : "未提供"));
+    }
+    body.append(t);
+    const modeBox = el("div");
+    const bWalk = el("button", "on", "走動"), bOrbit = el("button", "", "環繞");
+    modeBox.append(bWalk, bOrbit);
+    body.append(modeBox);
+    if (tour.length) {
+      const tb = el("div", "tour");
+      tb.append(el("span", "muted", "導覽："));
+      for (const p of tour) {
+        const b = el("button", "", p.name);
+        b.addEventListener("click", () => goTour(p));
+        tb.append(b);
+      }
+      body.append(tb);
+    }
+    const posLine = el("div", "muted");
+    const bCopy = el("button", "", "複製這個位置");
+    body.append(posLine, bCopy);
+    if (!grid) notes.push("沒有可走範圍（walkable.json）：不擋牆，只限制在裁切框內。");
+    for (const n of notes) body.append(el("div", "warn", n));
+    const hint = el("div", "muted");
+    body.append(hint);
+    const info = el("div", "muted", `單位公尺、Y 朝上｜匯出 ${cfg.export_run}` + (cfg.antialiased ? "｜抗鋸齒" : ""));
+    body.append(info);
+    document.getElementById("title").addEventListener("click", () => {   // 點標題收合資訊框（手機畫面小）
+      body.style.display = body.style.display === "none" ? "" : "none";
+    });
+
+    // ---- 小地圖（x 向右、z 向下，同 floorplan.png）
+    let mini = null;
+    const ext = grid ? [grid.x0, grid.z0, grid.x0 + grid.nx * grid.cell, grid.z0 + grid.nz * grid.cell]
+                     : (crop ? [crop[0][0], crop[0][1], crop[1][0], crop[1][1]] : null);
+    if (ext) {
+      const side = touch ? 150 : 200;
+      const s = side / Math.max(ext[2] - ext[0], ext[3] - ext[1]);       // 每公尺幾個像素
+      const cw = Math.max(1, Math.round((ext[2] - ext[0]) * s)), ch = Math.max(1, Math.round((ext[3] - ext[1]) * s));
+      const cvs = el("canvas");
+      cvs.id = "minimap"; cvs.width = cw; cvs.height = ch;
+      document.body.append(cvs);
+      const bg = document.createElement("canvas");
+      if (grid) {
+        bg.width = grid.nx; bg.height = grid.nz;
+        const bctx = bg.getContext("2d");
+        const img = bctx.createImageData(grid.nx, grid.nz);
+        for (let i = 0; i < grid.nz; i++) {
+          for (let j = 0; j < grid.nx; j++) {
+            const k = 4 * (i * grid.nx + j), w = grid.rows[i].charCodeAt(j) === 49;
+            img.data[k] = w ? 200 : 70; img.data[k + 1] = w ? 235 : 70; img.data[k + 2] = w ? 200 : 70;
+            img.data[k + 3] = w ? 230 : 160;
+          }
+        }
+        bctx.putImageData(img, 0, 0);
+      } else {
+        bg.width = 1; bg.height = 1;
+        const bctx = bg.getContext("2d");
+        bctx.fillStyle = "rgba(200,235,200,0.5)"; bctx.fillRect(0, 0, 1, 1);
+      }
+      mini = { cvs, ctx: cvs.getContext("2d"), bg, s, ext };
+      cvs.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const rect = cvs.getBoundingClientRect();
+        const x = ext[0] + (e.clientX - rect.left) * (cw / rect.width) / s;
+        const z = ext[1] + (e.clientY - rect.top) * (ch / rect.height) / s;
+        const [nx, nz] = nearestWalkable(x, z);
+        if (mode !== "walk") setMode("walk");
+        animateTo(nx, nz, yaw, pitch, 0.6);
+      });
+    }
+    function drawMini() {
+      if (!mini) return;
+      const { cvs, ctx, bg, s, ext } = mini;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      ctx.drawImage(bg, 0, 0, cvs.width, cvs.height);
+      ctx.fillStyle = "#ffd54f";
+      for (const p of tour) {
+        ctx.fillRect((p.position[0] - ext[0]) * s - 2, (p.position[1] - ext[1]) * s - 2, 4, 4);
+      }
+      const px = (pos.x - ext[0]) * s, pz = (pos.z - ext[1]) * s;
+      ctx.strokeStyle = "#ff7043"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px, pz);
+      ctx.lineTo(px - Math.sin(yaw) * 12, pz - Math.cos(yaw) * 12); ctx.stroke();
+      ctx.fillStyle = "#ff7043";
+      ctx.beginPath(); ctx.arc(px, pz, 4, 0, 2 * Math.PI); ctx.fill();
+    }
+
+    // ---- 手機搖桿
+    const joy = { x: 0, y: 0, id: null };
+    if (touch) {
+      const base = el("div"); base.id = "joy";
+      const knob = el("div", "knob");
+      base.append(knob);
+      document.body.append(base);
+      const R = 45;
+      const setKnob = (e) => {
+        const rect = base.getBoundingClientRect();
+        let ox = e.clientX - (rect.left + rect.width / 2), oy = e.clientY - (rect.top + rect.height / 2);
+        const d = Math.hypot(ox, oy);
+        if (d > R) { ox *= R / d; oy *= R / d; }
+        joy.x = ox / R; joy.y = oy / R;
+        knob.style.transform = `translate(${ox}px, ${oy}px)`;
+      };
+      base.addEventListener("pointerdown", (e) => {
+        e.preventDefault(); joy.id = e.pointerId; base.setPointerCapture(e.pointerId); setKnob(e); anim = null;
+      });
+      base.addEventListener("pointermove", (e) => { if (e.pointerId === joy.id) setKnob(e); });
+      const release = (e) => {
+        if (e.pointerId !== joy.id) return;
+        joy.id = null; joy.x = 0; joy.y = 0; knob.style.transform = "";
+      };
+      base.addEventListener("pointerup", release);
+      base.addEventListener("pointercancel", release);
+    }
+
+    // ---- 鍵盤與拖曳轉頭（資訊框、小地圖、搖桿上的操作不算）
+    const keys = new Set();
+    const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+    addEventListener("keydown", (e) => {
+      if (e.target instanceof HTMLElement && e.target.closest("input, textarea")) return;
+      keys.add(e.code);
+      if (MOVE_KEYS.has(e.code)) { e.preventDefault(); anim = null; }
+    });
+    addEventListener("keyup", (e) => keys.delete(e.code));
+    addEventListener("blur", () => keys.clear());
+    const look = { id: null, x: 0, y: 0 };
+    const onUi = (e) => e.target instanceof Element && e.target.closest("#panel, #minimap, #joy");
+    document.addEventListener("pointerdown", (e) => {
+      if (mode !== "walk" || onUi(e) || look.id !== null) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      look.id = e.pointerId; look.x = e.clientX; look.y = e.clientY; anim = null;
+    });
+    document.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== look.id) return;
+      const k = e.pointerType === "mouse" ? 0.0035 : 0.005;          // 每像素轉幾弧度
+      yaw += (e.clientX - look.x) * k;
+      pitch = clamp(pitch + (e.clientY - look.y) * k, -PITCH_MAX, PITCH_MAX);
+      look.x = e.clientX; look.y = e.clientY;
+    });
+    const endLook = (e) => { if (e.pointerId === look.id) look.id = null; };
+    document.addEventListener("pointerup", endLook);
+    document.addEventListener("pointercancel", endLook);
+    document.addEventListener("contextmenu", (e) => { if (!onUi(e)) e.preventDefault(); });
+
+    // ---- 碰撞：拆成不超過半格的小步；整步不能走時分別試只走 x、只走 z（沿牆滑動）
+    function tryMove(dx, dz) {
+      const step = grid ? grid.cell / 2 : 0.05;
+      const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / step));
+      const sx = dx / n, sz = dz / n;
+      for (let k = 0; k < n; k++) {
+        if (walkable(pos.x + sx, pos.z + sz)) { pos.x += sx; pos.z += sz; }
+        else if (sx !== 0 && walkable(pos.x + sx, pos.z)) pos.x += sx;
+        else if (sz !== 0 && walkable(pos.x, pos.z + sz)) pos.z += sz;
+        else break;
+      }
+    }
+
+    // ---- 平滑移動（導覽點、小地圖）
+    function animateTo(x, z, y2, p2, dur) {
+      let dy = (y2 - yaw) % (2 * Math.PI);                        // 轉最短的方向
+      if (dy > Math.PI) dy -= 2 * Math.PI;
+      if (dy < -Math.PI) dy += 2 * Math.PI;
+      anim = { t: 0, dur, x0: pos.x, z0: pos.z, y0: yaw, p0: pitch, x, z, dy, p2 };
+    }
+    function goTour(p) {
+      if (mode !== "walk") setMode("walk");
+      const [x, z] = nearestWalkable(p.position[0], p.position[1]);
+      const [y2, p2] = lookFrom(x, eyeY, z, p.look_at);
+      animateTo(x, z, y2, p2, 1.0);
+    }
+
+    // ---- 走動 / 環繞
+    function setMode(m) {
+      mode = m;
+      bWalk.classList.toggle("on", m === "walk");
+      bOrbit.classList.toggle("on", m === "orbit");
+      if (m === "orbit") {
+        anim = null; keys.clear(); look.id = null;
+        const c = ext ? [(ext[0] + ext[2]) / 2, (ext[1] + ext[3]) / 2] : [pos.x, pos.z];
+        const span = ext ? Math.max(ext[2] - ext[0], ext[3] - ext[1]) : 5;
+        if (!orbit) {
+          orbit = new OrbitControls(camera, viewer.renderer?.domElement || document.querySelector("canvas:not(#minimap)")
+                                    || document.body);
+          orbit.enableDamping = true;
+        }
+        orbit.target.set(c[0], floorY + 1.0, c[1]);
+        camera.position.set(c[0], floorY + 1.0 + span * 0.8, c[1] + span * 0.8);
+        orbit.enabled = true;
+        orbit.update();
+      } else {
+        if (orbit) orbit.enabled = false;
+        applyWalkCamera();                                            // 回到切換前的位置
+      }
+      updateHint();
+    }
+    bWalk.addEventListener("click", () => setMode("walk"));
+    bOrbit.addEventListener("click", () => setMode("orbit"));
+    function updateHint() {
+      if (mode === "orbit") {
+        hint.textContent = touch ? "單指拖曳旋轉、雙指縮放與平移；按「走動」回到原來的位置"
+                                 : "左鍵旋轉、右鍵平移、滾輪縮放；按「走動」回到原來的位置";
+      } else {
+        hint.textContent = touch ? "左下搖桿走動、單指拖曳轉頭；點小地圖移過去"
+                                 : "W / S / ↑ / ↓ 前後、A / D 左右、← / → 轉身、滑鼠拖曳轉頭、Shift 加速；點小地圖移過去";
+      }
+    }
+    updateHint();
+
+    // ---- 目前座標與「複製這個位置」（場景檔 viewer.tour 的一行）
+    const f2 = (v) => (Math.abs(v) < 0.005 ? 0 : v).toFixed(2);
+    function heading() { return ((((-yaw / D2R) % 360) + 360) % 360).toFixed(0); }
+    bCopy.addEventListener("click", async () => {
+      const fx = -Math.sin(yaw) * Math.cos(pitch), fy = Math.sin(pitch), fz = -Math.cos(yaw) * Math.cos(pitch);
+      const text = `- {name: "", position: [${f2(pos.x)}, ${f2(pos.z)}], `
+        + `look_at: [${f2(pos.x + 2 * fx)}, ${f2(eyeY + 2 * fy)}, ${f2(pos.z + 2 * fz)}]}`;
+      try {
+        if (!window.isSecureContext || !navigator.clipboard) throw new Error("剪貼簿不能用");
+        await navigator.clipboard.writeText(text);
+        bCopy.textContent = "已複製";
+        setTimeout(() => { bCopy.textContent = "複製這個位置"; }, 1500);
+      } catch {
+        window.prompt("剪貼簿不能用（需要 https 或 localhost），請自己複製這一行：", text);
+      }
+    });
+
+    // ---- 載入模型、每個畫面更新相機（檢視器自己的迴圈負責繪製）
+    // [引用] GaussianSplats3D addSplatScene：format（SceneFormat.Splat）、splatAlphaRemovalThreshold、showLoadingUI、progressiveLoad
+    await viewer.addSplatScene(`assets/${cfg.splat}`, {
+      format: GaussianSplats3D.SceneFormat.Splat,
+      splatAlphaRemovalThreshold: cfg.alpha_threshold ?? 5,
+      showLoadingUI: true,
+      progressiveLoad: true,
+    });
+    viewer.start();
+    window.__viewerStarted = true;
+
+    let last = performance.now();
+    function frame(now) {
+      const dt = Math.min(0.1, (now - last) / 1000);                // 依實際經過的時間移動（切回分頁時不會暴衝）
+      last = now;
+      if (mode === "walk") {
+        if (anim) {
+          anim.t += dt;
+          const u = Math.min(1, anim.t / anim.dur), e = u * u * (3 - 2 * u);
+          pos.x = anim.x0 + (anim.x - anim.x0) * e; pos.z = anim.z0 + (anim.z - anim.z0) * e;
+          yaw = anim.y0 + anim.dy * e; pitch = anim.p0 + (anim.p2 - anim.p0) * e;
+          if (u >= 1) anim = null;
+        } else {
+          const k = (c) => (keys.has(c) ? 1 : 0);
+          yaw += (k("ArrowLeft") - k("ArrowRight")) * 1.6 * dt;     // 轉身約 90°/秒
+          let f = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown") - joy.y;
+          let s = k("KeyD") - k("KeyA") + joy.x;
+          f = clamp(f, -1, 1); s = clamp(s, -1, 1);
+          const len = Math.hypot(f, s);
+          if (len > 1) { f /= len; s /= len; }
+          if (len > 0) {
+            const v = speed * (keys.has("ShiftLeft") || keys.has("ShiftRight") ? 2 : 1) * dt;
+            const sy = Math.sin(yaw), cy = Math.cos(yaw);
+            tryMove((-sy * f + cy * s) * v, (-cy * f - sy * s) * v);  // 前 = (−sin, −cos)、右 = (cos, −sin)
+          }
+        }
+        applyWalkCamera();
+      } else if (orbit) {
+        orbit.update();
+      }
+      posLine.textContent = `位置 x ${f2(pos.x)}、z ${f2(pos.z)} m，面向 ${heading()}°`
+        + (mode === "orbit" ? "（走動模式的位置）" : "");
+      drawMini();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
   try {
     if (!scene) throw new Error("沒有指定場景：請在網址加 ?scene=<名稱>（例：http://localhost:8080/?scene=<名稱>）");
     const res = await fetch(`assets/${scene}.json`, { cache: "no-store" });
@@ -91,6 +493,9 @@
 
     document.getElementById("title").textContent = cfg.scene + (cfg.description ? `：${cfg.description}` : "");
     body.innerHTML = "";
+    if (cfg.type === "room") {
+      await startRoom(cfg);
+    } else {
     const t = document.createElement("table");
     t.append(row("高斯數", cfg.n_gaussians.toLocaleString()));
     t.append(row("檔案", `${cfg.splat}（${cfg.size_mb} MB）`));
@@ -129,6 +534,7 @@
     });
     viewer.start();
     window.__viewerStarted = true;
+    }
   } catch (e) {
     console.error(e);
     showError(`載入失敗：${e.message || e}\n（F12 → Console 有詳細訊息）`);

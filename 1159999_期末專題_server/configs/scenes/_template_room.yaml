@@ -46,6 +46,13 @@ viewer:                       # 網頁檢視器的初始視角（對齊後座標
   camera_up: [0, 1, 0]
   position: [0.0, 1.5, 1.0]
   look_at: [0.0, 1.2, -2.0]
+  # M7e：走動模式（網頁預設；docs/steps/export.md「教室場景」）。起點 = 第一個導覽點，沒有時用上面的 position
+  eye_height_m: 1.5           # 眼睛高度（地板以上，公尺）
+  walk_speed_mps: 1.2         # 走路速度（公尺 / 秒；Shift 2 倍）
+  fov_deg: 60                 # 垂直視角（度）
+  tour: []                    # 導覽點：在網頁走到位置後按「複製這個位置」，貼成下面的格式（名稱最多 20 字、不重複）
+  #   - {name: "講台", position: [0.0, -3.5], look_at: [0.0, 1.2, 0.0]}
+  #   - {name: "後門", position: [3.0, 3.0], look_at: [0.0, 1.2, 0.0]}
 
 capture_plan: |
   拍攝前（Pi 網頁）
