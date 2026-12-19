@@ -284,7 +284,7 @@ class QuadCamera:
                     self.picam2.close()
                     self.picam2 = None
 
-    def join(self, timeout: float | None = None) -> None:   # 同 Camera 的介面（stop_cameras）
+    def join(self, timeout: float | None = None) -> None:   # 同 USB 時的 Camera 介面（P5d 起沒有呼叫者，保留）
         pass
 
     def _event(self, text: str) -> None:

@@ -4,6 +4,28 @@
 
 ## [未發布]
 
+### 新增（P5d：B0397 錄影、刪除 USB 程式，2026-12-19；伺服器檢查通過：ruff 全過、pytest 159 通過；待 Pi 實機驗收）
+- `pi_rig/recorder.py`：改成 B0397（PLAN.md 第 10.15 節）。
+  - 一個寫入執行緒；每段 `quad.mjpeg`（4 合 1 JPEG 依序相接、原始 bytes）與 `quad.csv`（欄位同 P3：
+    `frame,t_ns,t_read_ns,offset,bytes`）；`segment.json`、`SHA256SUMS` 照舊。
+  - 時鐘（決定 1）：開始時用最近的影格檢查感光元件時間（都 > 0、遞增、比收到時間早 0–`record.sensor_lag_max_ms`），
+    可用時 `t_ns` = 感光元件時間，否則用收到時間並警告；結果記在 `session.json` 的 `clock`、`clock_check`。
+  - 每張的讀回（決定 2）：相差 > 2% 或對不到 metadata 只計數（`controls_mismatch`、`md_missing`）與警告，照樣寫入。
+  - 停止時先等收到一張時間戳晚於停止時間的影格（最多 2 秒），按下停止前曝光的影格不會漏。
+  - 相機重新啟動：記錄事件（片段的 `restarts`），收到新影格後比對讀回；中斷期間計入掉幀。
+  - 掉幀依 `quadcam.expected_fps`（T = 200 ms）；讀取已錄片段時，USB 時代的 `cam<i>` 照樣可讀。
+- `pi_rig/app.py`：錄影改用 B0397；錄影中預覽 `record.preview_fps`（2 fps）、不算 4 格統計（決定 3，狀態的
+  `quad.stats_paused`）；時鐘改用收到時間時網頁警告。刪除 USB 相機的程式（`legacy_cams`、`read_controls`、
+  狀態的 `legacy`、`not_yet`、`cameras`）。
+- `pi_rig/cameras.py`：刪除 USB 相機（`Camera`、`open_cameras`、V4L2 等），只留共用的 `Frame` 與影像函式（決定 4）。
+- `pi_rig/config.py`、`config/pi.yaml`：刪除 USB 的段落與函式（`cameras`、`stream`、`controls`、`wanted_controls`、
+  `write_camera_controls`）；舊檔留著這些鍵時忽略。`record` 加 `preview_fps: 2`、`sensor_lag_max_ms: 1000`；
+  `profiles.room`、`outdoor` 改成空的（用 `quadcam.default_controls`）。
+- `pi_rig/files.py`：B0397 錄影片段的縮圖合成 4 格；片段的影格來源依 CSV 的檔名主幹（`quad` 或 `cam<i>`）。
+- 網頁：錄影區啟用；fps 的顏色標示依相機（B0397 4.5、USB 24）；片段表加讀回不同、metadata 對不到、重新啟動。
+- 測試：錄影改用假 B0397（片段、時鐘選擇與改用、停止時等在途影格、讀回計數、相機重新啟動、空間不足、寫入失敗、
+  佇列滿、fsync、舊的 USB 錄影可讀）；刪除假 USB 相機與 USB 設定的測試。
+
 ### 新增（P5c：4 顆標定改用 B0397，2026-12-18；伺服器檢查通過：ruff 全過、pytest 161 通過；待 Pi 實機驗收）
 - `pi_rig/calib.py`：
   - `session.json` 有 `format_version: 2` 時，每組的 `quad.jpg` 解碼一次、依 `cameras[].rect` 切格，每格全解析度偵測

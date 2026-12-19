@@ -17,6 +17,9 @@
      pi_rig.cameras（decode_reduced）、pi_rig.stream（compose_quad）
   ③ 自行撰寫
 P5b（2026-12-18）：B0397 照片的 4 格縮圖（quad_thumbnail）；每組加 controls_readback。
+P5d（2026-12-19）：B0397 的錄影片段（quad.mjpeg、quad.csv）：片段的影格來源依 CSV 的檔名主幹
+  （quad 或 USB 時的 cam<i>），
+  第一張 / 最後一張的縮圖合成 4 格（PLAN.md 第 10.15 節）。
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ from pi_rig.photo import (
     check_scene_name,
     check_session_name,
 )
-from pi_rig.recorder import SEG_RE, SEGMENT_NAME, segment_frame
+from pi_rig.recorder import SEG_RE, SEGMENT_NAME, STREAM, STREAM_RE, segment_frame
 from pi_rig.storage import fsync_dir, safe_path, write_bytes_fsync
 from pi_rig.stream import compose_quad
 
@@ -163,7 +166,7 @@ def _segment_info(s: Path, rel: str) -> dict[str, Any]:
     """錄影片段表的一列：segment.json 的統計（沒有 segment.json = 未正常結束）與檔案。"""
     sj = _read_json(s / SEGMENT_NAME)
     files = [f"{rel}/{s.name}/{p.name}" for p in sorted(s.iterdir()) if p.is_file() and not p.is_symlink()]
-    cams = sorted({p.stem for p in s.glob("cam*.csv") if p.is_file() and not p.is_symlink()})
+    cams = sorted({p.stem for p in s.glob("*.csv") if p.is_file() and not p.is_symlink() and STREAM_RE.match(p.stem)})
     return {"segment": s.name, "normal": sj is not None, "ended": (sj or {}).get("ended"),
             "boundary_s": (sj or {}).get("boundary_s"), "cameras": (sj or {}).get("cameras"),
             "temp_max_c": (sj or {}).get("temp_max_c"), "throttled_seen": (sj or {}).get("throttled_seen", []),
@@ -244,9 +247,17 @@ def _segment_dir(root: Path | str, scene: str, session: str, seg: str) -> Path:
 
 def video_frame_thumb(root: Path | str, scene: str, session: str, seg: str, cam: int, which: str = "first",
                       scale: int = 8) -> bytes:
-    """錄影片段第一張 / 最後一張影格的縮圖。"""
+    """錄影片段第一張 / 最後一張影格的縮圖。
+
+    B0397 的錄影（session.json 的 format_version 2）：quad.mjpeg 的影格依 session.json 的格位置與顯示旋轉合成 2×2
+    （同拍照的 quad_thumbnail；不看 cam）。USB 時的錄影：cam<cam>.mjpeg。
+    """
     s = _segment_dir(root, scene, session, seg)
-    return thumbnail_bytes(segment_frame(s, int(cam), which), scale, name=f"{seg} cam{int(cam)} {which}")
+    sj = _read_json(s.parent / "session.json") or {}
+    if sj.get("format_version") == QUAD_FORMAT and isinstance(sj.get("quad"), dict):
+        data = segment_frame(s, STREAM, which)
+        return quad_thumbnail(data, sj["quad"], scale, name=f"{seg} {STREAM} {which}")
+    return thumbnail_bytes(segment_frame(s, f"cam{int(cam)}", which), scale, name=f"{seg} cam{int(cam)} {which}")
 
 
 # ---------------------------------------------------------------- 備註與刪除

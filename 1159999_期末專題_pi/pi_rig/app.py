@@ -3,10 +3,10 @@
 - Rig：持有相機與設定；同一時間只做一件事（busy），例：自動調整中不能手動改控制項。
 - 相機（P5a 起）：B0397（quadcam.QuadCamera）。曝光、增益、白平衡 4 顆共用；每格的顯示旋轉只影響畫面。
   「儲存」把曝光、增益、白平衡寫入 pi.yaml 的 profiles.<設定檔>.controls，顯示旋轉寫入 quadcam.display_rotation。
-- 過渡期（P5c–P5d）：錄影仍是 USB 相機的程式（legacy_cams，單元測試用）；沒有 USB 相機時
-  錄影的 API 回覆「尚未改成 B0397」。P5d 改寫完成後刪除。拍照 P5b、標定 P5c 起用 B0397（photo.QuadShot）。
+- 拍照 P5b、標定 P5c、錄影 P5d 起都用 B0397；USB 相機的程式 P5d 起刪除。
 - 單一串流：/stream 每次連線向 StreamHub 拿新序號，新的接手、舊的結束（stream.py）。
 - 狀態：/api/status 每秒被網頁讀一次；4 格的亮度、過曝、清晰度最多每 1 秒算一次（1/2 尺寸解碼），清晰度記最高值。
+  錄影中不計算（P5d 決定 3：減少 CPU 與溫度；錄影中不能改相機設定，用不到）。
 - 拍照（P1）：拍照 session 開著時鎖定相機設定（自動調整、套用設定檔、手動調整都拒絕）；程式結束時自動結束 session。
 - 檔案（P1）：照片與標定 session 的列表、內容、縮圖、下載、備註、刪除（files.py）。
 - 標定（P2）：標定 session（同拍照，另數角點）→ 背景計算（calib.py）→ 排除後自動重算 → 通過才寫入 rig.yaml（先備份）；
@@ -27,6 +27,9 @@ P5a（2026-12-18）：改用 B0397。刪 USB 的 /api/control；新增 /api/quad
   /api/quad/peaks/reset；/api/profile、/api/tune、/api/save 改成 B0397；預覽改成 4 格（compose_quad）。
 P5b（2026-12-18）：拍照改用 B0397（不需要 USB 相機；session.json 記目前的顯示旋轉）。
 P5c（2026-12-18）：標定改用 B0397（3 對外參、3 個實測間距、rig_state 改成 B0397 的條件）；不再需要 USB 相機。
+P5d（2026-12-19）：錄影改用 B0397（Recorder 接 QuadCamera，session.json 記目前的顯示旋轉）；錄影中不算 4 格統計、
+  預覽 record.preview_fps（2）；/files/frame 遇到 B0397 的片段回傳 4 格合成；刪除 USB 相機的程式
+  （legacy_cams、read_controls、狀態的 legacy / not_yet / cameras、NOT_YET）。
 """
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ from typing import Any
 import cv2
 
 from pi_rig import __version__, calib, files
-from pi_rig.cameras import decode_reduced, image_stats, stop_cameras
+from pi_rig.cameras import decode_reduced
 from pi_rig.config import (
     DEFAULT_CONFIG,
     PROJECT_DIR,
@@ -57,7 +60,6 @@ from pi_rig.config import (
     load_config,
     load_yaml,
     quad_controls,
-    wanted_controls,
     write_yaml_value,
 )
 from pi_rig.photo import CALIB_DIR, GROUP_RE, PHOTO_DIR, QUAD_FILE, VIDEO_DIR, CaptureError, PhotoSession
@@ -71,12 +73,9 @@ from pi_rig.tuning import QuadTuner, TuneParams, tile_metrics
 log = logging.getLogger("pi_rig")
 
 PAGE_FILE = PROJECT_DIR / "web" / "index.html"
-LEGACY_CONTROLS = ("focus_absolute", "gain")   # USB 相機狀態列顯示的控制項（P5d 後刪除）
-STATS_INTERVAL_S = 0.5
 QUAD_STATS_INTERVAL_S = 1.0
 SAVE_KEYS = ("ExposureTime", "AnalogueGain", "ColourGains")   # 寫入 profiles.<設定檔>.controls 的項目
 KIND_TEXT = {PHOTO_DIR: "拍照", CALIB_DIR: "標定"}
-NOT_YET = "錄影尚未改成 B0397（P5d）"
 BASELINE_CAMS = QUAD_RX[1:]                    # 實測間距：cam0 到這幾顆的鏡頭中心距離（P5c）
 
 
@@ -101,23 +100,18 @@ def parse_baselines(value: Any) -> dict[int, float | None]:
 
 
 class Rig:
-    """相機、設定與目前的工作狀態。quad = QuadCamera（測試時傳入假的）；legacy_cams = USB 相機（P5d 前的錄影；
-    Pi 上執行時沒有）。"""
+    """相機、設定與目前的工作狀態。quad = QuadCamera（測試時傳入假的）。"""
 
-    def __init__(self, cfg: dict[str, Any], config_path: Path, quad: Any, profile: str | None,
-                 legacy_cams: list[Any] | None = None):
+    def __init__(self, cfg: dict[str, Any], config_path: Path, quad: Any, profile: str | None):
         self.cfg = cfg
         self.config_path = Path(config_path)
         self.quad = quad
-        self.cams = list(legacy_cams or [])
         self.profile = profile
         self.hub = StreamHub()
         self.meter = ProcessMeter()
         self.stopping = False
         self._busy: str | None = None
         self._lock = threading.Lock()
-        self._stats: dict[int, tuple[float, float, dict[str, float] | None]] = {}
-        self._controls: dict[int, dict[str, int]] = {}
         self.rotation = {int(k): int(v) for k, v in cfg["quadcam"]["display_rotation"].items()}
         self._quad_stats: tuple[float, float, dict[int, dict[str, float]] | None] = (0.0, 0.0, None)
         self.peaks: dict[int, float] = {}            # 每格清晰度的最高值（對焦時參考；按鈕清除）
@@ -165,16 +159,6 @@ class Rig:
         with self._lock:
             return self._busy
 
-    def _legacy(self) -> None:
-        """錄影：P5d 改寫前只能用 USB 相機（Pi 上沒有，回覆尚未改成 B0397）。"""
-        if not self.cams:
-            raise CaptureError(NOT_YET)
-
-    def read_controls(self) -> None:
-        """讀回各 USB 相機的對焦與 gain（快取，狀態列顯示）。"""
-        for c in self.cams:
-            self._controls[c.cam_id] = c.get_controls(list(LEGACY_CONTROLS))
-
     @property
     def recording(self) -> bool:
         r = self.recorder
@@ -194,7 +178,6 @@ class Rig:
             except OSError:
                 log.exception("結束 session 失敗")
             self.photo = None
-        stop_cameras(self.cams)
         try:
             self.quad.stop()
         except Exception:  # 結束時照樣往下
@@ -219,7 +202,7 @@ class Rig:
         return {"readback": rb, "mismatch": bad}
 
     def apply_profile(self, name: str | None = None) -> dict[str, Any]:
-        """B0397 套用 quad_controls（固定項目 + 預設 + 設定檔的 controls），讀回比對；有 USB 相機時也套用（P5d 前）。"""
+        """B0397 套用 quad_controls（固定項目 + 預設 + 設定檔的 controls），讀回比對。"""
         name = name or self.profile
         self.begin("套用設定檔", changes_camera=True)
         try:
@@ -228,10 +211,7 @@ class Rig:
             for e in errors:
                 self.note(f"控制項設定失敗：{e}")
             out = {"errors": errors, **self._verify(wanted, f"設定檔 {name}")}
-            for c in self.cams:
-                c.set_controls(wanted_controls(self.cfg, name, c.cam_id))
             self.profile = name
-            self.read_controls()
             self.note(f"已套用設定檔 {name}（{', '.join(f'{k}={v}' for k, v in self.quad.wanted.items())}）")
             return out
         finally:
@@ -633,23 +613,26 @@ class Rig:
         self.note(f"已刪除 {rel}")
         return rel
 
-    # ---------------------------------------------------------------- 錄影（P3）
+    # ---------------------------------------------------------------- 錄影（P3；P5d 起 B0397）
     def record_start(self, scene: str) -> dict[str, Any]:
-        self._legacy()
         self.begin("開始錄影")
         try:
             if self.photo is not None:
                 p = self.photo
                 raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 開著，請先結束才能錄影")
-            rec = Recorder.start(self.cfg, self.cams, self.profile, scene, rig_text=self.rig_state()["text"],
-                                 note=self.note, **self.recorder_kw)
+            rig = self.rig_state()
+            rec = Recorder.start(self.cfg, self.quad, self.profile, scene, rotation=dict(self.rotation),
+                                 rig_text=rig["text"], note=self.note, **self.recorder_kw)
             self.recorder = rec
         finally:
             self.end()
         self.note(f"開始錄影 {rec.rel}（設定檔 {self.profile}，每段 {rec.seg_s:g} 秒，時鐘 {rec.clock}）")
+        if rig["state"] != "ok":
+            self.note(f"注意：目前設定檔的標定 {rig['text']}（照樣錄影）")
         if rec.clock == CLOCK_MONO:
-            why = "；".join(f"{k} {v['reason']}" for k, v in rec.clock_check.items() if v["reason"])
-            self.note(f"V4L2 緩衝時間不可用（{why}），改用讀到影格的時間")
+            rec.warnings.append(f"{time.strftime('%H:%M:%S')} 感光元件時間不可用（{rec.clock_check['reason']}），"
+                                "改用收到影格的時間")
+            self.note(f"錄影：感光元件時間不可用（{rec.clock_check['reason']}），改用收到影格的時間")
         return rec.status()
 
     def record_stop(self) -> dict[str, Any]:
@@ -687,7 +670,9 @@ class Rig:
         return jpg
 
     def quad_stats(self) -> dict[int, dict[str, float]] | None:
-        """最新影格 4 格的亮度、過曝、清晰度（最多每 1 秒算一次）；更新清晰度最高值。"""
+        """最新影格 4 格的亮度、過曝、清晰度（最多每 1 秒算一次）；更新清晰度最高值。錄影中不計算（P5d 決定 3）。"""
+        if self.recording:
+            return None
         f = self.quad.latest()
         if f is None:
             return None
@@ -710,33 +695,17 @@ class Rig:
                 "rotation": {str(k): v for k, v in self.rotation.items()},
                 "tiles": {str(k): v for k, v in (st or {}).items()},
                 "peaks": {str(k): round(v, 1) for k, v in peaks.items()},
+                "stats_paused": self.recording,
                 "ranges": {k: list(self.quad.control_range(k)) for k in ("ExposureTime", "AnalogueGain")}}
 
-    def stats(self, c: Any) -> dict[str, float] | None:
-        f = c.latest()
-        if f is None:
-            return None
-        now = time.monotonic()
-        hit = self._stats.get(c.cam_id)
-        if hit and (now - hit[0] < STATS_INTERVAL_S or hit[1] == f.t_mono):
-            return hit[2]
-        img = decode_reduced(f.data, 2)
-        st = image_stats(img) if img is not None else None
-        self._stats[c.cam_id] = (now, f.t_mono, st)
-        return st
-
     def status(self) -> dict[str, Any]:
-        cams = []
-        for c in self.cams:
-            cams.append({**c.info(), "stats": self.stats(c), "controls": self._controls.get(c.cam_id, {})})
         return {
             "version": __version__, "time": time.strftime("%H:%M:%S"), "profile": self.profile,
             "profiles": list(self.cfg["profiles"]), "busy": self.busy, "recording": self.recording,
             "system": system_status(self.meter),
             "storage": check_storage(self.cfg["storage"]).to_dict(),
             "stream": {"tab": self.hub.tab, "open": self.hub.open_count},
-            "quad": self.quad_status(), "legacy": bool(self.cams), "not_yet": None if self.cams else NOT_YET,
-            "cameras": cams, "tune": self.tune, "messages": list(self.messages),
+            "quad": self.quad_status(), "tune": self.tune, "messages": list(self.messages),
             "photo": self.photo.info() if self.photo is not None and self.photo.kind == PHOTO_DIR else None,
             "calib": self.calib_status(), "rig": self.rig_state(),
             "record": self.recorder.status() if self.recorder is not None else None,

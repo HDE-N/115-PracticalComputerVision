@@ -1,6 +1,6 @@
 # 拍攝端（Raspberry Pi）設定：python3 -m pi_rig 讀取本檔
-# P5a 起相機是 B0397（quadcam 區塊，PLAN.md 第 10 節）。下面 cameras / stream / controls 是 USB 相機的設定，
-# 錄影改寫完成（P5d）前保留給舊程式與單元測試（拍照 P5b、標定 P5c 起用 B0397）；Pi 上不再開啟 USB 相機。
+# 相機是 B0397（quadcam 區塊，PLAN.md 第 10 節）。USB 相機的段落（cameras、stream、controls）P5d（2026-12-19）起刪除；
+# 舊檔還留著這些鍵時，程式讀取會忽略。
 
 quadcam:                               # B0397：4 顆 IMX477 + Camarray HAT，4 合 1 畫面（PLAN.md 第 9.3.1、10.4 節）
   sensor: [4056, 3040]                 # 感光元件模式 = 4 合 1 畫面；每格 2028×1520（標定後不可改：內參綁定解析度）
@@ -22,49 +22,16 @@ quadcam:                               # B0397：4 顆 IMX477 + Camarray HAT，4
   # 其他值在捲簾快門下會有光柵（2026-12-18 實測 10000 有、8333 沒有）
   default_controls: {ExposureTime: 8333, AnalogueGain: 1.0}
 
-cameras:                               # USB 相機（P0–P3；P5d 後刪除）：2 台（左右並排）
-  # 2026-12-13 Pi 上 ls -l /dev/v4l/by-path/ 的結果（USB 孔 1.3、1.4）；哪一台是左、哪一台是右待網頁畫面確認
-  - id: 0
-    name: left                         # 左側相機（rig 參考相機）
-    device: /dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.3:1.0-video-index0
-  - id: 1
-    name: right
-    device: /dev/v4l/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.4:1.0-video-index0
+default_profile: object                # 啟動時套用的設定檔（--profile 可覆寫）
 
-stream:                                # 相機輸出格式（v4l2-ctl --list-formats-ext 實測支援）
-  width: 2048                          # 決定後不可再改（內參與解析度綁定）
-  height: 1536
-  fps: 30
-  fourcc: MJPG                         # 直接保存相機輸出的 MJPEG，不解碼、不重新壓縮
-
-# V4L2 控制項：依序套用（先關自動，再設數值）。名稱與範圍以 v4l2-ctl --list-ctrls 為準
-controls:
-  power_line_frequency: 2              # 2 = 60 Hz（台灣市電），避免日光燈條紋
-  focus_automatic_continuous: 0        # 關閉自動對焦（相機內建 AF 不可靠、不回報鏡頭位置）
-  white_balance_automatic: 0           # 關閉自動白平衡
-  auto_exposure: 1                     # 1 = 手動曝光（曝光控制項實測沒有作用，亮度只能靠 gain 與照明）
-  exposure_time_absolute: 256
-  white_balance_temperature: 3         # 只有 1–5 五段
-  gain: 0                              # 共用預設值；自動調整後每台的值寫在 profiles.<p>.cameras
-  sharpness: 0                         # 不銳化，避免光暈影響 3DGS
-  backlight_compensation: 0
-
-default_profile: object                # 啟動時套用的對焦設定檔（--profile 可覆寫）
-
-# 對焦設定檔：每個設定檔各做一次標定（內參與對焦綁定）
-# profiles.<p>.cameras.<id> 是每台相機的值（優先於共用值），由網頁「自動調整」→「儲存」寫入
+# 設定檔：每個設定檔各做一次標定（rig.yaml 的 profiles.<p>）
+# profiles.<p>.controls 是 B0397 的曝光、增益、白平衡，由網頁「自動調整」或手動設定後按「儲存」寫入
 profiles:
   object:                              # 物品（約 0.5–1 m）
-    focus_absolute: 300
-    cameras:                           # 各相機個別覆寫（pi_rig 儲存 2026-12-14 13:46）
-      0: {focus_absolute: 130, gain: 0}
-      1: {focus_absolute: 145, gain: 0}
     # B0397（2026-12-18 P5a 驗收：曝光 8333 µs，自動調整選增益 6、固定白平衡）；網頁的「儲存」會改寫下一行
     controls: {ExposureTime: 8333, AnalogueGain: 6.0, ColourGains: [2.4694, 2.213]}  # pi_rig 儲存 2026-12-18 14:53
-  room:                                # 教室（約 2–3 m）
-    focus_absolute: 100
+  room:                                # 教室（約 2–3 m）；沒有 controls 時用 quadcam.default_controls
   outdoor:                             # 建築外觀（遠景）
-    focus_absolute: 0
 
 board_yaml: board.yaml                 # 標定用的 ChArUco 板設定（相對於本檔所在資料夾；同原資料夾）
 # 游標卡尺實測的鏡頭中心距離（mm）：RX0 到 RX1、RX2、RX3（B0397，P5c）；標定驗證基線用，網頁上可覆寫。
@@ -72,35 +39,30 @@ board_yaml: board.yaml                 # 標定用的 ChArUco 板設定（相對
 rig_measured_baseline_mm: {1: null, 2: null, 3: null}
 
 camera:
-  ring_size: 6                        # 每台相機保留最近幾張影格
-  reconnect_after_s: 2.0               # 超過此秒數沒有新影格就重新開啟
-  first_frame_timeout_s: 5.0           # 開啟後等待第一張影格的時間
-  settle_before_controls_s: 0.5        # 開始串流後等多久再套用控制項（部分相機開始串流時會重設參數）
+  ring_size: 6                         # 保留最近幾張影格（預覽、拍照、錄影開始時的時鐘檢查）
+  reconnect_after_s: 2.0               # 超過此秒數沒有新影格就重新啟動相機
 
 storage:                               # 資料存放位置（SSD），見 CLAUDE.md 第 3 節
   root: /mnt/ssd/3dgs_capture          # 2026-12-13 在 Pi 上確認（ext4、fstab 自動掛載、piuser 可寫入）
   allow_sd_card: false                 # true：允許 root 在 SD 卡的根檔案系統上（只供測試）
   min_free_gb: 5                       # 剩餘空間低於此值時拒絕開始拍攝 / 錄影
 
-capture:                               # 拍照（PLAN.md 第 6.2、10.13 節；USB 的數值複製自原資料夾 config/pi.yaml）
+capture:                               # 拍照（PLAN.md 第 6.2、10.13 節）
   timeout_s: 2.0                       # 等待影格的逾時
-  controls_check: true                 # B0397：每組讀回這張的曝光、增益、白平衡，與設定差 > 2% 時標記「待重拍」
-  # 以下三項只給 USB 相機（P5c 前的標定）
-  frames_after_trigger: 3              # 觸發後每台至少再收幾張，從中挑時間差最小的組合
-  max_skew_ms: 20                      # 同組時間差上限；超過標記「待重拍」
-  focus_check: true                    # 每組讀回對焦值，與設定不同時標記「待重拍」
+  controls_check: true                 # 每組讀回這張的曝光、增益、白平衡，與設定差 > 2% 時標記「待重拍」
 
 power:
   check_throttled: true                # 每組讀取 vcgencmd get_throttled
   stop_after_undervoltage: 3           # 連續幾組電壓不足就停止這個 session 的拍攝
 
-record:                                # 錄影（PLAN.md 第 8 節；2026-12-13 使用者同意的值）
+record:                                # 錄影（PLAN.md 第 8、10.15 節）
   segment_s: 60                        # 每個片段的秒數（上限 60），時間到自動換下一段
-  queue_frames: 60                     # 每台的寫入佇列（約 2 秒）；滿了就丟掉並計數
+  queue_frames: 60                     # 寫入佇列（B0397 5 fps 約 12 秒、最多約 115 MB）；滿了就丟掉並計數
   fsync_every_s: 5                     # 每幾秒 fsync 一次（片段結束時也一次）；斷電時最多損失約這麼久
-  preview_fps: 5                       # 錄影中的串流 fps
-  check_every_s: 1                     # 每幾秒檢查剩餘空間、溫度、電壓、相機重新連線
-  buffer_lag_max_ms: 200               # V4L2 緩衝時間比讀到時間早超過這個值，就不採用緩衝時間
+  preview_fps: 2                       # 錄影中的串流 fps（也不計算 4 格統計，減少 CPU 與溫度；2026-12-19 使用者同意）
+  check_every_s: 1                     # 每幾秒檢查剩餘空間、溫度、電壓、相機重新啟動
+  # 感光元件時間比收到時間早超過這個值，就改用收到時間（實測約 350 ms：曝光 → ISP → JPEG 編碼；2026-12-19 使用者同意）
+  sensor_lag_max_ms: 1000
 
 web:                                   # 筆電以瀏覽器連到 http://<Pi 的 IP>:8000
   host: 0.0.0.0
