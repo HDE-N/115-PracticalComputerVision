@@ -4,6 +4,7 @@
 P5a（2026-12-18）：相機設定、自動調整、儲存、預覽改用假 B0397（FakeQuad）；拍照、標定、錄影仍用假 USB 相機
   （legacy_cams）；沒有 USB 相機時這些 API 回覆尚未改成 B0397。
 P5c（2026-12-18）：標定改用假 B0397（ImageQuad 送出合成的 quad.jpg）；只剩錄影用假 USB 相機。
+P5d（2026-12-19）：錄影改用假 B0397（emit 送出帶感光元件時間的 4 合 1）；刪除假 USB 相機與 legacy 的測試。
 """
 
 from __future__ import annotations
@@ -17,18 +18,18 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import QUAD_SENSOR, FakeCamera, FakeQuad, ImageQuad
-from pi_rig.app import NOT_YET, BusyError, Rig, create_app
+from conftest import QUAD_SENSOR, FakeQuad, ImageQuad
+from pi_rig.app import BusyError, Rig, create_app
 from pi_rig.cameras import Frame
-from pi_rig.config import load_config, load_yaml, quad_controls, wanted_controls
+from pi_rig.config import load_config, load_yaml, quad_controls
 from synth_calib import QUAD_BASELINE_MM, QUAD_SIZE, QUAD_TILES
 
 pytest.importorskip("flask")   # create_app 在函式內才匯入 Flask；沒有安裝時略過本檔
 
 
 @pytest.fixture
-def rig(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> Rig:
-    return Rig(cfg, pi_yaml, fake_quad, "object", legacy_cams=fake_cams)
+def rig(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad) -> Rig:
+    return Rig(cfg, pi_yaml, fake_quad, "object")
 
 
 @pytest.fixture
@@ -64,11 +65,9 @@ def test_status(client: Any, cfg: dict[str, Any]) -> None:
     assert s["storage"]["ok"] is True
     assert s["stream"] == {"tab": None, "open": 0}
     assert {"temp_c", "throttled", "cpu_pct", "threads", "mem_used_mb"} <= set(s["system"])
-    assert [c["id"] for c in s["cameras"]] == [0, 1]
-    st = s["cameras"][0]["stats"]
-    assert {"brightness", "saturated_pct", "sharpness"} == set(st)
+    assert not {"cameras", "legacy", "not_yet"} & set(s)             # P5d：USB 相機的欄位刪除
     q = s["quad"]
-    assert s["legacy"] is True and s["not_yet"] is None
+    assert q["stats_paused"] is False and s["recording"] is False and s["record"] is None
     assert q["model"] == "B0397" and q["size"] == QUAD_SENSOR and q["rotation"] == _rotation(cfg)
     assert set(q["tiles"]) == {"0", "1", "2", "3"}
     assert set(q["tiles"]["0"]) == {"brightness", "saturated_pct", "sharpness"}
@@ -144,15 +143,11 @@ def test_busy_rejects(client: Any, rig: Rig) -> None:
         rig.end()
 
 
-def test_apply_profile(client: Any, rig: Rig, fake_quad: FakeQuad, fake_cams: list[FakeCamera]) -> None:
-    r = client.post("/api/profile", json={"profile": "room"})
+def test_apply_profile(client: Any, rig: Rig, fake_quad: FakeQuad) -> None:
+    r = client.post("/api/profile", json={"profile": "room"})     # room 沒有設定值：用 quadcam 的預設
     assert r.status_code == 200 and r.get_json()["result"]["mismatch"] == []
     assert fake_quad.set_log[-1] == quad_controls(rig.cfg, "room")
     assert fake_quad.wanted["AnalogueGain"] == 1.0 and fake_quad.wanted["AwbEnable"] is True
-    for c in fake_cams:                         # P5d 前 USB 相機也套用
-        want = {k: int(v) for k, v in wanted_controls(rig.cfg, "room", c.cam_id).items() if v is not None}
-        assert want["focus_absolute"] == 100
-        assert all(c.controls[k] == v for k, v in want.items())
     assert rig.profile == "room"
     assert client.post("/api/profile", json={"profile": "object"}).status_code == 200
     assert fake_quad.wanted["AnalogueGain"] == rig.cfg["profiles"]["object"]["controls"]["AnalogueGain"]
@@ -183,8 +178,7 @@ def test_tune_and_save(client: Any, rig: Rig, pi_yaml: Path, cfg: dict[str, Any]
     assert after["profiles"]["object"]["controls"] == {"ExposureTime": exposure, "AnalogueGain": 3.0,
                                                        "ColourGains": [1.9, 1.5]}
     assert after["quadcam"]["display_rotation"] == {**before["quadcam"]["display_rotation"], 3: deg3}
-    assert after["profiles"]["object"]["cameras"] == before["profiles"]["object"]["cameras"]   # USB 的值不動
-    assert after["profiles"]["room"] == before["profiles"]["room"]
+    assert after["profiles"]["room"] == before["profiles"]["room"]                     # 其他設定檔不動
     assert "# 每個 RX 在 4 合 1 畫面的位置" in pi_yaml.read_text(encoding="utf-8")                 # 註解保留
     assert rig.cfg["profiles"]["object"]["controls"]["AnalogueGain"] == 3.0                         # 重新讀入
     assert quad_controls(load_config(pi_yaml), "object")["AwbEnable"] is False
@@ -201,28 +195,6 @@ def test_save_requires_exposure_and_gain(client: Any, rig: Rig, pi_yaml: Path) -
     r = client.post("/api/save")                # 還沒套用設定檔：沒有曝光與增益的設定值
     assert r.status_code == 400 and "不寫入" in r.get_json()["error"]
     assert pi_yaml.read_text(encoding="utf-8") == before
-
-
-def test_legacy_disabled_without_usb(cfg: dict[str, Any], pi_yaml: Path, fake_quad: FakeQuad) -> None:
-    """Pi 上沒有 USB 相機：錄影回覆尚未改成 B0397；拍照（P5b）、標定（P5c）、相機設定與自動調整照常。"""
-    rig = Rig(cfg, pi_yaml, fake_quad, "object")
-    client = create_app(rig).test_client()
-    r = client.post("/api/record/start", json={"scene": "box"})
-    assert r.status_code == 400 and r.get_json()["error"] == NOT_YET
-    assert "拍照" not in NOT_YET and "標定" not in NOT_YET
-    assert client.post("/api/photo/start", json={"scene": "box"}).get_json()["ok"]
-    assert client.post("/api/photo/capture").get_json()["files"][0].endswith("/quad.jpg")
-    assert client.post("/api/photo/end").get_json()["ok"]
-    assert client.post("/api/calib/start").get_json()["ok"]
-    assert client.post("/api/calib/end").get_json()["ok"]
-    s = client.get("/api/status").get_json()
-    assert s["legacy"] is False and s["not_yet"] == NOT_YET and s["cameras"] == []
-    assert s["rig"]["state"] == "mismatch" and "USB" in s["rig"]["text"]     # 測試用的 rig.yaml 是 USB 的標定
-    assert client.post("/api/profile", json={"profile": "object"}).status_code == 200
-    assert client.post("/api/quad/control", json={"name": "AnalogueGain", "value": 2}).status_code == 200
-    assert rig.render_preview() is not None
-    rig.stop()
-    assert fake_quad.stopped
 
 
 def test_tune_record_skipped_when_storage_bad(client: Any, rig: Rig, tmp_path: Path) -> None:
@@ -445,43 +417,49 @@ def test_calib_resume_other_profile(rig: Rig, client: Any, cfg: dict[str, Any]) 
     assert client.post("/api/calib/end").get_json()["ok"]
 
 
-def test_stop_ends_open_session(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+def test_stop_ends_open_session(rig: Rig, cfg: dict[str, Any]) -> None:
     info = rig.photo_start("box_test")
     rig.photo_capture()
     rig.stop()
     d = Path(cfg["storage"]["root"]).resolve() / info["path"]
     summary = (d / "session_summary.json").read_text(encoding="utf-8")
     assert "程式結束" in summary and (d / "SHA256SUMS").is_file()
-    assert rig.photo is None and all(c.stopped for c in fake_cams) and rig.quad.stopped
+    assert rig.photo is None and rig.quad.stopped
 
 
-# ---------------------------------------------------------------- 錄影（P3）
+# ---------------------------------------------------------------- 錄影（P3；P5d 起 B0397）
 REC_T0 = 10**12     # 錄影的假時鐘起點（ns，1000 秒）
 
 
-def _rec_setup(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> list[int]:
-    """片段 2 秒、監看 0.05 秒；Recorder 的時間、剩餘空間、溫度、電壓改用假的。回傳可改的時鐘。"""
-    for c in fake_cams:
-        c.set_controls(wanted_controls(cfg, "object", c.cam_id))
+def _rec_setup(rig: Rig, cfg: dict[str, Any]) -> list[int]:
+    """套用 object；片段 2 秒、監看 0.05 秒；Recorder 的時間、剩餘空間、溫度、電壓改用假的，停止時不等在途影格。
+    回傳可改的時鐘。"""
+    rig.apply_profile("object")
     cfg["record"].update(segment_s=2, queue_frames=100000, check_every_s=0.05)
     now = [REC_T0]
     rig.recorder_kw = {"now_ns": lambda: now[0], "free_gb": lambda: 1000.0, "temp": lambda: 50.0,
-                       "throttled": lambda: 0}
+                       "throttled": lambda: 0, "stop_wait_s": 0.0}
     return now
 
 
-def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
-    now = _rec_setup(rig, fake_cams, cfg)
+def _rec_frame(k: int, data: bytes) -> Frame:
+    """錄影開始後第 k 張（5 fps）：感光元件時間 = 起點 + 0.005 + 0.2 k 秒，收到時間再晚 0.35 秒。"""
+    t = round(REC_T0 / 1e9 + 0.005 + 0.2 * k, 6)
+    return Frame(t + 0.35, 0.0, data, True, t)
+
+
+def test_record_flow(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: dict[str, Any]) -> None:
+    now = _rec_setup(rig, cfg)
     assert client.post("/api/record/stop").status_code == 400            # 沒有在錄影
     assert client.post("/api/record/start", json={"scene": "bad name"}).status_code == 400
     r = client.post("/api/record/start", json={"scene": "desk_rec"}).get_json()
     assert r["ok"] and r["active"] and r["path"].startswith("video/desk_rec/")
+    assert r["camera"] == "B0397" and r["clock"] == "sensor" and r["frame_ms"] == 200.0
     sess = r["session"]
     s = client.get("/api/status").get_json()
     assert s["recording"] and s["record"]["state"] == "recording" and s["busy"] is None
-    assert rig.preview_fps() == 5.0
+    assert s["quad"]["stats_paused"] is True and s["quad"]["tiles"] == {}   # 錄影中不算 4 格統計（決定 3）
+    assert rig.preview_fps() == float(cfg["record"]["preview_fps"]) == 2.0
     assert client.post("/api/record/start", json={"scene": "desk_rec"}).status_code == 409
 
     # 錄影中不能拍照、標定、改相機設定、自動調整
@@ -495,16 +473,15 @@ def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: di
     r = client.post("/api/files/delete", json={**q, "confirm": sess})
     assert r.status_code == 400 and "正在錄影" in r.get_json()["error"]
 
-    ok, buf = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
-    assert ok
-    for k in range(75):                                                   # 2.5 秒：2 段
-        for c in fake_cams:
-            c.emit(Frame(REC_T0 / 1e9 + 0.005 + k / 30.0, 0.0, buf.tobytes(), True))
+    data = fake_quad.latest().data                                        # 測試畫面的 4 合 1
+    for k in range(13):                                                   # 2.6 秒：2 段（10 + 3 張）
+        fake_quad.emit(_rec_frame(k, data))
     now[0] = REC_T0 + 3 * 10**9
     r = client.post("/api/record/stop").get_json()
-    assert r["ok"] and r["summary"]["segments"] == 2 and r["summary"]["cameras"]["cam0"]["frames"] == 75
+    assert r["ok"] and r["summary"]["segments"] == 2 and r["summary"]["cameras"]["quad"]["frames"] == 13
+    assert r["summary"]["cameras"]["quad"]["drops"] == 0 and r["summary"]["camera"] == "B0397"
     s = client.get("/api/status").get_json()
-    assert not s["recording"] and s["record"]["state"] == "stopped"
+    assert not s["recording"] and s["record"]["state"] == "stopped" and s["quad"]["stats_paused"] is False
     assert rig.preview_fps() == float(cfg["web"]["preview_fps"])
     assert client.post("/api/record/stop").status_code == 400
 
@@ -512,13 +489,16 @@ def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: di
     assert v["segments"] == 2 and v["ended"] and not v["open"]
     d = client.get("/api/files/session", query_string=q).get_json()
     assert d["ok"] and [g["segment"] for g in d["segments"]] == ["seg_0001", "seg_0002"]
+    assert d["camera"] == "B0397" and d["segments"][0]["cams"] == ["quad"]
     assert f"/video/desk_rec/{sess}/ " in d["rsync"]
-    r = client.get("/files/frame", query_string={**q, "seg": "seg_0001", "cam": "1", "which": "last"})
+    r = client.get("/files/frame", query_string={**q, "seg": "seg_0001", "which": "last"})   # 不用 cam
     assert r.status_code == 200 and r.mimetype == "image/jpeg"
+    side = QUAD_SENSOR[0] // 8 // 2                                         # 4 格合成（files.quad_thumbnail）
+    assert cv2.imdecode(np.frombuffer(r.data, np.uint8), cv2.IMREAD_COLOR).shape == (2 * side + 4, 2 * side + 4, 3)
     assert client.get("/files/frame", query_string={**q, "seg": "seg_0001", "which": "x"}).status_code == 400
     assert client.get("/files/frame", query_string={**q, "seg": "seg_0009"}).status_code == 404
     assert client.get("/files/frame", query_string={**q, "kind": "photo", "seg": "seg_0001"}).status_code == 400
-    r = client.get("/files/download", query_string={"path": f"video/desk_rec/{sess}/seg_0001/cam0.csv"})
+    r = client.get("/files/download", query_string={"path": f"video/desk_rec/{sess}/seg_0001/quad.csv"})
     assert r.status_code == 200 and r.data.startswith(b"frame,t_ns,t_read_ns,offset,bytes\n")
     r.close()
 
@@ -529,17 +509,30 @@ def test_record_flow(client: Any, rig: Rig, fake_cams: list[FakeCamera], cfg: di
     assert [g["segment"] for g in d["segments"]] == ["seg_0001"]
 
 
-def test_record_rejected_while_photo_open(client: Any, rig: Rig, fake_cams: list[FakeCamera],
-                                          cfg: dict[str, Any]) -> None:
-    _rec_setup(rig, fake_cams, cfg)
+def test_record_monotonic_clock_warns(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: dict[str, Any]) -> None:
+    """感光元件時間不可用（決定 1）：改用收到時間，網頁警告、session.json 記錄原因。"""
+    now = _rec_setup(rig, cfg)
+    fake_quad.sensor_lag_s = 2.0                       # 比 record.sensor_lag_max_ms（1000）大
+    r = client.post("/api/record/start", json={"scene": "desk_rec"}).get_json()
+    assert r["ok"] and r["clock"] == "monotonic" and not r["clock_check"]["ok"]
+    assert any("感光元件時間不可用" in w for w in r["warnings"])
+    assert any("感光元件時間不可用" in m for m in client.get("/api/status").get_json()["messages"])
+    now[0] = REC_T0 + 10**9
+    assert client.post("/api/record/stop").get_json()["ok"]
+    sj = json.loads((Path(cfg["storage"]["root"]).resolve() / r["path"] / "session.json").read_text(encoding="utf-8"))
+    assert sj["clock"] == "monotonic" and "容許 0–1000" in sj["clock_check"]["reason"]
+
+
+def test_record_rejected_while_photo_open(client: Any, rig: Rig, cfg: dict[str, Any]) -> None:
+    _rec_setup(rig, cfg)
     assert client.post("/api/photo/start", json={"scene": "box_test"}).get_json()["ok"]
     r = client.post("/api/record/start", json={"scene": "desk_rec"})
     assert r.status_code == 409 and "開著" in r.get_json()["error"]
     assert client.post("/api/photo/end").get_json()["ok"]
 
 
-def test_stop_ends_recording(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[str, Any]) -> None:
-    _rec_setup(rig, fake_cams, cfg)
+def test_stop_ends_recording(rig: Rig, cfg: dict[str, Any]) -> None:
+    _rec_setup(rig, cfg)
     info = rig.record_start("desk_rec")
     assert rig.recording and rig.open_key == ("video", "desk_rec", info["session"])
     rig.stop()
@@ -547,4 +540,4 @@ def test_stop_ends_recording(rig: Rig, fake_cams: list[FakeCamera], cfg: dict[st
     summary = json.loads((d / "session_summary.json").read_text(encoding="utf-8"))
     assert summary["stop_reason"] == "stopped" and summary["stop_text"] == "程式結束"
     assert (d / "seg_0001" / "segment.json").is_file()
-    assert not rig.recording and rig.open_key is None and all(c.stopped for c in fake_cams)
+    assert not rig.recording and rig.open_key is None and rig.quad.stopped

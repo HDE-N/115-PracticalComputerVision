@@ -6,6 +6,8 @@
   P5b（2026-12-18）：拍照改用 B0397（啟用）；最近一組與檔案頁的 quad.jpg 縮圖是 4 格合成；顯示曝光 / 增益讀回。
   P5c（2026-12-18）：標定改用 B0397（啟用）：3 個實測間距、4 顆內參表、3 對外參表（含建議的顯示旋轉）、
   每組 4 格角點 + 3 對誤差；角點圖是切出的一格（依顯示旋轉轉正）。
+  P5d（2026-12-19）：錄影改用 B0397（啟用）：quad 一列的統計（含讀回不同、對不到 metadata、重新啟動）；
+  fps 的顏色依相機（B0397 4.5、USB 24）；錄影中不算 4 格統計；片段縮圖是 4 格合成。刪除 USB 的「尚未改寫」提示。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -108,7 +110,6 @@
     </div>
     <div class="panel">
       <h2>錄影</h2>
-      <div class="warn notYet"></div>
       <div id="recRig" class="muted"></div>
       <div class="row">
         <label style="width:auto">場景</label>
@@ -116,8 +117,9 @@
         <button id="btnRecStart">開始錄影</button>
         <button id="btnRecStop" class="danger">停止錄影</button>
       </div>
-      <p class="muted">兩台同時錄原始 MJPEG；每段最多 1 分鐘，時間到自動換下一段，直到按停止。錄影中不能拍照、標定、改相機設定，預覽降到 5 fps。
-        慢慢移動、繞桌子 3 圈以上、場景不能動；錄影前後用「拍照」各拍幾組標定板。</p>
+      <p class="muted">B0397 的 4 合 1 JPEG 原樣存成 quad.mjpeg（約 5 fps、每分鐘約 570 MB）；每段最多 1 分鐘，時間到自動換下一段，直到按停止。
+        錄影中不能拍照、標定、改相機設定，預覽降到 2 fps、不算 4 格的亮度與清晰度。
+        下排比上排晚約一幀：慢慢移動或走走停停、繞桌子 3 圈以上、場景不能動；錄影前後用「拍照」各拍幾組標定板。</p>
       <div id="recInfo" class="muted">沒有在錄影</div>
       <table id="recCams"></table>
       <ul id="recWarn" class="warn"></ul>
@@ -289,6 +291,7 @@ function renderQuad(q, locked) {
     `影格 ${q.frames}・啟動重試 ${q.start_retries}・` +
     `<span class="${q.restarts ? "warn" : ""}">執行中重新啟動 ${q.restarts}</span>` +
     (q.md_missing ? `・<span class="warn">metadata 對不到 ${q.md_missing}</span>` : "") +
+    (q.stats_paused ? "・錄影中不計算 4 格的亮度、過曝、清晰度" : "") +
     (q.error ? `<br><span class="bad">${esc(q.error)}</span>` : "") +
     (q.events.length ? `<br>${esc(q.events.join("；"))}` : "");
   setIfIdle("expR", w.ExposureTime); setIfIdle("expN", w.ExposureTime);
@@ -367,8 +370,6 @@ function render(s) {
   renderQuad(s.quad, busy || open);
   $("btnSave").disabled = busy || !!s.recording;
   for (const id of ["btnTune", "btnProfile"]) $(id).disabled = busy || open;   // session 開著或錄影中時鎖定相機設定
-  // 標定、錄影改寫成 B0397 之前（P5c、P5d）停用
-  document.querySelectorAll(".notYet").forEach((el) => { el.textContent = s.not_yet || ""; });
 
   renderTune(s.tune);
   renderPhoto(s.photo);
@@ -452,25 +453,30 @@ $("btnPhotoEnd").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- 錄影
-const MIN_FPS = 24, MAX_DROP = 0.01;   // P3 驗收：各台 fps ≥ 24、掉幀比例 ≤ 1%（PLAN.md 第 8.7、8.8 節）
+// 驗收門檻（只用於顏色標示）：fps 下限 B0397 4.5（PLAN.md 第 10.11 節決定 6）、USB 24（第 8.7 節）；
+// 掉幀比例 ≤ 1%（第 8.8 節決定 2、第 10.15 節決定 5）
+const MIN_FPS = {B0397: 4.5, USB: 24}, MAX_DROP = 0.01;
 function secs(v) { const s = Math.round(v || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
-function fpsCls(v) { return v === null || v === undefined ? "" : (v < MIN_FPS ? "bad" : "ok"); }
+function fpsCls(v, minFps) { return v === null || v === undefined ? "" : (v < minFps ? "bad" : "ok"); }
 function dropCls(r) { return r === null || r === undefined ? "" : (r > MAX_DROP ? "bad" : (r > 0 ? "warn" : "ok")); }
 function gapCls(ms, frameMs) { return ms === null || ms === undefined ? "" : (ms > 1.5 * frameMs ? "bad" : "ok"); }
-// 片段表的一格：影格數、fps、掉幀（比例）、和上一段的間隔
-function segCell(c, frameMs) {
+// 片段表的一格：影格數、fps、掉幀（比例）、和上一段的間隔、讀回不同、重新啟動
+function segCell(c, frameMs, minFps) {
   if (!c) return `<td class="bad">沒有資料</td>`;
-  return `<td>${c.frames} 張・<span class="${fpsCls(c.fps)}">${fmt(c.fps)} fps</span>・` +
+  return `<td>${c.frames} 張・<span class="${fpsCls(c.fps, minFps)}">${fmt(c.fps)} fps</span>・` +
     `<span class="${dropCls(c.drop_ratio)}">掉 ${c.drops}（${fmt(c.drop_ratio * 100, 2)}%）</span>` +
     (c.gap_from_prev_ms === null || c.gap_from_prev_ms === undefined ? "" :
       `・<span class="${gapCls(c.gap_from_prev_ms, frameMs)}">接續 ${fmt(c.gap_from_prev_ms)} ms</span>`) +
     (c.queue_dropped ? `・<span class="bad">佇列滿 ${c.queue_dropped}</span>` : "") +
+    (c.controls_mismatch ? `・<span class="warn">讀回不同 ${c.controls_mismatch}</span>` : "") +
+    (c.md_missing ? `・<span class="warn">metadata 對不到 ${c.md_missing}</span>` : "") +
+    (c.restarts ? `・<span class="warn">重新啟動 ${c.restarts}</span>` : "") +
     (c.reconnects ? `・<span class="warn">重連 ${c.reconnects}</span>` : "") + `</td>`;
 }
 function renderRecord(r, s) {
   const active = !!(r && r.active);
   const other = !!s.photo || !!s.calib.session;
-  $("btnRecStart").disabled = active || other || !!s.busy || !s.legacy;
+  $("btnRecStart").disabled = active || other || !!s.busy;
   $("btnRecStop").disabled = !active || r.state !== "recording";
   if (!r) {
     $("recInfo").textContent = other ? "拍照或標定 session 開著" : "沒有在錄影";
@@ -484,17 +490,22 @@ function renderRecord(r, s) {
     (r.minutes_left === null || r.minutes_left === undefined ? "" : `（約可再錄 ${r.minutes_left} 分）`) +
     `・溫度 <span class="${r.temp_c >= 75 ? "bad" : ""}">${fmt(r.temp_c)}°C</span>・電壓 ` +
     (r.throttled.length ? `<span class="${r.undervoltage_now ? "bad" : "warn"}">${esc(r.throttled.join("、"))}</span>` : "正常");
-  $("recCams").innerHTML = `<tr><th>相機</th><th>fps</th><th>已寫入</th><th>掉幀</th><th>佇列</th><th>佇列滿丟掉</th><th></th></tr>` +
+  const minFps = MIN_FPS[r.camera] || MIN_FPS.B0397;
+  $("recCams").innerHTML = `<tr><th>來源</th><th>fps</th><th>已寫入</th><th>掉幀</th><th>佇列</th><th>佇列滿丟掉</th>` +
+    `<th>讀回不同</th><th>metadata 對不到</th><th>重新啟動</th><th></th></tr>` +
     Object.entries(r.cameras).map(([k, c]) =>
-      `<tr><td>${esc(k)}</td><td class="${active ? fpsCls(c.fps) : ""}">${fmt(c.fps)}</td><td>${c.frames}</td><td>${c.drops}</td>` +
+      `<tr><td>${esc(k)}</td><td class="${active ? fpsCls(c.fps, minFps) : ""}">${fmt(c.fps)}</td><td>${c.frames}</td><td>${c.drops}</td>` +
       `<td>${c.queue}</td><td class="${c.queue_dropped ? "bad" : ""}">${c.queue_dropped}</td>` +
+      `<td class="${c.controls_mismatch ? "warn" : ""}">${c.controls_mismatch ?? "—"}</td>` +
+      `<td class="${c.md_missing ? "warn" : ""}">${c.md_missing ?? "—"}</td>` +
+      `<td class="${c.restarts ? "warn" : ""}">${c.restarts ?? "—"}</td>` +
       `<td class="bad">${esc(c.error)}</td></tr>`).join("");
   $("recWarn").innerHTML = r.warnings.slice().reverse().map((w) => `<li>${esc(w)}</li>`).join("");
   const cams = Object.keys(r.cameras);
   $("recSegs").innerHTML = r.segments.length ? `<tr><th>片段</th>` + cams.map((k) => `<th>${esc(k)}</th>`).join("") +
     `<th>最高溫度</th><th>電壓不足</th><th>結束</th></tr>` +
     r.segments.slice().reverse().map((g) => `<tr><td>${esc(g.name)}</td>` +
-      cams.map((k) => segCell(g.cams[k], r.frame_ms)).join("") +
+      cams.map((k) => segCell(g.cams[k], r.frame_ms, minFps)).join("") +
       `<td class="${g.temp_max_c >= 75 ? "bad" : ""}">${fmt(g.temp_max_c)}</td>` +
       `<td class="${g.undervoltage_checks ? "bad" : "ok"}">${g.undervoltage_checks}</td><td>${esc(g.ended)}</td></tr>`).join("") : "";
 }
@@ -703,17 +714,20 @@ function fileLink(f) {
 // 錄影 session 的片段表：每台的統計、第一張 / 最後一張縮圖、檔案、刪除片段
 function segmentTable(d, scene, session) {
   const sj = d.session_json || {};
-  const frameMs = 1000 / ((sj.stream && sj.stream.fps) || 30);
+  const quad = d.camera === "B0397";
+  // 影格時間：B0397 依 quad.expected_fps，USB 依 stream.fps
+  const frameMs = 1000 / ((quad ? sj.quad && sj.quad.expected_fps : sj.stream && sj.stream.fps) || (quad ? 5 : 30));
+  const minFps = quad ? MIN_FPS.B0397 : MIN_FPS.USB;
   const camIds = [...new Set(d.segments.flatMap((g) => g.cams))].sort();
   const thumb = (g, cam, which) => {
     const q = `kind=video&scene=${encodeURIComponent(scene)}&session=${encodeURIComponent(session)}` +
-      `&seg=${encodeURIComponent(g.segment)}&cam=${cam.slice(3)}&which=${which}`;
+      `&seg=${encodeURIComponent(g.segment)}&cam=${cam.startsWith("cam") ? cam.slice(3) : 0}&which=${which}`;
     return `<a href="/files/frame?${q}&scale=2" target="_blank"><img loading="lazy" src="/files/frame?${q}&scale=8" ` +
       `title="${esc(cam)} ${which === "first" ? "第一張" : "最後一張"}"></a>`;
   };
   const rows = d.segments.map((g) => {
     const st = g.normal ? esc(g.ended) : '<span class="warn">未正常結束</span>';
-    const cells = camIds.map((k) => g.normal ? segCell((g.cameras || {})[k], frameMs) : "<td>—</td>").join("");
+    const cells = camIds.map((k) => g.normal ? segCell((g.cameras || {})[k], frameMs, minFps) : "<td>—</td>").join("");
     const imgs = camIds.filter((k) => g.cams.includes(k)).map((k) => thumb(g, k, "first") + thumb(g, k, "last")).join(" ");
     return `<tr><td>${esc(g.segment)}<br>${st}</td>${cells}` +
       `<td class="${g.temp_max_c >= 75 ? "bad" : ""}">${fmt(g.temp_max_c)}</td>` +

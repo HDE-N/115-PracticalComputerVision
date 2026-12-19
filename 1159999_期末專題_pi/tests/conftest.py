@@ -1,19 +1,18 @@
 """共用的 pytest fixture：假相機（不需要實際相機與 Pi）、設定檔副本、合成的標定照片。
 
-假 USB 相機（FakeCamera，P5d 前的錄影用）產生棋盤格影像：
-- 清晰度：與目標對焦值的距離越遠越模糊（GaussianBlur，sigma = 距離 / 5；只有目標值完全不模糊）。
-- 亮度：基準亮度 + gain × gain_k；超過 255 的部分飽和（過曝）。
-錄影：假相機不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
 FakeQuad（P5a）：與 quadcam.QuadCamera 介面相同的假 B0397；4 格棋盤格，各格亮度 = 基準亮度 × 類比增益；
   控制項立即生效；曝光讀回值依感光元件的行時間量化（10000 → 9976，同實機）；白平衡自動時讀回固定的 AWB_GAINS。
   P5b：metadata_for 回傳目前設定的讀回值（測試以 md_override 替換其中的值、md_missing 模擬對不到 metadata）。
+  P5d（錄影）：不會自己產生影格；測試以 emit() 把指定時間戳的影格送給 subscribe() 登記的回呼。
+  recent() 的影格帶感光元件時間 = 收到時間 − sensor_lag_s（實機約 0.35 秒）；restarts 可改（模擬相機重新啟動）。
 ImageQuad（P5c）：拍照時依序送出指定的 4 合 1 JPEG（合成的 B0397 標定照片）。
 
 程式來源：
-  ① pytest（fixture）、OpenCV（GaussianBlur、imencode）、numpy、PyYAML
+  ① pytest（fixture）、OpenCV（imencode）、numpy、PyYAML
   ② synth_calib（合成標定照片）；pi_rig.quadcam（tile_rect、controls_mismatch、控制項範圍）
   ③ 自行撰寫
 P5c（2026-12-18）：新增 ImageQuad 與 synth_quad（4 顆的合成標定照片）；刪除 ImageCamera（USB 的標定測試改用 B0397）。
+P5d（2026-12-19）：刪除假 USB 相機（FakeCamera、fake_cams）；FakeQuad 加 emit、restarts、帶感光元件時間的 recent()。
 """
 
 from __future__ import annotations
@@ -41,95 +40,6 @@ def checker(w: int = 256, h: int = 192, block: int = 8) -> np.ndarray:
     return 0.5 + 0.3 * np.where(((yy // block) + (xx // block)) % 2 == 0, 1.0, -1.0)
 
 
-class FakeCamera:
-    """與 cameras.Camera 介面相同的假相機。"""
-
-    def __init__(self, cam_id: int, target_focus: int = 437, base_brightness: float = 60.0, gain_k: float = 1.0,
-                 texture: bool = True):
-        self.cam_id = cam_id
-        self.cam_name = f"fake{cam_id}"
-        self.device = f"/dev/fake{cam_id}"
-        self.target_focus = target_focus
-        self.base_brightness = base_brightness
-        self.gain_k = gain_k
-        self.tex = checker() if texture else np.full((192, 256), 0.5)
-        self.controls: dict[str, int] = {"focus_absolute": 300, "gain": 0}
-        self.set_log: list[dict[str, Any]] = []
-        self.frames = 0
-        self.invalid = 0
-        self.reconnects = 0
-        self.opened_size = (256, 192)
-        self.stopped = False
-        self.t_offset = 0.0              # 影格時間戳的偏移（秒）：測試拍照的時間差
-        self.disconnect_events: list[str] = []
-        self.buf_lag_s: float | None = None   # 不是 None 時，影格帶 V4L2 緩衝時間 = 讀到時間 − buf_lag_s
-        self.subs: list[Any] = []
-
-    # -- 控制項
-    def set_controls(self, controls: dict[str, Any]) -> list[str]:
-        self.set_log.append(dict(controls))
-        self.controls.update({k: int(v) for k, v in controls.items() if v is not None})
-        return []
-
-    def get_controls(self, names: list[str]) -> dict[str, int]:
-        return {k: self.controls[k] for k in names if k in self.controls}
-
-    # -- 影格
-    def image(self) -> np.ndarray:
-        target = self.base_brightness + self.gain_k * self.controls.get("gain", 0)
-        img = np.clip(self.tex * 2.0 * target, 0, 255).astype(np.uint8)
-        sigma = abs(self.controls.get("focus_absolute", 0) - self.target_focus) / 5.0
-        if sigma > 0:
-            img = cv2.GaussianBlur(img, (0, 0), sigma)
-        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-
-    def _frame(self, t: float) -> Frame:
-        ok, buf = cv2.imencode(".jpg", self.image(), [cv2.IMWRITE_JPEG_QUALITY, 95])
-        assert ok
-        self.frames += 1
-        t_buf = t - self.buf_lag_s if self.buf_lag_s is not None else 0.0
-        return Frame(t, time.time(), buf.tobytes(), True, t_buf)
-
-    def frames_after(self, t_mono: float, n: int, timeout: float) -> list[Frame]:
-        # 時間戳以觸發時間為準（真的相機各自在執行緒收影格，兩台同時到；假相機是依序產生，
-        # 若用產生當下的時間，後產生的那台會因為前一台模糊運算的時間而晚很多）
-        base = t_mono + self.t_offset
-        return [self._frame(base + (k + 1) * 1e-3) for k in range(n)]
-
-    def latest(self) -> Frame | None:
-        return self._frame(time.monotonic())
-
-    def recent(self) -> list[Frame]:
-        now = time.monotonic()
-        return [self._frame(now - (3 - k) / 30.0) for k in range(3)]
-
-    # -- 錄影的回呼
-    def subscribe(self, fn: Any) -> None:
-        self.subs.append(fn)
-
-    def unsubscribe(self, fn: Any) -> None:
-        if fn in self.subs:
-            self.subs.remove(fn)
-
-    def emit(self, f: Frame) -> None:
-        for fn in list(self.subs):
-            fn(f)
-
-    def fps(self) -> float:
-        return 30.0
-
-    def info(self) -> dict[str, Any]:
-        return {"id": self.cam_id, "name": self.cam_name, "device": self.device, "size": list(self.opened_size),
-                "fps": 30.0, "frames": self.frames, "invalid": 0, "reconnects": 0, "raw_mjpeg": True,
-                "disconnects": []}
-
-    def stop(self) -> None:
-        self.stopped = True
-
-    def join(self, timeout: float | None = None) -> None:
-        pass
-
-
 class FakeQuad:
     """與 quadcam.QuadCamera 介面相同的假 B0397（見模組說明）。"""
 
@@ -153,6 +63,8 @@ class FakeQuad:
         self.md_override: dict[str, Any] = {}      # metadata_for 回傳前替換的值（模擬讀回不同）
         self.md_missing = False                    # True：metadata_for 回傳 None（對不到 metadata）
         self.no_frames = False                     # True：frames_after 回傳空（逾時沒有影格）
+        self.restarts = 0                          # 執行中重新啟動的次數（錄影測試改它）
+        self.sensor_lag_s = 0.35                   # recent() 的感光元件時間比收到時間早多少（實機約 0.35 秒）
 
     # -- 控制項
     def control_range(self, name: str) -> tuple[float, float]:
@@ -224,7 +136,14 @@ class FakeQuad:
         return self._frame()
 
     def recent(self) -> list[Frame]:
-        return [self._frame() for _ in range(3)]
+        """最近 3 張（間隔 0.2 秒），感光元件時間 = 收到時間 − sensor_lag_s（同實機的時鐘關係）。"""
+        now = time.monotonic()
+        out = []
+        for k in range(3):
+            f = self._frame()
+            t = now - (2 - k) * 0.2
+            out.append(f._replace(t_mono=t, t_buf=round(t - self.sensor_lag_s, 6)))
+        return out
 
     def subscribe(self, fn: Any) -> None:
         self.subs.append(fn)
@@ -233,13 +152,18 @@ class FakeQuad:
         if fn in self.subs:
             self.subs.remove(fn)
 
+    def emit(self, f: Frame) -> None:
+        """把指定的影格送給錄影的回呼（同 QuadCamera 的編碼器輸出）。"""
+        for fn in list(self.subs):
+            fn(f)
+
     def fps(self) -> float:
         return 5.0
 
     def info(self) -> dict[str, Any]:
         return {"model": "B0397", "size": list(self.size), "tile": list(self.tile), "bit_depth": 12,
                 "frame_duration_us": self.frame_duration_us, "expected_fps": 5.0, "jpeg_quality": 90, "fps": 5.0,
-                "frames": self.frames, "running": not self.stopped, "start_retries": 0, "restarts": 0,
+                "frames": self.frames, "running": not self.stopped, "start_retries": 0, "restarts": self.restarts,
                 "md_missing": 0, "error": None, "events": []}
 
     def stop(self) -> None:
@@ -275,13 +199,6 @@ def synth_quad() -> Any:
     from synth_calib import make_synth_quad  # 用到時才產生（約數秒）
 
     return make_synth_quad()
-
-
-@pytest.fixture
-def fake_cams() -> list[FakeCamera]:
-    """cam0：對焦目標 437、基準亮度 60（預期 gain 48）；cam1：對焦目標 612、基準亮度 90（預期 gain 16）。"""
-    return [FakeCamera(0, target_focus=437, base_brightness=60.0),
-            FakeCamera(1, target_focus=612, base_brightness=90.0)]
 
 
 @pytest.fixture

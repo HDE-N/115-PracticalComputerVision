@@ -7,6 +7,8 @@
 > P5a（相機與串流，第 10.12 節）2026-12-18 Pi 實機驗收完成；P5b（拍照與檔案，第 10.13 節）使用者同意（2026-12-18：「同意，五項都照建議，開始寫 P5b」），程式與單元測試完成，2026-12-18 伺服器檢查通過（ruff 全過、pytest 165 通過），2026-12-18 Pi 實機驗收通過**。
 > P5c（4 顆標定，第 10.14 節）：使用者同意（2026-12-18：「同意，四項都照建議，開始寫 P5c」），程式與單元測試完成，
 > 2026-12-18 伺服器檢查通過（ruff 全過、pytest 161 通過），待 Pi 實機驗收。
+> P5d（B0397 錄影，第 10.15 節）：使用者同意（2026-12-19：「同意，五項都照建議，開始寫 P5d」）；
+> 程式與單元測試完成，伺服器檢查通過（2026-12-19：ruff 全過、pytest 159 通過）；待 Pi 實機驗收（第 10.15 節第 6 項）。
 > 第 4 節的 6 項都採用建議值。
 > 來由（2026-12-13 使用者）：
 > 1. Pi 的程式單獨放在 `1159999_期末專題_pi`。
@@ -1057,7 +1059,7 @@ video/<scene>/<session>/seg_0001/
 | **P5a 相機與串流** | 執行環境、`quadcam.py`、2×2 串流與顯示旋轉、狀態列、曝光 / 增益 / 白平衡（手動與自動增益）、每格清晰度、儲存到 pi.yaml | 網頁看到 4 格、約 5 fps；重新整理 10 次後執行緒數與 CPU 回到原值；連續 10 分鐘沒有卡住（啟動重試次數記在網頁）；自動增益沒有警告，儲存後重新啟動讀回相同；4 格對應的 RX 已確認；10.8 的時間差量測 |
 | **P5b 拍照與檔案** | `quad.jpg`、group.json、檔案管理的 4 格縮圖 | 拍 5 組：曝光與增益讀回都和設定相同；縮圖、下載、刪除正常 |
 | **P5c 標定** | 4 顆的內參與外參、3 個基線、rig.yaml | 內參 RMS < 0.5 px（4 顆）、外參 < 1 px（3 對）、基線誤差 < 2%（3 對）——門檻同 P2 |
-| **P5d 錄影** | `quad.mjpeg`、片段、統計 | 連續 10 分鐘（10 段）：實際 fps ≥ 4.5（10.11 決定 6）、溫度 < 75 °C、電壓不足 0、片段之間沒有漏影格 |
+| **P5d 錄影** | `quad.mjpeg`、片段、統計 | 連續 10 分鐘（10 段）：實際 fps ≥ 4.5（10.11 決定 6）、掉幀比例 ≤ 1%（10.15 決定 5）、溫度 < 75 °C、電壓不足 0、片段之間沒有漏影格 |
 
 - 每個子階段：先改 README / CLAUDE.md（第 2、4 節的相機事實與設計決定），再寫程式與單元測試；伺服器檢查通過後在 Pi 驗收。
 - 舊的單元測試（USB 假相機）改成 B0397 假來源；標定的合成資料對照原版的測試保留（2 台的結果不變）。
@@ -1347,3 +1349,176 @@ photo/<scene>/<session>/
   （板子在 cam2 那格靠近邊緣、斜 30°）。測試原本多要求「第 1 輪」，改成照本節第 6 項：被剔除（某一輪）、
   誤差 > 2 倍門檻而建議重拍、cam0–cam1 照常採用。程式不改。
 - 2026-12-18 第二次伺服器檢查：ruff 全過、pytest 161 通過。
+
+### 10.15 P5d 細節：B0397 錄影（2026-12-19 使用者同意，開始實作）
+
+**目標**：錄影改用 B0397，4 合 1 的 JPEG 依序寫入 `quad.mjpeg`。片段最多 1 分鐘、時間到自動換下一段、按停止才結束，
+這些做法和第 8 節相同。完成後刪除 USB 相機的程式（第 10.11 節決定 2；時機見決定 4）。
+伺服器讀這個格式在伺服器 M9c，P5d 驗收後另寫。
+
+**已知事實（影響設計）**
+- **影格**：實際 5 fps，間隔非常規律（第 9.3.1 節 bench：199.96 ms，沒有掉幀）。
+  - 每張約 1.9 MB，約 9.4 MB/s。
+  - 1 分鐘約 570 MB，10 分鐘約 5.6 GB（P3 的 USB 兩台約 16 MB/s）。
+- **時間**：感光元件時間（SensorTimestamp）和 `time.monotonic()` 是同一個時鐘。
+  - 依據：P5b 的 `p5b_test` 6 組 group.json，`t_mono − t_sensor` = 347–362 ms。
+    這段時間包括曝光開始 → ISP → 軟體 JPEG 編碼 → 收到。
+  - → 感光元件時間可以直接當錄影的時間戳，而且只有一個來源，不用比兩台的時鐘。
+  - 但 P3 的 `record.buffer_lag_max_ms: 200`（V4L2 緩衝時間的容許差）不適用（決定 1）。
+- **CPU 與溫度**：
+  - P5a 串流時 CPU 約 150%、溫度 71–72°C。負載包括預覽每張 1/4 解碼、每秒 4 格統計 1/2 解碼、JPEG 編碼。
+  - P3 的 USB 錄影最高 73.0°C。
+  - P5d 驗收門檻 < 75°C，餘裕很小。→ 錄影中減少預覽的負擔（決定 3）；驗收前建議 Pi 加散熱片或風扇（第 10.12 節 P5a 第 6 步的觀察）。
+- **下排比上排晚約一幀**（第 10.8 節）：錄影照實存，Pi 上不處理，由伺服器 M9c 處理。
+  README 的拍攝方式加上「慢慢走，或走走停停」。
+
+**1. 檔案格式**（第 10.6 節的細節；第 8.3 節的欄位都保留，只列不同的地方）
+```
+video/<scene>/<session>/
+├── session.json     format_version: 2、camera: "B0397"、quad {…}、cameras [{id, name, tile, rect}]
+│                    （同拍照，共用 QuadShot.session_fields）；controls {wanted, readback, mismatch}（4 顆共用）；
+│                    clock: "sensor"（或 "monotonic"，決定 1）、clock_check；刪 stream、cameras[].device / opened_size（USB）
+├── seg_0001/
+│   ├── quad.mjpeg   編碼器輸出的 JPEG 原樣依序相接（不解碼、不重新壓縮）
+│   ├── quad.csv     frame,t_ns,t_read_ns,offset,bytes（欄位同 P3；t_ns = 感光元件時間）
+│   ├── segment.json cameras 改成 {"quad": {…}}；另加 controls_mismatch、md_missing（決定 2）、restarts、events
+│   └── SHA256SUMS
+├── seg_0002/ …
+└── notes.txt、session_summary.json
+                     cameras 改成 {"quad": …}；camera_disconnects 改成 B0397 的 {start_retries, restarts, events}
+```
+- CSV 的欄位不變，伺服器 M6a 讀 CSV 的程式（`core/video.py`）可以沿用。
+- 舊的 USB 錄影（`cam<i>.mjpeg`，例：table_001 的兩段）在檔案頁照舊可以列表、看片段表與縮圖、下載、刪除。
+
+**2. 錄影流程**（第 8.2、8.4 節沒有改的部分不重寫）
+- **開始前**：
+  - 檢查項目同第 8.2 節，相機改成「B0397 有影格」；
+  - 依決定 1 判斷感光元件時間是否可用；
+  - 狀態列的標定狀態不是「已標定」時只警告，同拍照。
+- **寫入**：只有一個來源，所以只有 1 個寫入執行緒。每張影格：接到目前片段的 `quad.mjpeg`、寫一行 CSV、更新 SHA-256。
+  片段切換、fsync（每 5 秒與片段結束時）、`SHA256SUMS` 都同 P3。
+- **時間戳**：
+  - `t_ns` = 感光元件時間（ns）；`t_read_ns` = 收到時的 monotonic。
+  - 個別影格對不到感光元件時間（`t_buf` = 0）時改用收到時間，並記張數 `t_fallback`，同 P3。
+- **片段邊界與掉幀**：算法同第 8.4 節。T = 1 / `quadcam.expected_fps` = 200 ms，間隔 > 300 ms 才算掉幀。
+- **停止**：
+  - 感光元件時間晚於按下停止的影格不寫入（同 P3）。
+  - 收到影格比曝光晚約 0.35 秒，所以停止時先等收到一張感光元件時間晚於停止時間的影格（最多 2 秒），
+    再停止接收。這樣按下停止前曝光的影格不會漏掉。
+- **相機重新啟動**（QuadCamera 超過 `camera.reconnect_after_s` 沒有影格）：
+  - 錄影照樣進行，中斷期間計入掉幀。
+  - QuadCamera 重新啟動時會自己重新套用控制項。Recorder 記錄事件，再比對新影格的 metadata 讀回；
+    和設定相差 > 2% 時警告（同拍照）。
+- **每張的讀回**（決定 2）：用這張的 metadata（`metadata_for`）比對曝光、增益、白平衡（鎖定時）。
+- **錄影中的預覽**（決定 3）。
+- **自動停止與異常**：同 P3。空間不足、寫入失敗就停止；電壓不足、佇列滿只記錄與警告。
+  - 佇列 `record.queue_frames` 照舊 60 張，B0397 約 12 秒、最多約 115 MB 記憶體。
+
+**3. 模組的修改**
+| 模組 | 修改 |
+|------|------|
+| `recorder.py` | `Recorder(cfg, quad, …)`：1 個寫入執行緒、檔名主幹 `quad`；`choose_clock` 改成檢查感光元件時間（決定 1）；停止時等在途的影格；每張讀回計數（決定 2）；重新啟動改看 `quad.restarts`；`session.json` 共用 `QuadShot.session_fields`；`segment_frame` 以檔名主幹讀（`quad` 或舊的 `cam<i>`） |
+| `app.py` | `record_start` 用 B0397（刪 `_legacy`、`NOT_YET`）；錄影中的預覽與 4 格統計（決定 3）；`/files/frame` 遇到 B0397 session 回傳 2×2 合成縮圖（同拍照的 `quad_thumbnail`，不看 `cam` 參數） |
+| `files.py` | `video_frame_thumb` 依 session.json 分辨 B0397 / USB |
+| `web/index.html` | 錄影區啟用；說明改成 B0397（4 合 1、每段 1 分鐘、慢慢走或走走停停）；fps 的顏色標示依相機選門檻（B0397 4.5、USB 24），只影響顯示；片段表的影格時間依 `quad.expected_fps` |
+| `config.py`、`pi.yaml` | `record.buffer_lag_max_ms` 改成 `record.sensor_lag_max_ms`（決定 1）；`record.preview_fps`（決定 3） |
+| README、CLAUDE.md | 錄影的使用方式與格式；CLAUDE.md 第 2、4 節的 USB 相機事實改成「P5d 前的紀錄」 |
+
+**4. 刪除 USB 相機的程式**（第 10.11 節決定 2；時機見決定 4）
+| 位置 | 刪除 |
+|------|------|
+| `cameras.py` | `Camera`、`open_cameras`、`stop_cameras`、`v4l2_set`、`v4l2_get`、`is_valid_jpeg`。保留共用的 `Frame`、`now_iso`、`decode_reduced`、`sharpness`、`image_stats` |
+| `config.py`、`pi.yaml` | `cameras`、`stream`、`controls` 段；`capture` 的 `frames_after_trigger`、`max_skew_ms`、`focus_check`；`camera.first_frame_timeout_s`、`settle_before_controls_s`；`profiles.*` 的 `focus_absolute` 與 `cameras`（`room`、`outdoor` 刪掉後沒有內容，改成 `{}`，套用 `quadcam.default_controls`）；`wanted_controls`、`profile_camera_overrides`、`write_camera_controls` |
+| `app.py`、`web/index.html` | `legacy_cams`、`LEGACY_CONTROLS`、`read_controls`、狀態的 `legacy` / `not_yet` / `cameras`（USB 的表格） |
+| 測試 | `FakeCamera` 與 USB 的錄影測試改成假 B0397 |
+
+- **保留**：`calib.py` 讀 `cam<i>.jpg` 的 2 台分支，以及「2 台對照原版」的測試。舊的 USB 標定 session 還能重算（第 10.14 節「2 台時的計算結果不變」）。
+
+**5. 測試（伺服器 conda 環境；不需要 Pi）**
+- **基本寫入**：假 B0397 送合成影格，感光元件時間比收到時間早 0.35 秒，`segment_s` 設 2 秒。
+  - 每張落在正確的片段；
+  - 所有片段的 CSV 接起來 = 送進去的全部影格，不漏不重複；
+  - 依 offset / bytes 切出的 bytes 和原影格相同；
+  - `SHA256SUMS` 和重新計算的相同。
+- **掉幀**：以 200 ms 判斷；拿掉指定的影格後，掉幀數、比例、最大間隔、跨片段的間隔都正確。
+- **時鐘**：感光元件時間可用 → `sensor`；是 0、不遞增、差超過上限 → 依決定 1 處理。
+- **停止**：
+  - 按下停止後才收到、但感光元件時間在停止前的影格有寫入；
+  - 感光元件時間在停止後的影格不寫入；
+  - 等不到新影格時 2 秒後照樣停止。
+- **讀回與重新啟動**：
+  - 假 metadata 不同或缺少時，計數與警告正確；
+  - `restarts` 增加時有事件，並比對讀回。
+- **沿用 P3 的情境（改成假 B0397）**：空間不足、寫入失敗、程式結束、佇列滿、fsync 次數。
+- **檔案頁**：B0397 片段的第一張 / 最後一張是 2×2 合成縮圖；舊的 USB 片段照舊。
+- **網址**：
+  - 開始 / 停止都不需要 USB 相機；
+  - 錄影中拒絕拍照、標定、改相機設定、自動調整；
+  - 錄影中的預覽依決定 3。
+- **刪 USB 程式後**：全部測試通過；標定「2 台對照原版」的測試照舊通過。
+
+**6. P5d 驗收（使用者在 Pi 上）**
+1. 伺服器 `ruff check` 與 `pytest` 全過；Pi `git pull`（建議先加散熱）。
+2. 開始錄影，連續錄 10 分鐘以上（至少 10 段），可以慢慢繞桌子走；按停止。
+3. 網頁片段表的每一段都必須達到：
+   - 實際 fps ≥ 4.5（第 10.11 節決定 6）；
+   - 掉幀比例 ≤ 1%（決定 5）；
+   - 片段之間的間隔 ≤ 1.5 T（300 ms，沒有漏影格）；
+   - 最高溫度 < 75°C；
+   - 電壓不足 0 次。
+4. 以下只記錄，不設門檻：
+   - `session.json` 的 `clock` 是 `sensor`，以及 `clock_check` 的延遲中位數；
+   - 讀回不同與對不到 metadata 的張數。
+5. 檔案頁：
+   - 片段第一張 / 最後一張的 2×2 縮圖正常；
+   - 下載一個 `quad.mjpeg`，在筆電用 VLC 或 `ffplay -f mjpeg` 播放；
+   - 另錄一段約 2 分鐘的測試 session，刪除其中一個片段；
+   - 錄影中嘗試刪除正在錄的 session，會被拒絕；
+   - 舊的 USB 錄影照舊顯示。
+6. 用 rsync 把正式錄影傳到伺服器（給 M9c 用）；伺服器能不能讀，在 M9c 驗收。
+
+**時間估計**：程式與測試約 1 天；驗收約 30 分鐘（錄 10 分鐘 + 檔案頁檢查）。
+
+**需要使用者決定**（建議值寫在前面）
+1. **時鐘的檢查**：
+   - (a) 建議：開始錄影時，用最近的影格檢查感光元件時間：
+     - 判斷條件：至少 2 張、都 > 0、遞增，而且比收到時間早 0–`record.sensor_lag_max_ms`（建議 1000 ms；實測 347–362 ms）。
+     - 符合就用感光元件時間。
+     - 不符合就改用收到時間（`monotonic`），網頁警告並記在 session.json（同 P3 的處理）。
+   - (b) 另一個選項：不符合就拒絕開始錄影。
+2. **每張的讀回（新的檢查定義）**：
+   - (a) 建議：每張用 metadata 比對曝光、增益、白平衡（鎖定時）。相差 > 2% 或對不到 metadata 時只計數
+     （`segment.json` 的 `controls_mismatch`、`md_missing`）並警告，不停止、不設門檻。
+   - (b) 另一個選項：不比對（只有開始時讀回一次，同 P3）。
+3. **錄影中的預覽**：
+   - (a) 建議：預覽降到 2 fps（`record.preview_fps: 2`），並停算 4 格的亮度、過曝、清晰度，狀態列顯示「錄影中不計算」。
+     錄影中不能改相機設定，這些數字用不到，可以減少 CPU 和溫度。
+   - (b) 另一個選項：照舊 5 fps（`record.preview_fps` 維持 5）、照舊計算。
+4. **刪除 USB 程式的時機**：
+   - (a) 建議：和 P5d 一起刪。錄影改寫後就沒有程式用到 USB 相機，同一次伺服器檢查就能確認刪乾淨；程式留在 git 歷史。
+   - (b) 另一個選項：P5d 在 Pi 驗收通過後，另做一次刪除（多一次伺服器檢查與 commit）。
+5. **掉幀比例的門檻**：
+   - (a) 建議：P5d 驗收加上「掉幀比例 ≤ 1%」，同 P3 決定 2；第 10.10 節的表沒有列這一項。
+   - (b) 另一個選項：只記錄，不設門檻。
+
+**使用者的決定**（2026-12-19：「同意，五項都照建議，開始寫 P5d」）
+1. 時鐘：感光元件時間比收到時間早 0–`record.sensor_lag_max_ms`（1000 ms）才用；不符合就改用收到時間，網頁警告並記在 session.json。
+2. 每張的讀回：相差 > 2% 或對不到 metadata 只計數（`controls_mismatch`、`md_missing`）與警告，不停止、不設門檻。
+3. 錄影中預覽 2 fps（`record.preview_fps: 2`），停算 4 格的亮度、過曝、清晰度。
+4. USB 的程式和 P5d 一起刪。
+5. P5d 驗收加上「掉幀比例 ≤ 1%」。
+
+**實作說明**（不改上列決定）
+- Pi 上的 `pi.yaml` 可能被網頁「儲存」改過，`git pull` 後還留著 USB 的段落。讀設定時不再要求 `cameras`、`stream`，
+  留著的 USB 鍵（`cameras`、`stream`、`controls`、`profiles.*.focus_absolute` 等）一律忽略，不會報錯。
+- `profiles.room`、`outdoor` 刪掉 `focus_absolute` 後寫成 `room:`（空值，等於沒有 controls）。
+  網頁「儲存」寫入 controls 時，接在這一行下面。
+- 停止時等待在途影格的上限（2 秒）是程式常數 `STOP_WAIT_S`，不是設定項目。單元測試可以替換，不用等。
+- 每張的讀回在收到影格時就比對（metadata 只保留最近 64 張，約 13 秒）。比對結果隨影格放進寫入佇列，計數算在該影格所在的片段。
+- 片段的檔名主幹是 `quad`（`quad.mjpeg`、`quad.csv`）；segment.json、session_summary.json 的 `cameras` 鍵是 `quad`。
+  檔案頁讀片段時依 CSV 的檔名主幹，`quad` 或舊的 `cam<i>` 都可以。
+
+**實作紀錄**
+- 2026-12-19 伺服器檢查：第一次 158 通過、1 失敗（`test_count_drops`：fps 取到小數 2 位，3.125 → 3.12，
+  測試的容許誤差 `rel=1e-3` 太小；改成 `abs=0.01`，程式不變）；修正後 ruff 全過、pytest 159 通過。
+- Pi 實機驗收：待做（第 6 項）。

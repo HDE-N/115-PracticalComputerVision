@@ -13,9 +13,9 @@
 | P5a | 改用 B0397：相機、4 格串流、曝光 / 增益 / 白平衡、對焦的清晰度、顯示旋轉（PLAN.md 第 10.12 節） | 驗收通過（2026-12-18 Pi 實機：5 fps、10 分鐘重新啟動 0 次；曝光 8333 µs 消除燈光光柵；下排比上排晚約一幀） |
 | P5b | 改用 B0397：拍照（`quad.jpg`、讀回檢查）、檔案頁的 4 格縮圖（PLAN.md 第 10.13 節） | 驗收通過（2026-12-18 Pi 實機） |
 | P5c | B0397 的 4 顆標定（3 對外參、3 個基線、4 顆的 rig.yaml；PLAN.md 第 10.14 節） | 程式與單元測試完成，伺服器檢查通過（2026-12-18，pytest 161 通過），待 Pi 實機驗收 |
-| P5d | B0397 的錄影（PLAN.md 第 10.10 節） | 未開始 |
+| P5d | B0397 的錄影（`quad.mjpeg`）；刪除 USB 相機的程式（PLAN.md 第 10.15 節） | 伺服器檢查通過（2026-12-19：ruff 全過、pytest 159 通過）；待 Pi 實機驗收 |
 
-**P5d 完成前**：錄影還沒改成 B0397，網頁上錄影區停用。
+P5d 起程式只支援 B0397，USB 相機的程式只留在 git 歷史（P5d 之前的 commit）。
 檔案區照常可以瀏覽、下載、刪除以前的資料（USB 時的照片、標定、錄影照舊顯示；USB 時的 session 不能接續）。
 
 ## 安裝（Pi，系統 Python）
@@ -90,49 +90,71 @@ python3 -m pi_rig --profile object --port 8000
 
 格式（PLAN.md 第 10.13 節）：`session.json`（`format_version: 2`、`camera: "B0397"`、4 顆的切格位置 `cameras[].rect`）、
 `group_xxxxx/{quad.jpg, group.json}`、`session_summary.json`。檔案區的縮圖依拍攝時的顯示旋轉排成 2×2，下載的是原始 4 合 1。
-**伺服器的 `gs3d run ingest` 目前還讀不了這個格式**（P5b 驗收後另寫伺服器計劃）；USB 時的照片（`cam0.jpg`、`cam1.jpg`）照舊可讀。
+伺服器 M9a 起 `gs3d run ingest` 可以讀這個格式；USB 時的照片（`cam0.jpg`、`cam1.jpg`）照舊可讀。
 
 ### 錄影
 
-兩台同時錄，保存相機輸出的原始 MJPEG（不解碼、不重新壓縮）。每個片段最多 1 分鐘（`record.segment_s`），時間到自動換下一段，直到按停止。
+B0397 的 4 合 1 JPEG（編碼器輸出，不解碼、不重新壓縮）依序寫入 `quad.mjpeg`，約 5 fps、每秒約 9.4 MB（10 分鐘約 5.6 GB）。
+每個片段最多 1 分鐘（`record.segment_s`），時間到自動換下一段，直到按停止。
 
 1. 「錄影」區輸入場景名稱，按「開始錄影」。以下情況會拒絕開始：
    - 儲存檢查不通過，或剩餘空間不足；
-   - 相機沒有影格，或不是原始 MJPEG；
+   - B0397 沒有影格；
    - 拍照或標定 session 開著。
+   標定狀態不是「已標定」時只警告。
 2. 錄影中：
    - 相機設定鎖定，也不能拍照、標定、自動調整；
-   - 預覽降到 5 fps；
-   - 網頁顯示目前片段與已錄秒數、每台的 fps 與掉幀、剩餘空間與還能錄幾分鐘、溫度、電壓、警告。
-3. 按「停止錄影」。剩餘空間低於 `storage.min_free_gb` 或寫入失敗時會自動停止；程式結束時也會先停止錄影。
+   - 預覽降到 2 fps（`record.preview_fps`），也不計算 4 格的亮度與清晰度（減少 CPU 與溫度）；
+   - 網頁顯示：
+     - 目前片段與已錄秒數；
+     - fps、掉幀、讀回不同的張數；
+     - 剩餘空間與還能錄幾分鐘；
+     - 溫度、電壓、警告。
+3. 按「停止錄影」。
+   - 影格收到時比拍攝晚約 0.35 秒，所以停止時會等最多 2 秒，讓按下停止前拍到的影格寫完。
+   - 剩餘空間低於 `storage.min_free_gb` 或寫入失敗時會自動停止；程式結束時也會先停止錄影。
 
 建議的拍攝方式（原資料夾 REFACTOR_PLAN 第 4 節）：
 - 錄影前後用「拍照」各拍幾組標定板，確認相機沒被碰到；
-- 慢慢移動（每秒不超過約 10–15 cm，轉彎更慢），捲簾快門移動快時會變形與模糊；
+- 慢慢移動（每秒不超過約 10–15 cm，轉彎更慢），或走走停停。
+  - 下排（RX2、RX3）比上排晚約一幀（0.1–0.2 秒），移動時上下兩排拍到的位置不同。
+  - 捲簾快門下移動快也會變形與模糊。
 - 繞桌子 3 圈以上，高度不同；ChArUco 板平放在桌面；
-- 拍攝期間場景不能動。
+- 拍攝期間場景不能動；
+- 溫度接近 75°C 時（狀態列變紅），Pi 要加散熱。
 
-**錄影格式**（`<storage.root>/video/<場景>/<session>/`）：
+**錄影格式**（`<storage.root>/video/<場景>/<session>/`，PLAN.md 第 10.15 節）：
 
 ```
-session.json                  mode: video、設定檔、相機與控制項讀回、時鐘來源（v4l2_buffer 或 monotonic）與檢查結果
+session.json      mode: video、format_version: 2、camera: B0397、quad（格的位置、顯示旋轉）、cameras[].rect（切格位置）、
+                  設定檔、曝光 / 增益 / 白平衡的設定與讀回、時鐘（sensor 或 monotonic）與檢查結果
 seg_0001/
-  cam0.mjpeg、cam1.mjpeg      原始 JPEG 依序相接（可用 VLC 或 ffplay -f mjpeg 播放）
-  cam0.csv、cam1.csv          frame,t_ns,t_read_ns,offset,bytes
-  segment.json                每台的影格數、fps、掉幀、最大間隔、和上一段的間隔；溫度、電壓旗標；結束原因
-  SHA256SUMS                  本片段各檔的 SHA-256（在片段資料夾內執行 sha256sum -c SHA256SUMS）
+  quad.mjpeg      4 合 1 JPEG 依序相接（可用 VLC 或 ffplay -f mjpeg 播放）
+  quad.csv        frame,t_ns,t_read_ns,offset,bytes
+  segment.json    影格數、fps、掉幀、最大間隔、和上一段的間隔、讀回不同與對不到 metadata 的張數、相機重新啟動；
+                  溫度、電壓旗標；結束原因
+  SHA256SUMS      本片段各檔的 SHA-256（在片段資料夾內執行 sha256sum -c SHA256SUMS）
 seg_0002/ …
 notes.txt、session_summary.json
 ```
 
-- `t_ns`：採用的時間戳（ns，兩台同一個時鐘）；`t_read_ns`：程式讀到影格的 `time.monotonic_ns()`。
-- 掉幀：相鄰兩張間隔 > 1.5 個影格時間時，掉幀數 = round(間隔 / 影格時間) − 1；比例 = 掉幀數 / (影格數 + 掉幀數)。
+- `t_ns`：感光元件時間（SensorTimestamp，ns，和 `time.monotonic_ns()` 同一個時鐘）。
+  開始時檢查不可用（例：比收到時間早超過 `record.sensor_lag_max_ms`）就改用收到時間，網頁警告。
+  `t_read_ns`：程式收到影格的 `time.monotonic_ns()`。
+- 掉幀：影格時間 T = 1 / `quadcam.expected_fps`（200 ms）。相鄰兩張間隔 > 1.5 T 時，掉幀數 = round(間隔 / T) − 1；
+  比例 = 掉幀數 / (影格數 + 掉幀數)。
+- 每張用這張的 metadata 比對曝光、增益、白平衡（鎖定時）：相差 > 2% 或對不到 metadata 只計數與警告，照樣寫入。
 - 片段沒有 `segment.json` 表示沒有正常結束（例：斷電）。已 fsync 的部分（每 5 秒一次）可用；以 CSV 中 offset + bytes 不超過檔案長度的列為準。
+- USB 時的錄影（`cam0.mjpeg`、`cam1.mjpeg`）在檔案區照舊顯示。
 
 ### 檔案
 
 - **列表**：照片、標定、錄影 session，以及每個 session 的組數或片段數、待重拍數、大小、備註、是否已結束。
-- **內容**：照片與標定是每組的時間差、待重拍原因、兩台縮圖，點縮圖看大圖；錄影是片段表（每台的影格數、fps、掉幀、和上一段的間隔、溫度、電壓）與每個片段第一張 / 最後一張的縮圖。
+- **內容**：
+  - 照片與標定：每組的曝光 / 增益讀回、待重拍原因、4 格合成的縮圖（USB 時是時間差與兩台縮圖），點縮圖看大圖。
+  - 錄影：
+    - 片段表：影格數、fps、掉幀、和上一段的間隔、讀回不同、溫度、電壓；
+    - 每個片段第一張 / 最後一張的縮圖（B0397 是 4 格合成）。
 - **下載**：單一檔案（原檔），包括錄影的 `.mjpeg` 與 `.csv`。
 - **備註**：寫入 session 的 `notes.txt`。
 - **刪除**：整個 session，要二次確認；開著或正在錄影的 session 不能刪。錄影也可以刪單一片段（二次確認，輸入片段名稱）。
@@ -142,7 +164,7 @@ notes.txt、session_summary.json
   gs3d run ingest --scene <場景> --source <伺服器資料夾>/<場景>/<session>
   ```
 
-錄影的 rsync 指令相同（路徑是 `video/<場景>/<session>/`）；伺服器端讀取錄影在 M6a 實作。
+錄影的 rsync 指令相同（路徑是 `video/<場景>/<session>/`）。伺服器端讀取：USB 的錄影在 M6a；B0397 的錄影（`quad.mjpeg`）在 M9c（P5d 驗收後另寫）。
 
 所有檔案操作都限制在 `<storage.root>/photo/`、`calib/`、`video/` 之內。標定 session 也列在檔案區（種類：標定）。
 
@@ -224,7 +246,7 @@ python3 -m tools.b0397_bench --configs full --encoders none --fps-list 8 --expos
 
 | 檔案 | 內容 |
 |------|------|
-| `config/pi.yaml` | B0397（`quadcam`：感光元件模式、影格時間、JPEG 品質、4 格對應的 RX、顯示旋轉、固定的控制項）、設定檔（`profiles.<p>.controls`：曝光、增益、白平衡）、儲存位置（`storage`）、網頁、自動調整的參數、標定板檔名與相機間距實測值；USB 相機的段落（`cameras`、`stream`、`controls`、`capture`、`record`）在 P5b–P5d 改寫前保留 |
+| `config/pi.yaml` | B0397（`quadcam`：感光元件模式、影格時間、JPEG 品質、4 格對應的 RX、顯示旋轉、固定的控制項）、設定檔（`profiles.<p>.controls`：曝光、增益、白平衡）、儲存位置（`storage`）、網頁、自動調整的參數、拍照（`capture`）、錄影（`record`）、標定板檔名與相機間距實測值。USB 相機的段落（`cameras`、`stream`、`controls`）P5d 起刪除；舊檔還留著時讀取會忽略 |
 | `config/board.yaml` | ChArUco 標定板（複製原資料夾） |
 | `config/calib.yaml` | 標定門檻（原資料夾 `params.yaml` 的 `calib` 段，數值不變） |
 | `config/rig.yaml` | 標定結果（網頁「寫入 rig.yaml」更新；第一版複製原資料夾，對焦 150 時的標定）；`config/rig_history/` 是寫入前的備份 |
@@ -246,8 +268,8 @@ python -m pytest
 
 | 模組 | 來源 |
 |------|------|
-| `pi_rig/cameras.py` | 原資料夾 `common/pi_common.py`（Camera、v4l2_set / v4l2_get、decode_reduced、sharpness、is_valid_jpeg） |
-| `pi_rig/config.py` | 原資料夾 `common/pi_common.py`（wanted_controls、write_profile_camera_controls） |
+| `pi_rig/cameras.py` | 原資料夾 `common/pi_common.py`（decode_reduced、sharpness）；P5d 起只留共用的影格與影像函式（USB 的 Camera、v4l2 已刪除） |
+| `pi_rig/config.py` | 原資料夾 `common/pi_common.py`（load_yaml）；P5d 起刪除 USB 的 wanted_controls、write_camera_controls |
 | `pi_rig/quadcam.py` | 自行撰寫；picamera2（create_video_configuration、post_callback、JpegEncoder、Output；時間戳的算法依其原始碼 `Encoder._timestamp`）、Arducam CamArray 文件（HAT 模式切換）；啟動重試同 `tools/b0397_lib.py` |
 | `pi_rig/tuning.py` | gain 的規則來自原資料夾 `S1/README.md` 第 4 步（P5a 改成類比增益、4 格合成；USB 的對焦掃描已刪除） |
 | `pi_rig/system.py` | 原資料夾 `common/pi_common.py`（get_throttled、read_temp_c、read_mem_used_mb） |
@@ -256,4 +278,4 @@ python -m pytest
 | `pi_rig/recorder.py` | 自行撰寫（原資料夾沒有錄影程式；保存原始 MJPEG 的規則來自原資料夾 `REFACTOR_PLAN.md` 第 4 節） |
 | `pi_rig/stream.py`、`storage.py`、`files.py`、`app.py`、`web/index.html` | 自行撰寫（網頁的版面參考原資料夾 `S1/cam_web.html`；拍照的提示音同 `S5/capture_rig.py`） |
 | `tools/b0397_lib.py`、`b0397_preview.py`、`b0397_bench.py` | 自行撰寫；picamera2（串流輸出參考其範例 `mjpeg_server.py`）、Arducam CamArray 文件（HAT 模式切換）；清晰度同 `pi_rig/cameras.py`，系統狀態用 `pi_rig/system.py` |
-| 外部 | OpenCV（V4L2 擷取、`CAP_PROP_POS_MSEC` 緩衝時間、`imdecode`、`Laplacian`）、Flask、PyYAML、`v4l2-ctl`、`vcgencmd` |
+| 外部 | picamera2（JpegEncoder、Output、metadata 的 SensorTimestamp）、OpenCV（`imdecode`、`Laplacian`、ChArUco）、Flask、PyYAML、`i2cset`、`vcgencmd`。USB 時（P0–P3）另用 OpenCV V4L2 擷取與 `v4l2-ctl` |
