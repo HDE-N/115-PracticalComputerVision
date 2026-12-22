@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<!--
+  新檢視器（M10a，PLAN.md 第 5.27 節）：?scene=<名稱> 載入 assets/<名稱>.json 與 assets/<名稱>.splat（export 步驟產生）。
+  正式切換（M10d）之前，舊檢視器 web/index.html 照舊；試用方式：python -m gs3d_pipeline.webui.preview
+
+  程式來源：
+    ① 外部（從 jsDelivr CDN 載入，未複製原始碼）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）、
+       three.js 0.160.0（MIT；PerspectiveCamera、examples/jsm 的 OrbitControls）
+    ② 本專題既有：export 的 assets/<scene>.json、<scene>.splat、<scene>_walkable.json；
+       舊檢視器 web/index.html 的走動、擋牆、環繞、手機搖桿（M7e）
+    ③ 自行撰寫：介面、俯視地圖、傳送、探索度、飛行視角（2026-12-20）
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 沒有 ?scene= 時載入的場景；export 產生 site/ 時會改成該場景 -->
+<meta name="default-scene" content="">
+<title>3D 場景</title>
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/viewer.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="fade"></div>
+<div id="cross" hidden></div>
+
+<div id="hud" hidden>
+  <div id="top">
+    <a id="home" class="glass round" href="/" aria-label="回到場景列表" hidden data-icon="back"></a>
+    <div id="title" class="glass"></div>
+    <div class="gap"></div>
+    <button id="b-full" class="glass round" type="button" aria-label="全螢幕" title="全螢幕（F）" data-icon="full"></button>
+    <button id="b-info" class="glass round" type="button" aria-label="關於這個場景" title="關於這個場景" data-icon="info"></button>
+    <button id="b-help" class="glass round" type="button" aria-label="操作說明" title="操作說明（?）" data-icon="help"></button>
+    <button id="b-set" class="glass round" type="button" aria-label="設定" title="設定" data-icon="settings"></button>
+  </div>
+
+  <div id="status">
+    <div id="progress" class="glass">
+      <div class="row"><span>探索度</span><span class="num" id="p-pct">0%</span></div>
+      <div class="bar"><i id="p-bar"></i></div>
+      <div class="row places-row"><span>到過的地點</span><span class="num" id="p-places">0 / 0</span></div>
+    </div>
+    <div class="seg glass" role="group" aria-label="觀看方式">
+      <button id="m-move" type="button" aria-pressed="true">走動</button>
+      <button id="m-orbit" type="button" aria-pressed="false">環繞</button>
+    </div>
+  </div>
+
+  <div id="mini" class="glass">
+    <canvas id="mini-c" role="img" aria-label="小地圖，點擊可以傳送"></canvas>
+    <button id="b-map" class="round" type="button" aria-label="打開大地圖" title="大地圖（M）" data-icon="map"></button>
+  </div>
+
+  <div id="keys" class="glass" aria-hidden="true"></div>
+  <div id="joy" class="glass" hidden><i></i></div>
+  <div id="lift" hidden>
+    <button id="b-up" class="glass round" type="button" aria-label="上升" data-icon="up"></button>
+    <button id="b-down" class="glass round" type="button" aria-label="下降" data-icon="down"></button>
+  </div>
+</div>
+
+<div id="toast" class="glass" role="status"></div>
+
+<dialog id="bigmap" aria-labelledby="bm-h">
+  <header>
+    <h2 id="bm-h">地圖</h2>
+    <p>點一下就傳送過去。滾輪縮放，按住拖曳移動。</p>
+    <button class="round" type="button" data-close aria-label="關閉" data-icon="close"></button>
+  </header>
+  <div class="view"><canvas id="big-c" role="img" aria-label="大地圖"></canvas></div>
+  <div id="places"></div>
+</dialog>
+
+<dialog id="d-help" class="sheet" aria-labelledby="h-h">
+  <header><h2 id="h-h">操作說明</h2><button class="round" type="button" data-close aria-label="關閉" data-icon="close"></button></header>
+  <div class="in" id="help-in"></div>
+</dialog>
+
+<dialog id="d-info" class="sheet" aria-labelledby="i-h">
+  <header><h2 id="i-h">關於這個場景</h2><button class="round" type="button" data-close aria-label="關閉" data-icon="close"></button></header>
+  <div class="in" id="info-in"></div>
+</dialog>
+
+<dialog id="d-set" class="sheet" aria-labelledby="s-h">
+  <header><h2 id="s-h">設定</h2><button class="round" type="button" data-close aria-label="關閉" data-icon="close"></button></header>
+  <div class="in" id="set-in"></div>
+</dialog>
+
+<div id="load">
+  <h1 id="l-title">載入中</h1>
+  <p id="l-text">正在準備 3D 場景</p>
+  <div class="bar" id="l-bar"><i></i></div>
+  <details id="l-more" hidden><summary>詳細訊息</summary><pre id="l-detail"></pre></details>
+</div>
+
+<script>
+  // 模組載入失敗（例：連不到 CDN）時，模組程式完全不會執行：20 秒後顯示提示（同舊檢視器）
+  setTimeout(function () {
+    if (window.__moduleLoaded) return;
+    document.getElementById("l-title").textContent = "3D 程式沒有載入";
+    document.getElementById("l-text").textContent =
+      "這台電腦可能連不到 cdn.jsdelivr.net，或瀏覽器版本太舊。請確認網路，更新瀏覽器後再試一次。";
+    document.getElementById("l-bar").hidden = true;
+  }, 20000);
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

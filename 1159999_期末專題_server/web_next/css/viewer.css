@@ -1,0 +1,144 @@
+/* 3D 檢視器的版面（M10a）。浮在 3D 畫面上的介面固定用深色半透明底，任何場景亮度都看得清楚。
+   程式來源：③ 自行撰寫（2026-12-20） */
+:root {
+  color-scheme: dark;
+  --bg: #000000; --surface: #1c1c1e; --surface-2: #36363a; --text: #f5f5f7; --text-2: #b4b4ba;
+  --line: rgba(255, 255, 255, 0.16); --accent: #6db1ff; --on-accent: #00162e;
+  --glass: rgba(28, 28, 30, 0.72);
+  --edge: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --edge-b: max(16px, env(safe-area-inset-bottom));
+}
+html, body { height: 100%; overflow: hidden; background: #000; color: var(--text); }
+body { -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+#stage { position: fixed; inset: 0; touch-action: none; }
+#stage canvas { display: block; touch-action: none; }
+
+.glass { background: var(--glass); border: 1px solid var(--line);
+         -webkit-backdrop-filter: saturate(160%) blur(18px); backdrop-filter: saturate(160%) blur(18px); }
+.icon { width: 20px; height: 20px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8;
+        stroke-linecap: round; stroke-linejoin: round; }
+.round { width: 44px; height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; color: var(--text); }
+.round:hover { background: rgba(70, 70, 74, 0.85); }
+
+/* ---- 上方 */
+#top { position: fixed; z-index: 10; top: max(16px, env(safe-area-inset-top)); left: var(--edge); right: var(--edge);
+       display: flex; align-items: center; gap: 10px; pointer-events: none; }
+#top > * { pointer-events: auto; }
+#title { min-width: 0; padding: 10px 18px; border-radius: 99px; font-size: 15px; font-weight: 600; line-height: 22px;
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#top .gap { flex: 1; pointer-events: none; }
+
+/* ---- 左下：模式、探索度 */
+#status { position: fixed; z-index: 10; left: var(--edge); bottom: var(--edge-b); display: flex; flex-direction: column;
+          align-items: flex-start; gap: 10px; pointer-events: none; }
+#status > * { pointer-events: auto; }
+.seg { display: flex; padding: 3px; border-radius: 99px; }
+.seg button { border: 0; background: transparent; padding: 8px 18px; border-radius: 99px; font-size: 14px; font-weight: 500;
+              color: var(--text); min-height: 38px; }
+.seg button[aria-pressed="true"] { background: #f5f5f7; color: #1d1d1f; }
+#progress { padding: 10px 16px; border-radius: var(--r-m); font-size: 13px; line-height: 1.4; min-width: 176px; }
+#progress .row { display: flex; justify-content: space-between; gap: 16px; }
+#progress .num { font-variant-numeric: tabular-nums; font-weight: 600; }
+#progress .bar { height: 4px; margin: 7px 0; border-radius: 2px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
+#progress .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--player); transition: width .4s; }
+
+/* ---- 右下：小地圖 */
+#mini { position: fixed; z-index: 10; right: var(--edge); bottom: var(--edge-b); width: 208px; height: 208px;
+        border-radius: var(--r-l); overflow: hidden; }
+#mini canvas { display: block; width: 100%; height: 100%; cursor: pointer; touch-action: none; }
+#mini .round { position: absolute; right: 8px; top: 8px; width: 36px; height: 36px; background: var(--glass);
+               border: 1px solid var(--line); }
+#mini .round .icon { width: 16px; height: 16px; }
+
+/* ---- 操作提示、訊息 */
+#keys { position: fixed; z-index: 9; left: 50%; bottom: calc(var(--edge-b) + 4px); transform: translateX(-50%);
+        display: flex; gap: 18px; padding: 10px 18px; border-radius: 99px; font-size: 13px; white-space: nowrap;
+        transition: opacity .6s; pointer-events: none; }
+#keys.gone { opacity: 0; }
+#keys span { display: flex; align-items: center; gap: 6px; }
+kbd { font: inherit; font-size: 12px; line-height: 20px; min-width: 22px; padding: 0 6px; text-align: center; border-radius: 6px;
+      background: rgba(255, 255, 255, 0.18); }
+#toast { position: fixed; z-index: 30; left: 50%; top: 84px; transform: translate(-50%, -12px); max-width: calc(100vw - 32px);
+         padding: 12px 22px; border-radius: 99px; font-size: 15px; font-weight: 500; opacity: 0; pointer-events: none;
+         transition: opacity .3s, transform .3s var(--ease); }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+#fade { position: fixed; inset: 0; z-index: 8; background: #000; opacity: 0; pointer-events: none; transition: opacity .15s linear; }
+#fade.on { opacity: 1; }
+#cross { position: fixed; z-index: 7; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
+         background: rgba(255, 255, 255, 0.75); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); pointer-events: none; }
+
+/* ---- 載入、錯誤 */
+#load { position: fixed; inset: 0; z-index: 40; display: grid; place-content: center; justify-items: center; gap: 14px;
+        padding: 24px; text-align: center; background: #000; transition: opacity .6s; }
+#load.done { opacity: 0; pointer-events: none; }
+#load h1 { margin: 0; font-size: clamp(26px, 5vw, 44px); font-weight: 700; line-height: 1.2; max-width: 20em; text-wrap: balance; }
+#load p { margin: 0; color: var(--text-2); font-size: 15px; max-width: 34em; }
+#load .bar { width: min(260px, 70vw); height: 4px; margin-top: 10px; border-radius: 2px; background: rgba(255, 255, 255, 0.2);
+             overflow: hidden; }
+#load .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: #f5f5f7; transition: width .2s; }
+#load details { max-width: min(600px, 88vw); text-align: left; font-size: 13px; color: var(--text-2); }
+#load pre { white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+
+/* ---- 對話框（說明、設定） */
+.sheet { width: min(480px, calc(100vw - 32px)); }
+.sheet header { display: flex; align-items: center; justify-content: space-between; padding: 20px 20px 6px 26px; }
+.sheet h2 { margin: 0; font-size: 22px; }
+.sheet .in { padding: 4px 26px 26px; overflow: auto; }
+.sheet h3 { margin: 22px 0 6px; font-size: 15px; }
+.sheet .round { background: var(--surface-2); border: 0; width: 36px; height: 36px; }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 0;
+        border-top: 1px solid var(--line); font-size: 15px; }
+.line:first-child { border-top: 0; }
+.line small { display: block; color: var(--text-2); font-size: 13px; line-height: 1.4; }
+.line .val { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.line input[type="range"] { width: 130px; flex: none; accent-color: var(--accent); }
+.slide { display: flex; align-items: center; gap: 10px; flex: none; }
+.slide output { width: 3.6em; text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.line input[type="checkbox"] { width: 24px; height: 24px; flex: none; accent-color: var(--accent); }
+.keyset { display: flex; gap: 4px; flex: none; }
+
+/* ---- 大地圖 */
+#bigmap { width: calc(100vw - 32px); height: calc(100dvh - 32px); max-width: 1200px; padding: 0; overflow: hidden; }
+#bigmap[open] { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 240px; }
+#bigmap header { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 16px 16px 12px 24px; }
+#bigmap h2 { margin: 0; font-size: 20px; }
+#bigmap header p { flex: 1; margin: 0; color: var(--text-2); font-size: 14px; }
+#bigmap .round { background: var(--surface-2); border: 0; width: 36px; height: 36px; flex: none; }
+#bigmap .view { position: relative; min-height: 0; background: #0c0c0d; }
+#bigmap canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+#places { overflow: auto; padding: 8px 14px 18px; }
+#places h3 { margin: 6px 10px; font-size: 13px; font-weight: 500; color: var(--text-2); }
+#places button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px; border: 0; border-radius: var(--r-s);
+                 background: transparent; text-align: left; font-size: 15px; }
+#places button:hover { background: var(--surface-2); }
+#places b { flex: none; width: 26px; height: 26px; line-height: 26px; border-radius: 50%; text-align: center; font-size: 13px;
+            background: var(--surface-2); }
+#places button.seen b { background: var(--player); color: #2b1000; }
+#places small { margin-left: auto; color: var(--text-2); }
+
+/* ---- 觸控：搖桿、升降 */
+#joy { position: fixed; z-index: 10; left: calc(var(--edge) + 8px); bottom: calc(var(--edge-b) + 150px); width: 124px; height: 124px;
+       border-radius: 50%; touch-action: none; }
+#joy i { position: absolute; left: 36px; top: 36px; width: 52px; height: 52px; border-radius: 50%;
+         background: rgba(255, 255, 255, 0.55); pointer-events: none; }
+#lift { position: fixed; z-index: 10; right: var(--edge); bottom: calc(var(--edge-b) + 168px); display: grid; gap: 10px; }
+#lift button { touch-action: none; }
+
+@media (pointer: coarse) {
+  #keys, #cross { display: none; }
+  #mini { width: 148px; height: 148px; }
+}
+@media (max-width: 1000px) { #keys { display: none; } }
+@media (max-width: 700px) {
+  #bigmap[open] { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  #bigmap header p { display: none; }
+  #bigmap header h2 { flex: 1; }
+  #places { max-height: 32dvh; }
+  #title { max-width: 42vw; }
+  #progress .places-row { display: none; }
+}
+/* 隱藏介面（H） */
+body.bare :is(#top, #status, #mini, #keys, #joy, #lift) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  #toast, #load, #keys, #progress .bar i, #load .bar i { transition: none; }
+}

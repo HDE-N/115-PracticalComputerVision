@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!--
+  新網站（M10a：場景卡片；M10b：排程、結果、資料、參數說明；M10c-1：建立、排程的操作、版本；
+  M10e：挑戰、原理、比較）。PLAN.md 第 5.27 節。
+  一個頁面，以網址的 # 切換：#/、#/play、#/how/<場景>、#/build/<場景>、#/queue、#/results/<場景>、#/data、#/params。
+  各頁內容在 showcase.js、pages.js、build.js。
+  程式來源：③ 自行撰寫（2026-12-20）；外觀參考 Apple 網站的版面原則（大標題、留白、圓角卡片），未使用其商標、字型檔與圖示
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>3D 場景</title>
+<link rel="stylesheet" href="/viewer/css/base.css">
+<link rel="stylesheet" href="/app/app.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到內容</a>
+<header class="topbar">
+  <a class="brand" href="#/">3D 場景</a>
+  <nav aria-label="主選單">
+    <a href="#/" data-page="explore">探索</a>
+    <a href="#/play" data-page="play">挑戰</a>
+    <a href="#/how" data-page="how">原理</a>
+    <a href="#/build" data-page="build">建立</a>
+    <a href="#/queue" data-page="queue">排程</a>
+    <a href="#/results" data-page="results">結果</a>
+    <a href="#/data" data-page="data">資料</a>
+  </nav>
+  <span class="badge">預覽版</span>
+</header>
+<main id="main" tabindex="-1" aria-busy="true"><p class="note">載入中…</p></main>
+<footer class="footer">
+  <nav aria-label="其他頁面">
+    <a href="#/params" data-page="params">參數說明</a>
+    <a href="#/how">名詞小辭典</a>
+    <a href="#/results">每一步的結果</a>
+  </nav>
+  <p>畫面與數字都來自實際的拍攝和重建結果。</p>
+</footer>
+<dialog id="photo" aria-label="檢查圖">
+  <button class="btn" id="photo-close" type="button">關閉</button>
+  <img id="photo-img" alt="">
+</dialog>
+<script type="module" src="/app/app.js"></script>
+</body>
+</html>

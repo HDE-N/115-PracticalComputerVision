@@ -4,6 +4,54 @@
 
 ## [未發布]
 
+### 新增（M10e：豐富新網站的內容，2026-12-22；待驗收）
+- 計劃 PLAN.md 第 5.27 節 J。內容都來自實際的錄影與結果；全部唯讀。
+- 首頁：可以拖曳的「實拍 / 3D 模型」比較、探索進度、累計數字。新的「挑戰」（實拍還是模型？）與「原理」頁（製作過程、名詞小辭典）。
+- 結果頁：多個角度的比較、每一步花多少時間。「參數說明」移到頁尾、建立頁與原理頁的連結。
+- 新增 `webui/showcase.py`（測試視角依相機姿態轉正）、`app_next/showcase.js`；檢視器的探索紀錄加存探索度。
+  測試：`tests/unit/test_webui_next_showcase.py`。
+
+### 新增（M10c-1：新網站可以建立重建、排程、選擇版本，2026-12-22；待驗收）
+- 計劃 PLAN.md 第 5.27 節 I。不修改流程會讀的現有程式與設定。
+- 建立頁：選錄影、品質（標準 / 快速預覽）、調參數（預設是該場景目前的值）；自動找出從哪一步開始、預估時間。
+- 排程：順序、暫停、最早開始時間、取消、停止、重新排入（接著沒完成的步驟）；伺服器持續空閒 15 秒才開始下一個。
+- 版本：重建結果存成新版本，不更新 latest 與 `web/assets/`；在結果頁先看過，再按「使用這個版本」。
+- 新增 `webui/rebuild.py`、`rebuild_run.py`、`schedule.py`、`versions.py`、`app_next/build.js`；
+  `python -m gs3d_pipeline.webui.preview` 加 `--read-only`。測試：`tests/unit/test_webui_next_schedule.py`。
+
+### 修正（room_001 的對齊，2026-12-21）
+- `configs/scenes/room_001.yaml`：`align.max_images: 4800`（預設 300 張只抽到 3 張有板子）、
+  `evaluate.table_y_m: -0.52`（由稀疏點的地板層量得，原本是目測值）。
+
+### 新增（M10b：新網站的排程、結果、資料、參數說明頁，2026-12-20；驗收通過）
+- 計劃 PLAN.md 第 5.27 節 H。只新增檔案；全部唯讀。
+- `configs/param_help.yaml`：每個可調參數的白話說明（用途、調高 / 調低、建議範圍、影響、從哪一步重跑）。
+- `webui/param_help.py`、`webui/phrases.py`、`webui/overview.py`；預覽伺服器加對應的 GET 路由。
+- 測試：`tests/unit/test_webui_next_pages.py`（說明檔和 schema 的鍵必須完全一致）。
+
+### 新增（M10a：新網站的探索介面與唯讀預覽，2026-12-20；待驗收）
+- 計劃 PLAN.md 第 5.27 節（使用者：「同意，都照建議，開始寫 M10a」）。只新增檔案，現有網頁、檢視器與流程不變。
+- 新檢視器 `web_next/`：全螢幕、真實顏色的俯視地圖、點擊傳送、地點、探索度、物品場景的飛行視角、環繞模式。
+- 唯讀預覽：`python -m gs3d_pipeline.webui.preview`（預設 http://127.0.0.1:8091），首頁是場景卡片（`webui/app_next/`）。
+- 測試：`tests/unit/test_webui_next.py`。
+
+### 新增（M9c：讀取 B0397 四鏡頭相機的錄影，2026-12-19；待驗收）
+- 細節計劃 PLAN.md 第 5.25 節（使用者：「同意，1–6 都照建議」）。USB 錄影與照片的輸出、檢查與門檻不變。
+- ingest：`format_version: 2` + `mode: video` 讀 B0397 的錄影（每段一個 4 合 1 串流 `quad.mjpeg / quad.csv`）。
+  - 新門檻 `ingest.video.min_fps_b0397: 4.5`；fps、掉幀以 4 合 1 串流判定（檢查名稱加「（B0397 4 合 1）」）。
+  - 必要條件「4 格的位置（session.json 的 rect）」；不列「兩台錄影時間重疊」「對焦讀回與標定相同」；
+    時鐘不是感光元件時間時警告。
+  - manifest.csv 每張 4 列加 `crop`；segments.csv 的 cam 是 `quad`，加 Pi 的 `controls_mismatch, md_missing, restarts`；
+    stats 有 `camera`、`quad`，沒有 `overlap_ratio`；縮圖總覽 4 格轉正。
+- preprocess：整張 4 合 1 一起挑（任何一格模糊 → 整張不要；分數取最差的一格；去重複比 4 格），
+  保留的格重新壓成 JPEG（品質 100、4:4:4）寫成 `images/cam<i>/<t_ms>.jpg`，4 格同名、同時間；早於 t0 的影格不用。
+  新模組 `steps/preprocess_video_quad.py`；`core/jpeg_gpu.measure_jpeg_tiles`、`core/video.quad_scores`，
+  `select_frames` 加選填的 `blur`。sfm（錄影不用 rig）、align（3 對相機間距，只警告）、train 不用改。
+- evaluate：摘要的 B0397 錄影寫 4 合 1 的張數、fps、掉幀。
+- 場景檔 `configs/scenes/table_002.yaml`（`rig_file: rig_history/rig_20261219.yaml`、`max_per_cam: 500`、`use_rig: false`）。
+- 測試：`tests/unit/test_steps_quad_video.py`；`test_steps_quad.py` 拿掉「錄影不支援」的情況。
+- 文件：docs/data_contracts.md 第 24 節、docs/steps/ingest.md、preprocess.md、sfm.md「B0397」、README「rig.yaml」。
+
 ### 新增（M9b：4 顆的 rig.yaml，2026-12-18；檢查通過 2026-12-18：707 單元測試、parity 20；實際 rig.yaml 待 Pi P5c 標定後驗收）
 - 細節計劃 PLAN.md 第 5.24 節（使用者：「同意，四項都照建議，開始寫 M9b」）。USB 的判斷、檢查、門檻與 stats 不變。
 - 場景檔新增選填鍵 `rig_file`：這個場景讀 `configs/` 底下指定的 rig.yaml（省略 = `configs/rig.yaml`）；

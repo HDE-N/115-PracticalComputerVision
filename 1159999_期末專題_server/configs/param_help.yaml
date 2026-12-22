@@ -1,0 +1,1410 @@
+# 每個可調參數的白話說明（M10b，2026-12-20，PLAN.md 第 5.27 節 H）。給新網站的參數說明頁與重建精靈用。
+# - 這裡只放說明：數值在 params.yaml、pipeline.yaml、場景檔；重建流程不會讀本檔。
+# - 鍵 = --set 用的名稱（例：params.preprocess.video.max_per_cam）。
+# - tests/unit/test_webui_next_pages.py 檢查：schema.py 裡每一個可調參數都要有說明，多寫或少寫都不通過。
+#
+# sections：分組（鍵 = 開頭相同的參數）；rerun = 改了之後要從哪一步開始重跑。
+# params 的欄位：
+#   name 白話名稱；what 用途；up / down 調高、調低的影響（數字）；enabled / disabled（開關）；options（選單）；
+#   range 建議範圍；affects 影響什麼（時間、品質、檔案大小、量測、檢查、畫面）；rerun 和分組不同時才寫；
+#   level：common 常用 | advanced 進階 | standard 品質標準（門檻，網頁只顯示）| experiment 實驗工具
+# 程式來源：③ 自行撰寫；內容依 params.yaml、pipeline.yaml、場景範本的註解與 docs/steps/*.md
+
+sections:
+  scene: {title: 場景設定, rerun: align, note: 每個場景自己的設定，例如類型、範圍與網頁的起始視角。}
+  params.ingest: {title: 匯入錄影或照片, rerun: ingest, note: 把拍攝的檔案放進工作區，並檢查有沒有損壞。}
+  params.preprocess: {title: 挑選影像, rerun: preprocess, note: 從錄影或照片中挑出清晰、不重複的影像。}
+  params.sfm: {title: 計算相機位置, rerun: sfm, note: 找出每張影像是從哪裡拍的。這一步最花時間。}
+  pipeline.colmap: {title: 計算相機位置的工具（COLMAP）, rerun: sfm, note: 一般不需要調整。}
+  params.align: {title: 對齊真實尺寸, rerun: align, note: 用棋盤標定板把模型換算成真實的公尺大小，並擺正方向。}
+  params.crop_auto: {title: 自動決定保留範圍, rerun: cleanup, note: 場景的保留範圍設成「自動」時才有作用。改了不用重新訓練。}
+  params.train: {title: 訓練 3D 模型, rerun: train, note: 產生可以自由觀看的 3D 畫面。}
+  pipeline.trainer: {title: 訓練 3D 模型的工具（gsplat）, rerun: train, note: 訓練的方法與長度。}
+  params.cleanup: {title: 清除雜點, rerun: cleanup, note: 去掉漂浮的殘影和範圍外的內容。}
+  params.evaluate: {title: 量測尺寸, rerun: evaluate, note: 量物品或房間的大小，並算出教室裡可以走的地方。}
+  params.export: {title: 匯出網頁模型, rerun: export, note: 轉成網頁可以顯示的檔案。}
+  params.dense: {title: 稠密重建（另外執行）, rerun: dense, note: 用另一種方法重建，當作尺寸的參考；不在一般流程中。}
+  pipeline.dense: {title: 稠密重建的工具（另外執行）, rerun: dense, note: 一般不需要調整。}
+  params.sfm_sweep: {title: 相機位置的比較實驗, rerun: sfm_sweep, note: 用多組設定各跑一次再比較；不影響正式結果。}
+  params.sweep: {title: 訓練方法的比較實驗, rerun: train_sweep, note: 用多組設定各訓練一次再比較；不影響正式結果。}
+
+params:
+  # ================================================================ 場景檔
+  scene.type:
+    name: 場景類型
+    what: 決定怎麼配對影像、怎麼決定範圍，以及網頁用哪一種移動方式。
+    options: {object: 桌上物品。網頁用飛行與環繞觀看, room: 教室。網頁在地板上走動、會擋牆, outdoor: 建築外觀，處理方式同物品但依拍攝順序配對}
+    affects: [品質, 畫面]
+    rerun: sfm
+    level: common
+  scene.profile:
+    name: 鏡頭對焦設定
+    what: 使用哪一組鏡頭標定。要和拍攝時的對焦相同，選錯會讓相機位置算不準。
+    affects: [品質]
+    rerun: ingest
+    level: advanced
+  scene.rig_file:
+    name: 標定檔
+    what: 指定使用哪一次的鏡頭標定。空白代表使用最新的一份；重新標定之後，舊錄影要指定當時的檔案。
+    affects: [品質, 量測]
+    rerun: ingest
+    level: advanced
+  scene.description:
+    name: 場景說明
+    what: 顯示在網頁上的名稱與說明。
+    affects: [畫面]
+    rerun: export
+    level: common
+  scene.align.mode:
+    name: 對齊方式
+    what: 是否用棋盤標定板換算真實尺寸。
+    options: {charuco: 用棋盤標定板對齊，模型是真實的公尺大小, none: 不對齊，模型沒有真實尺寸也沒有擺正}
+    affects: [量測, 畫面]
+    level: advanced
+  scene.align.origin:
+    name: 座標原點
+    what: 模型的中心點放在標定板的哪裡。
+    options: {board_center: 標定板的中心, board_corner: 標定板的第一個角點}
+    affects: [畫面]
+    level: advanced
+  scene.crop:
+    name: 保留範圍
+    what: 只保留這個方框裡的內容，外面的背景會去掉。可以填「auto」自動計算，或手動填最小與最大座標（公尺）。
+    affects: [品質, 檔案大小]
+    rerun: cleanup
+    level: common
+  scene.measured.object_dims_mm:
+    name: 物品的實際尺寸
+    what: 用尺量的長、寬、高（毫米，順序不限），用來檢查模型量得準不準。空白代表不比較。
+    affects: [檢查]
+    rerun: evaluate
+    level: common
+  scene.measured.objects:
+    name: 多個物品的實際尺寸
+    what: 一次填多個物品的名稱與長、寬、高（毫米）。和「物品的實際尺寸」只能擇一。
+    affects: [檢查]
+    rerun: evaluate
+    level: advanced
+  scene.measured.room_dims_m:
+    name: 房間的實際尺寸
+    what: 用尺量的房間長、寬、高（公尺），用來和模型比較。空白代表不比較。
+    affects: [檢查]
+    rerun: evaluate
+    level: common
+  scene.train_preset:
+    name: 訓練方法
+    what: 這個場景使用哪一種訓練方法。空白代表用預設方法；教室建議用 room。
+    affects: [品質, 時間, 檔案大小]
+    rerun: train
+    level: common
+  scene.viewer.camera_up:
+    name: 上方方向
+    what: 哪個方向是上面。用標定板對齊過的場景固定是 [0, 1, 0]，不需要改。
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.position:
+    name: 起始位置
+    what: 打開網頁時，視角的位置（公尺，[左右, 高度, 前後]）。
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.look_at:
+    name: 起始注視點
+    what: 打開網頁時，視角看向哪裡（公尺）。
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.eye_height_m:
+    name: 眼睛高度
+    what: 在教室走動時，視角離地板多高（公尺）。
+    up: 像比較高的人在看。
+    down: 像小朋友或坐著看。
+    range: 1.2–1.7
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.walk_speed_mps:
+    name: 走動速度
+    what: 在教室走動的基本速度（每秒幾公尺）。觀看的人也可以在網頁設定中自己調整。
+    up: 走得比較快。
+    down: 走得比較慢。
+    range: 1–2
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.fov_deg:
+    name: 視野角度
+    what: 一次看到多寬的畫面（度）。
+    up: 看到更廣，但邊緣會變形。
+    down: 看到的範圍變窄，像拉近鏡頭。
+    range: 50–75
+    affects: [畫面]
+    rerun: export
+    level: advanced
+  scene.viewer.tour:
+    name: 地點
+    what: 地圖上的傳送地點：名稱、位置與看的方向。
+    affects: [畫面]
+    rerun: export
+    level: advanced
+
+  # ================================================================ 匯入
+  params.ingest.raw_root:
+    name: 匯入的資料夾
+    what: 匯入的檔案放在工作區的哪裡。不需要改。
+    affects: [檢查]
+    level: advanced
+  params.ingest.link_mode:
+    name: 匯入方式
+    what: 匯入時要不要真的複製一份檔案。
+    options: {hardlink: 不複製，和原檔共用空間（建議）, copy: 完整複製一份，比較佔空間}
+    affects: [時間]
+    level: advanced
+  params.ingest.require_all_cams:
+    name: 每一組都要有全部相機
+    what: 檢查每一組影像是不是每台相機都有拍到。
+    enabled: 缺少任何一台就算未通過。
+    disabled: 允許缺少，但相機位置可能比較難算。
+    affects: [檢查]
+    level: standard
+  params.ingest.decode_check:
+    name: 檢查影像能否開啟
+    what: 匯入時把每張影像完整讀一次，確認沒有損壞。
+    enabled: 比較慢，但能及早發現壞檔。
+    disabled: 比較快，壞檔會到後面才出錯。
+    affects: [時間, 檢查]
+    level: advanced
+  params.ingest.max_skew_ms:
+    name: 同一組影像的時間差上限
+    what: 各台相機同時拍的影像，時間最多可以差幾毫秒。
+    up: 比較寬鬆，移動中拍攝的誤差會變大。
+    down: 比較嚴格，可能有更多組不合格。
+    affects: [檢查]
+    level: standard
+  params.ingest.min_skew_ok_ratio:
+    name: 時間差合格的比例
+    what: 至少多少比例的影像組要符合上面的時間差。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.ingest.require_calib_match:
+    name: 拍攝設定要和標定相同
+    what: 檢查解析度與對焦是不是和鏡頭標定時一樣。
+    enabled: 不同就算未通過，避免用錯標定。
+    disabled: 不檢查。相機位置可能算不準。
+    affects: [檢查]
+    level: standard
+  params.ingest.workers:
+    name: 同時檢查幾張影像
+    what: 匯入時同時處理的張數，只影響速度。
+    up: 比較快，用較多處理器與記憶體。
+    down: 比較慢，較省資源。
+    range: 4–16
+    affects: [時間]
+    level: advanced
+  params.ingest.contact_sheet:
+    name: 產生縮圖總覽
+    what: 把匯入的影像做成縮圖，方便檢查有沒有人入鏡、標定板清不清楚。
+    enabled: 產生縮圖（建議）。
+    disabled: 不產生。
+    affects: [檢查]
+    level: advanced
+  params.ingest.contact_thumb_width:
+    name: 縮圖寬度
+    what: 縮圖總覽裡每張小圖的寬度（像素）。
+    up: 看得比較清楚，檔案較大。
+    down: 檔案較小。
+    range: 240–480
+    affects: [檢查]
+    level: advanced
+  params.ingest.contact_groups_per_page:
+    name: 每頁縮圖的組數
+    what: 縮圖總覽每一頁放幾組影像。
+    up: 頁數變少，每頁變長。
+    down: 頁數變多。
+    range: 30–100
+    affects: [檢查]
+    level: advanced
+  params.ingest.video.min_fps:
+    name: 最低錄影速度（USB 相機）
+    what: 每段錄影每秒至少要錄到幾張。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.ingest.video.min_fps_b0397:
+    name: 最低錄影速度（四鏡頭相機）
+    what: 四鏡頭相機每秒至少要錄到幾張。這台相機的正常速度是每秒 5 張。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.ingest.video.max_drop_ratio:
+    name: 掉幀比例上限
+    what: 錄影時漏掉的影格最多可以佔多少。
+    up: 標準變寬鬆，容許更多漏拍。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.ingest.video.min_overlap_ratio:
+    name: 兩台錄影重疊的時間比例
+    what: 兩台 USB 相機同時在錄的時間至少要佔多少。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.ingest.video.contact_every_s:
+    name: 縮圖的時間間隔
+    what: 錄影的縮圖總覽每隔幾秒取一張。
+    up: 縮圖變少。
+    down: 縮圖變多，檢查得更仔細。
+    range: 5–30
+    affects: [檢查]
+    level: advanced
+  params.ingest.video.decode_batch:
+    name: 一次讀取幾張影格
+    what: 顯示卡一次處理的影格數，只影響速度。
+    up: 比較快，用較多顯示記憶體。
+    down: 顯示記憶體不足時改小。
+    range: 16–128
+    affects: [時間]
+    level: advanced
+
+  # ================================================================ 挑選影像
+  params.preprocess.thumb_width:
+    name: 判斷清晰度時的影像寬度
+    what: 先把影像縮小到這個寬度，再計算清不清晰。改了之後，下面的模糊標準也要重新調整。
+    up: 計算較慢，對細小的模糊比較敏感。
+    down: 計算較快，細小的模糊看不出來。
+    affects: [品質]
+    level: advanced
+  params.preprocess.blur_abs_min:
+    name: 最低清晰度
+    what: 清晰度低於這個數字的影像一律不用。
+    up: 只留更清晰的影像，張數變少。
+    down: 留下更多影像，可能混入模糊的。
+    range: 10–40
+    affects: [品質]
+    level: advanced
+  params.preprocess.blur_rel_ratio:
+    name: 和其他照片比較的清晰度標準（照片）
+    what: 清晰度低於「同一台相機一般水準 × 這個比例」就算模糊。只用在照片。
+    up: 標準變嚴格，張數變少。
+    down: 標準變寬鬆。
+    range: 0.2–0.6
+    affects: [品質]
+    level: advanced
+  params.preprocess.group_reject_bad:
+    name: 幾張不合格就整組不用（照片）
+    what: 同一次拍攝的多台影像中，有幾張不合格時整組都不用。
+    up: 比較寬鬆，留下較多組。
+    down: 設成 1 最嚴格，一張不合格就整組不用。
+    range: 1–2
+    affects: [品質]
+    level: advanced
+  params.preprocess.dedupe_min_diff:
+    name: 去除重複畫面
+    what: 和上一張保留的影像太像時就不用。0 代表不檢查。
+    up: 去掉更多相似的影像，張數變少、算得比較快。
+    down: 保留更多相似的影像。
+    range: 1–4
+    affects: [時間, 品質]
+    level: advanced
+  params.preprocess.saturated_max_ratio:
+    name: 過亮的警告標準
+    what: 太亮（全白）的部分超過這個比例時做記號。只提醒，不會去掉影像。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: advanced
+  params.preprocess.dark_mean_min:
+    name: 過暗的警告標準
+    what: 平均亮度（0–255）低於這個數字時做記號。只提醒，不會去掉影像。
+    up: 比較常提醒。
+    down: 比較少提醒。
+    affects: [檢查]
+    level: advanced
+  params.preprocess.reject_flagged:
+    name: 去掉標記重拍的照片
+    what: 拍攝時在樹莓派上標記「待重拍」的照片要不要用。
+    enabled: 不使用這些照片（建議）。
+    disabled: 照樣使用。
+    affects: [品質]
+    level: advanced
+  params.preprocess.min_keep_ratio:
+    name: 保留比例的標準（照片）
+    what: 照片至少要有多少比例通過挑選。太低代表拍攝品質有問題。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.preprocess.video.window_s:
+    name: 每隔多久挑一張
+    what: 把錄影切成一小段一小段（秒），每段只留最清晰的一張。張數超過上限時會自動拉長。
+    up: 張數變少、算得快，但相鄰影像的重疊變少。
+    down: 張數變多、算得慢。
+    range: 0.2–1
+    affects: [時間, 品質]
+    level: advanced
+  params.preprocess.video.diff_width:
+    name: 比較畫面差異時的影像寬度
+    what: 判斷兩張影格像不像時，先縮小到這個寬度。不需要改。
+    up: 計算較慢，對小變化比較敏感。
+    down: 計算較快。
+    affects: [時間]
+    level: advanced
+  params.preprocess.video.local_window_s:
+    name: 比較清晰度的時間範圍
+    what: 每張影格和前後幾秒內的影格比較清晰度，判斷是不是模糊。
+    up: 和更長的時間比較，適合畫面內容變化慢的錄影。
+    down: 只和附近的影格比較，適合快速換場景的錄影。
+    range: 5–20
+    affects: [品質]
+    level: advanced
+  params.preprocess.video.local_ratio:
+    name: 模糊影格的標準
+    what: 清晰度低於「前後影格一般水準 × 這個比例」就不用。
+    up: 標準變嚴格，只留更清晰的，張數可能變少。
+    down: 標準變寬鬆，模糊的影格可能混進來。
+    range: 0.4–0.8
+    affects: [品質]
+    level: common
+  params.preprocess.video.max_per_cam:
+    name: 每台相機最多用幾張
+    what: 從錄影中最多挑出幾張影像。四鏡頭相機的總張數是這個數字的 4 倍。
+    up: 重疊較多，可能得到更多細節；但計算相機位置的時間會大幅增加。
+    down: 算得快很多，但重疊不足時模型可能斷成好幾塊。
+    range: 桌上物品 500–850，教室 750–1500
+    affects: [時間, 品質]
+    level: common
+  params.preprocess.video.min_kept_per_cam:
+    name: 每台相機最少要有幾張
+    what: 挑選後每台相機至少要剩幾張。不足代表錄影太短或太模糊。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.preprocess.video.max_gap_warn_s:
+    name: 中斷多久要提醒
+    what: 連續這麼多秒沒有可用的影格時提醒。只提醒，不會停止。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: advanced
+  params.preprocess.video.decode_batch:
+    name: 一次讀取幾張影格
+    what: 顯示卡一次處理的影格數，只影響速度。
+    up: 比較快，用較多顯示記憶體。
+    down: 顯示記憶體不足時改小。
+    range: 16–128
+    affects: [時間]
+    level: advanced
+
+  # ================================================================ 計算相機位置
+  params.sfm.min_registered_ratio:
+    name: 找到位置的影像比例
+    what: 至少多少比例的影像要成功算出拍攝位置。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.sfm.max_mean_reproj_px:
+    name: 位置誤差的標準
+    what: 平均誤差最多幾個像素（重投影誤差）。越小代表相機位置越準。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.sfm.require_single_model:
+    name: 必須連成一個模型
+    what: 檢查所有影像是不是連成同一個模型。
+    enabled: 斷成兩塊以上就算未通過。
+    disabled: 允許斷開，只使用最大的一塊。
+    affects: [檢查]
+    level: standard
+  params.sfm.use_rig:
+    name: 固定相機之間的距離
+    what: 把多台相機的相對位置固定成標定的結果。只適合各台同時拍的照片。
+    enabled: 照片較穩定；錄影時各台有時間差，反而會造成誤差。
+    disabled: 每張影像各自計算（錄影請關閉）。
+    affects: [品質]
+    level: advanced
+  params.sfm.rig_check:
+    name: 檢查相機有沒有移位
+    what: 比對相機之間的角度是不是還和標定時一樣，發現相機被碰到的情況。
+    enabled: 檢查（建議）。
+    disabled: 不檢查。
+    affects: [檢查]
+    level: advanced
+  params.sfm.rig_check_max_rot_deg:
+    name: 相機角度差的上限
+    what: 相機之間的角度最多可以和標定差幾度。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.sfm.rig_check_max_dir_deg:
+    name: 相機方向差的上限
+    what: 相機之間的排列方向最多可以和標定差幾度。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+
+  pipeline.colmap.bin:
+    name: COLMAP 程式的位置
+    what: 計算相機位置的程式放在哪裡。換電腦或重新安裝時才需要改。
+    affects: [檢查]
+    level: advanced
+  pipeline.colmap.use_gpu:
+    name: 使用顯示卡
+    what: 計算相機位置時要不要用顯示卡。
+    options: {auto: 先用顯示卡，失敗時改用處理器（建議）, "true": 一律用顯示卡, "false": 一律用處理器，會慢很多}
+    affects: [時間]
+    level: advanced
+  pipeline.colmap.camera_model_calibrated:
+    name: 鏡頭模型（有標定）
+    what: 描述鏡頭變形的公式，要和標定時相同，不要改。
+    affects: [品質]
+    level: advanced
+  pipeline.colmap.camera_model_uncalibrated:
+    name: 鏡頭模型（沒有標定）
+    what: 沒有標定資料時，用哪一種公式讓程式自己估計鏡頭變形。
+    affects: [品質]
+    level: advanced
+  pipeline.colmap.matcher:
+    name: 影像配對方式
+    what: 決定哪些影像要互相比對。
+    options: {auto: 依張數與場景類型自動選擇（建議）, exhaustive: 每一張都和其他所有影像比對，最完整但張數多時非常慢, sequential: 只和前後的影像比對，另外找回拍過的地方}
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.exhaustive_max_images:
+    name: 全部互相比對的張數上限
+    what: 影像不超過這個張數時才全部互相比對，超過就改成只比對前後影像。
+    up: 更多場景會全部比對，較完整但較慢。
+    down: 更早改用較快的方式。
+    range: 200–600
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.sequential_overlap:
+    name: 前後比對幾組（照片）
+    what: 照片依拍攝順序，和前後幾組比對。
+    up: 連接更穩，時間變長。
+    down: 比較快，可能斷開。
+    range: 5–20
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.time_overlap:
+    name: 前後比對幾張（錄影）
+    what: 同一台相機的錄影，和前後幾張影像比對。
+    up: 連接更穩，時間變長。
+    down: 比較快，可能斷開。
+    range: 10–30
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.time_cross_window_s:
+    name: 不同相機比對的時間範圍（錄影）
+    what: 不同相機拍攝時間相差在幾秒內的影像互相比對。
+    up: 相機之間的連接更多，時間變長。
+    down: 比較快，相機之間的連接變少。
+    range: 0.5–3
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.vocab_tree_path:
+    name: 找回拍過的地方
+    what: 用來認出「之前拍過這裡」的資料檔，能把錄影頭尾、不同段錄影接起來。空白代表不使用，多段錄影可能接不起來。
+    affects: [品質]
+    level: advanced
+  pipeline.colmap.mapper:
+    name: 重建方法
+    what: 計算相機位置的方法。
+    options: {incremental: 一張一張加入，較慢但本專題驗證過、較可靠, global: 一次全部計算，較快；在本專題的測試資料上失敗過}
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.mapper_gpu_args:
+    name: 重建時使用顯示卡的指令
+    what: 傳給 COLMAP 的進階指令。不熟悉 COLMAP 時不要改。
+    affects: [時間]
+    level: advanced
+  pipeline.colmap.mapper_cpu_args:
+    name: 重建時使用處理器的指令
+    what: 不用顯示卡或顯示卡失敗時，傳給 COLMAP 的進階指令。不要改。
+    affects: [時間]
+    level: advanced
+  pipeline.colmap.mapper_args_calibrated:
+    name: 有標定時的重建指令
+    what: 讓 COLMAP 固定使用標定的鏡頭資料，不自己重新估計。不要改。
+    affects: [品質]
+    level: advanced
+  pipeline.colmap.mapper_args_rig:
+    name: 固定相機距離時的重建指令
+    what: 「固定相機之間的距離」開啟時，傳給 COLMAP 的進階指令。不要改。
+    affects: [品質]
+    level: advanced
+  pipeline.colmap.extra_args:
+    name: 其他 COLMAP 指令
+    what: 額外傳給 COLMAP 各個步驟的指令，預設沒有。
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.preset:
+    name: 特徵設定組
+    what: 在影像中找特徵點的設定。default 是預設；feat16k 找更多特徵點；hq 最仔細，但會用處理器計算、慢很多。
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.colmap.presets:
+    name: 特徵設定組的內容
+    what: 每一個特徵設定組包含哪些指令。新增自己的組合時才需要改。
+    affects: [時間, 品質]
+    level: advanced
+
+  # ================================================================ 對齊真實尺寸
+  params.align.min_views:
+    name: 標定板角點要被幾張看到
+    what: 棋盤上的每個角點至少要在幾張影像中看到，才拿來計算。
+    up: 比較可靠，可用的角點變少。
+    down: 可用的角點變多，但較不準。
+    range: 3–10
+    affects: [量測]
+    level: advanced
+  params.align.max_corner_reproj_px:
+    name: 角點誤差上限
+    what: 誤差超過這麼多像素的角點不使用。
+    up: 用較多角點，可能混入不準的。
+    down: 只用較準的角點。
+    range: 1–3
+    affects: [量測]
+    level: advanced
+  params.align.min_corners:
+    name: 最少幾個角點
+    what: 至少要有幾個角點才能算出真實大小。不足時無法繼續。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.align.max_square_err_pct:
+    name: 棋盤格大小的誤差標準
+    what: 模型裡的棋盤格和實際大小最多可以差百分之幾。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.align.max_rms_mm:
+    name: 對齊誤差的標準
+    what: 標定板角點對齊後，平均最多可以差幾毫米。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.align.max_images:
+    name: 最多用幾張找標定板
+    what: 最多用幾張影像來尋找棋盤標定板。
+    up: 可能更準，時間稍長。
+    down: 比較快。
+    range: 200–500
+    affects: [時間, 量測]
+    level: advanced
+  params.align.detect_workers:
+    name: 同時找幾張影像
+    what: 尋找標定板時同時處理的張數，只影響速度。
+    up: 比較快，用較多處理器。
+    down: 比較慢。
+    range: 4–16
+    affects: [時間]
+    level: advanced
+  params.align.baseline_check_max_err_pct:
+    name: 相機間距的提醒標準
+    what: 模型裡的相機間距和實際用尺量的最多差百分之幾。超過只提醒，不會停止。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: standard
+  params.align.baseline_pair_max_dt_ms:
+    name: 比較相機間距時的時間差
+    what: 錄影時，兩台相機的影格相差在幾毫秒內才拿來比較間距。
+    up: 能比較的影格變多，但移動造成的誤差變大。
+    down: 比較準，能比較的影格變少。
+    range: 2–10
+    affects: [檢查]
+    level: advanced
+  params.align.min_camera_height_m:
+    name: 相機高度檢查
+    what: 相機應該在標定板上方至少幾公尺。用來發現上下顛倒的情況，不需要改。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+
+  # ================================================================ 自動決定保留範圍
+  params.crop_auto.table_band_m:
+    name: 桌面的厚度範圍（物品）
+    what: 高度和標定板相差在這個距離（公尺）內的點，當作桌面。
+    up: 桌面不平時比較找得到，可能混入物品。
+    down: 比較嚴格。
+    range: 0.005–0.02
+    affects: [品質]
+    level: advanced
+  params.crop_auto.min_table_points:
+    name: 最少幾個桌面點（物品）
+    what: 找到的桌面點少於這個數字時停止，請改成手動填範圍。
+    up: 比較嚴格。
+    down: 點很少也會繼續，範圍可能不準。
+    affects: [檢查]
+    level: advanced
+  params.crop_auto.camera_inset_m:
+    name: 範圍向內縮多少（物品）
+    what: 用相機走過的範圍當保留範圍，四邊各向內縮這麼多公尺。
+    up: 範圍變小，背景較少；太大會切到物品。
+    down: 範圍變大，可能留下背景。
+    range: 0–0.2
+    affects: [品質, 檔案大小]
+    level: advanced
+  params.crop_auto.xz_percentile:
+    name: 桌面範圍的取法（物品的備用做法）
+    what: 無法用相機範圍時，改用桌面點的這個百分比範圍，去掉最外側零星的點。
+    affects: [品質]
+    level: advanced
+  params.crop_auto.xz_margin_m:
+    name: 桌面範圍外加多少（物品的備用做法）
+    what: 用桌面點決定範圍時，四邊各再加這麼多公尺。
+    up: 範圍變大。
+    down: 範圍變小。
+    range: 0–0.1
+    affects: [品質]
+    level: advanced
+  params.crop_auto.max_height_m:
+    name: 最高只看到多高（物品）
+    what: 高於這個高度（公尺）的點不算，避免把天花板、燈算進去。物品比這個高時要調高。
+    up: 可以保留更高的物品。
+    down: 更不容易混入背景。
+    range: 0.5–1.5
+    affects: [品質]
+    level: advanced
+  params.crop_auto.height_percentile:
+    name: 高度的取法（物品）
+    what: 取所有點高度的這個百分比當最高點，去掉零星的雜點。
+    up: 更能保留細高的物品，也更容易受雜點影響。
+    down: 比較不受雜點影響，最高處可能被切掉。
+    range: 98–100
+    affects: [品質]
+    level: advanced
+  params.crop_auto.height_margin_m:
+    name: 高度外加多少（物品）
+    what: 最高點再往上加幾公尺。
+    up: 不容易切到物品頂端。
+    down: 上方的雜點較少。
+    range: 0.02–0.1
+    affects: [品質]
+    level: advanced
+  params.crop_auto.y_min_m:
+    name: 桌面以下保留多少（物品）
+    what: 保留範圍的底部在標定板下方幾公尺（負數）。模型的桌面常比實際低一點，所以要留一些。
+    up: 越接近 0，桌面可能被切掉。
+    down: 往下保留更多，可能留下桌面下的雜點。
+    range: -0.05 到 -0.02
+    affects: [品質]
+    level: advanced
+  params.crop_auto.room_xz_percentile:
+    name: 房間範圍的取法（教室）
+    what: 取所有點的這個百分比範圍當房間，窗外零星的點不會把範圍撐大。
+    affects: [品質]
+    level: advanced
+  params.crop_auto.room_y_percentile:
+    name: 天花板高度的取法（教室）
+    what: 取所有點高度的這個百分比當天花板。
+    up: 更能包含天花板與燈。
+    down: 天花板可能被切掉。
+    range: 99–99.9
+    affects: [品質]
+    level: advanced
+  params.crop_auto.room_margin_m:
+    name: 房間範圍外加多少（教室）
+    what: 四邊與上方再加幾公尺，避免切到牆面。
+    up: 牆面較完整，可能多一些雜點。
+    down: 範圍較緊，可能切到牆。
+    range: 0.05–0.3
+    affects: [品質]
+    level: advanced
+  params.crop_auto.room_y_min_m:
+    name: 標定板以下保留多少（教室）
+    what: 保留範圍的底部在標定板下方幾公尺（負數）。標定板放在桌上而不是地板時，一定要設得比桌子還低，否則地板會被切掉。
+    up: 越接近 0，地板可能被切掉。
+    down: 往下保留更多。
+    range: 板子在地板 -0.05；在桌上約 -(桌高 + 0.2)
+    affects: [品質]
+    level: common
+  params.crop_auto.room_min_points:
+    name: 最少幾個點（教室）
+    what: 點少於這個數字時停止，請改成手動填範圍。
+    up: 比較嚴格。
+    down: 點很少也會繼續，範圍可能不準。
+    affects: [檢查]
+    level: advanced
+
+  # ================================================================ 訓練
+  params.train.max_minutes:
+    name: 訓練時間的標準
+    what: 訓練最多幾分鐘。只用來檢查，時間到了不會自動停止。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.train.max_minutes_warn_only:
+    name: 訓練超過時間只提醒
+    what: 超過上面的時間時要不要算未通過。
+    enabled: 只提醒（錄影場景建議）。
+    disabled: 算未通過。
+    affects: [檢查]
+    level: standard
+  params.train.psnr_min:
+    name: 畫面還原度的標準（PSNR）
+    what: 模型畫面和實拍照片有多接近，單位是 dB，越高越好。低於這個數字算未達標。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.train.ssim_min:
+    name: 結構相似度的標準（SSIM）
+    what: 模型畫面的線條與結構和實拍有多像，0 到 1，越高越好。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.train.lpips_max:
+    name: 視覺差異的標準（LPIPS）
+    what: 模擬人眼感覺到的差異，越低越好。高於這個數字算未達標。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.train.coord_check_min_ratio:
+    name: 模型位置檢查
+    what: 至少多少比例的模型要落在正確範圍內，用來發現座標跑掉。只提醒。
+    up: 比較常提醒。
+    down: 比較少提醒。
+    affects: [檢查]
+    level: standard
+  params.train.progress_every_s:
+    name: 多久回報一次進度
+    what: 訓練時每隔幾秒在終端機印一次進度。不影響結果。
+    up: 回報較少。
+    down: 回報較多。
+    affects: [檢查]
+    level: advanced
+  params.train.steps_per_image:
+    name: 每張影像練習幾次
+    what: 影像越多就自動訓練越久：總步數至少是「這個數字 × 影像張數」。0 代表不依張數調整。
+    up: 細節可能更好，時間等比例變長；到達步數上限後就沒有效果。
+    down: 訓練較快，影像多時可能練不夠、畫面變糊。
+    range: 100–300
+    affects: [時間, 品質]
+    level: common
+  params.train.max_steps_scaler:
+    name: 訓練步數上限的倍率
+    what: 總步數最多是基本步數的幾倍。預設 20 倍，也就是 60 萬步。
+    up: 影像很多時可以練得更久，畫面可能更好，時間變長。
+    down: 限制訓練時間。
+    range: 10–40
+    affects: [時間, 品質]
+    level: common
+  params.train.video_holdout.every_s:
+    name: 每隔幾秒留一段當考題
+    what: 每隔幾秒留下一小段影像不拿來訓練，用來檢查模型畫得像不像。
+    up: 考題較少，可用來訓練的影像較多。
+    down: 考題較多，分數較可信。
+    range: 20–60
+    affects: [檢查]
+    level: advanced
+  params.train.video_holdout.length_s:
+    name: 每段考題多長
+    what: 每次留下幾秒的影像當考題。
+    up: 考題較多。
+    down: 考題較少。
+    range: 0.5–2
+    affects: [檢查]
+    level: advanced
+  params.train.video_holdout.offset_s:
+    name: 第一段考題從第幾秒開始
+    what: 從錄影的第幾秒開始留第一段考題。
+    up: 比較晚開始。
+    down: 比較早開始。
+    affects: [檢查]
+    level: advanced
+  params.train.video_holdout.guard_s:
+    name: 考題前後不使用的時間
+    what: 考題前後幾秒的影像和考題幾乎一樣，所以不拿來訓練，分數才公平。
+    up: 分數更公平，可訓練的影像變少。
+    down: 可訓練的影像變多，分數可能偏高。
+    range: 0.3–1
+    affects: [檢查]
+    level: advanced
+
+  pipeline.trainer.gsplat_dir:
+    name: gsplat 程式的位置
+    what: 訓練程式放在哪裡。重新安裝時才需要改。
+    affects: [檢查]
+    level: advanced
+  pipeline.trainer.strategy:
+    name: 基本訓練策略
+    what: 訓練方法沒有另外指定時，用哪一種方式增加細節。
+    options: {default: 標準做法，依需要增加細節，數量沒有固定上限, mcmc: 可以設定數量上限，檔案大小比較好控制}
+    affects: [品質, 檔案大小]
+    level: advanced
+  pipeline.trainer.max_steps:
+    name: 基本訓練步數
+    what: 訓練的基本步數。影像多時會依「每張影像練習幾次」自動增加。
+    up: 細節較多，時間變長。
+    down: 較快看到結果，畫面較糊。
+    range: 快速預覽 7000，一般 30000
+    affects: [時間, 品質]
+    level: common
+  pipeline.trainer.data_factor:
+    name: 影像縮小倍率
+    what: 訓練時把影像縮小幾倍。1 是原尺寸，2 是長寬各縮一半。
+    up: 訓練較快、較省記憶體，細節變少。
+    down: 設成 1 時細節最多。
+    range: 1–4
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.trainer.test_every:
+    name: 每幾張留一張當考題（照片）
+    what: 每隔幾張照片留一張不訓練，用來檢查結果。錄影用的是「每隔幾秒留一段」。
+    up: 考題較少，可訓練的照片較多。
+    down: 考題較多，可訓練的照片較少。
+    range: 8–10
+    affects: [檢查]
+    level: advanced
+  pipeline.trainer.disable_video:
+    name: 不產生展示影片
+    what: 訓練結束後要不要另外產生一段環繞影片。
+    enabled: 不產生（建議）。
+    disabled: 產生影片，時間稍長。
+    affects: [時間]
+    level: advanced
+  pipeline.trainer.command:
+    name: 訓練指令
+    what: 啟動訓練程式的完整指令。改錯會無法訓練，不要改。
+    affects: [檢查]
+    level: advanced
+  pipeline.trainer.extra_args:
+    name: 額外訓練指令
+    what: 不論哪一種訓練方法都會加上的 gsplat 指令，預設沒有。
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.trainer.keep_last_ckpt_only:
+    name: 只保留最後的訓練存檔
+    what: 訓練過程的存檔很大，是否只留最後一個。
+    enabled: 只留最後一個，節省空間（建議）。
+    disabled: 全部保留，很佔空間。
+    affects: [檢查]
+    level: advanced
+  pipeline.trainer.preset:
+    name: 預設訓練方法
+    what: 場景沒有指定訓練方法時使用的設定組。bilagrid_aa 會校正每張照片的亮度差異，遠近觀看時也較不閃爍。
+    affects: [品質, 時間, 檔案大小]
+    level: advanced
+  pipeline.trainer.presets:
+    name: 訓練方法的內容
+    what: 每一種訓練方法包含哪些指令。教室用的 room 把模型的光點數限制在 300 萬個；要調整這個上限就改這裡。
+    affects: [品質, 時間, 檔案大小]
+    level: advanced
+
+  # ================================================================ 清除雜點
+  params.cleanup.min_opacity:
+    name: 去掉太透明的點
+    what: 幾乎看不見的點（不透明度低於這個數字）會刪掉。
+    up: 刪掉更多，檔案變小，半透明的物品可能變淡。
+    down: 保留更多，檔案較大。
+    range: 0.005–0.05
+    affects: [檔案大小, 品質]
+    level: common
+  params.cleanup.max_scale_m:
+    name: 去掉太大的點
+    what: 單一個點的長度超過幾公尺就刪掉，通常是背景的殘影。
+    up: 保留較大的點，牆面等大平面較完整。
+    down: 殘影較少，大平面可能出現破洞。
+    range: 0.2–1
+    affects: [品質]
+    level: advanced
+  params.cleanup.sor_neighbors:
+    name: 判斷孤立點時看幾個鄰居
+    what: 比較每個點和附近幾個點的距離，找出孤立的雜點。
+    up: 判斷較穩定，時間稍長。
+    down: 比較快，判斷較不穩定。
+    range: 10–50
+    affects: [品質, 時間]
+    level: advanced
+  params.cleanup.sor_std_ratio:
+    name: 孤立點的標準
+    what: 離鄰居特別遠的點會刪掉，這個數字決定多遠才算。
+    up: 比較寬鬆，刪得較少。
+    down: 比較嚴格，刪得較多，可能刪到細小的物品。
+    range: 1.5–4
+    affects: [品質]
+    level: advanced
+  params.cleanup.sor_protect_sigma:
+    name: 保護大的點
+    what: 大的點本來就離鄰居比較遠，用這個數字避免誤刪。0 代表不保護。
+    up: 保護更多，桌面與牆面較完整。
+    down: 保護較少，大平面可能出現破洞。
+    range: 2–4
+    affects: [品質]
+    level: advanced
+  params.cleanup.knn_chunk:
+    name: 一次計算幾個點
+    what: 顯示卡一次處理的點數，只影響速度。
+    up: 比較快，用較多顯示記憶體。
+    down: 顯示記憶體不足時改小。
+    affects: [時間]
+    level: advanced
+  params.cleanup.knn_radius_m:
+    name: 找鄰居的起始範圍
+    what: 找鄰居時先看多遠（公尺），只影響速度，結果相同。
+    up: 點很稀疏時較快。
+    down: 點很密集時較快。
+    affects: [時間]
+    level: advanced
+  params.cleanup.knn_verify_samples:
+    name: 抽查幾個點
+    what: 抽幾個點用另一種方法重算，確認結果正確。0 代表不抽查。
+    up: 檢查較仔細，時間稍長。
+    down: 比較快。
+    affects: [檢查]
+    level: advanced
+  params.cleanup.max_psnr_drop_db:
+    name: 清理後畫質下降的提醒標準
+    what: 清理後畫面還原度最多可以下降幾 dB。超過只提醒，代表可能刪太多。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: standard
+  params.cleanup.opaque_alpha:
+    name: 不透明區域的定義
+    what: 比較清理前後的畫質時，只看不透明度高於這個數字的地方。
+    up: 只看更實心的部分。
+    down: 連半透明的部分也算進去。
+    affects: [檢查]
+    level: advanced
+  params.cleanup.below_crop_band_m:
+    name: 底部檢查範圍
+    what: 統計保留範圍底部下方幾公尺內被切掉的點，供檢查用。不影響結果。
+    affects: [檢查]
+    level: advanced
+  params.cleanup.crop_edge_band_m:
+    name: 邊緣檢查的寬度
+    what: 靠近保留範圍邊緣幾公尺內的點，視為可能被切到。只用來提醒。
+    up: 比較常提醒。
+    down: 比較少提醒。
+    affects: [檢查]
+    level: advanced
+  params.cleanup.crop_edge_min_height_m:
+    name: 邊緣檢查的最低高度
+    what: 只檢查桌面以上幾公尺的點，避免把桌面算進去。
+    up: 忽略較矮的物品。
+    down: 連很矮的物品也檢查。
+    affects: [檢查]
+    level: advanced
+  params.cleanup.crop_edge_max_ratio:
+    name: 可能切到物品的提醒標準
+    what: 邊緣的點超過這個比例時提醒，代表保留範圍可能太小。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: standard
+  params.cleanup.render_views:
+    name: 比較圖的張數
+    what: 清理前後比較圖要放幾個視角。只影響檢查圖。
+    up: 比較圖較多。
+    down: 比較圖較少。
+    range: 3–8
+    affects: [檢查]
+    level: advanced
+
+  # ================================================================ 量測
+  params.evaluate.max_dim_err_pct:
+    name: 尺寸誤差的標準
+    what: 量到的物品尺寸和用尺量的最多差百分之幾。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.evaluate.object_min_alpha:
+    name: 量測時只看實心的部分
+    what: 只用不透明度高於這個數字的點來量尺寸。
+    up: 只量更實心的部分，尺寸可能偏小。
+    down: 連半透明的邊緣也算，尺寸可能偏大。
+    range: 0.3–0.7
+    affects: [量測]
+    level: advanced
+  params.evaluate.object_min_height_m:
+    name: 物品的最低高度
+    what: 高於桌面幾公尺才算是物品，避免把桌面算進去。
+    up: 忽略較矮的東西。
+    down: 較薄的物品也量得到，但可能混入桌面。
+    range: 0.005–0.02
+    affects: [量測]
+    level: advanced
+  params.evaluate.table_y_m:
+    name: 桌面或地板的高度
+    what: 桌面（教室是地板）和標定板的高度差（公尺，往下是負數）。空白代表標定板就放在桌面或地板上；標定板放在別的高度時才要填。
+    up: 基準面往上移。
+    down: 基準面往下移。
+    affects: [量測, 畫面]
+    level: common
+  params.evaluate.grid_cell_m:
+    name: 量物品時的格子大小
+    what: 從上往下看時，用多大的格子（公尺）區分不同的物品。
+    up: 靠近的物品容易連在一起。
+    down: 分得較細，但一個物品可能斷成幾塊。
+    range: 0.003–0.01
+    affects: [量測]
+    level: advanced
+  params.evaluate.grid_min_count:
+    name: 每格至少幾個點
+    what: 格子裡至少要有幾個點才算有東西。
+    up: 不容易受雜點影響，物品邊緣可能縮小。
+    down: 保留較多邊緣，也較容易受雜點影響。
+    range: 2–10
+    affects: [量測]
+    level: advanced
+  params.evaluate.dim_percentile:
+    name: 尺寸的取法（物品）
+    what: 量長寬高時去掉最外側的少數點，用這個百分比範圍計算。
+    affects: [量測]
+    level: advanced
+  params.evaluate.list_components:
+    name: 列出幾個物品
+    what: 結果中列出最大的前幾個物品。
+    up: 列出更多。
+    down: 列出較少。
+    range: 3–10
+    affects: [檢查]
+    level: advanced
+  params.evaluate.room_dim_percentile:
+    name: 房間尺寸的取法
+    what: 量房間時去掉最外側的少數點，用這個百分比範圍計算牆與天花板的位置。
+    affects: [量測]
+    level: advanced
+  params.evaluate.room_wall_y_m:
+    name: 找牆面的高度範圍
+    what: 只用地板以上這個高度範圍（公尺）的點找牆，避開地板與天花板。
+    affects: [量測]
+    level: advanced
+  params.evaluate.room_yaw_step_deg:
+    name: 找牆面方向的精細度
+    what: 每隔幾度試一次牆的方向。
+    up: 比較快，方向較粗略。
+    down: 方向較精細，時間稍長。
+    range: 0.2–1
+    affects: [量測, 時間]
+    level: advanced
+  params.evaluate.room_sample:
+    name: 找牆面時用幾個點
+    what: 隨機取幾個點來判斷牆的方向。
+    up: 較穩定，時間稍長。
+    down: 比較快。
+    affects: [量測, 時間]
+    level: advanced
+  params.evaluate.room_min_gaussians:
+    name: 房間至少要有幾個點
+    what: 實心的點少於這個數字時，判定沒有量到房間。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.evaluate.room_min_side_m:
+    name: 房間最小邊長
+    what: 量到的長、寬小於幾公尺時，判定沒有量到房間。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.evaluate.room_min_height_m:
+    name: 房間最小高度
+    what: 量到的高度小於幾公尺時，判定沒有量到房間。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.evaluate.floor_cell_m:
+    name: 平面圖的格子大小
+    what: 教室平面圖與可走範圍用多大的格子（公尺）。
+    up: 較粗略，窄的走道可能走不過去。
+    down: 較精細，雜點的影響變大。
+    range: 0.03–0.1
+    affects: [畫面, 量測]
+    level: advanced
+  params.evaluate.obstacle_y_m:
+    name: 障礙物的高度範圍
+    what: 地板以上這個高度範圍（公尺）內有東西，就算障礙、不能走過去。
+    affects: [畫面]
+    level: advanced
+  params.evaluate.obstacle_min_count:
+    name: 幾個點才算障礙
+    what: 格子裡至少幾個實心的點才算有障礙物。
+    up: 可以走的地方變多，可能穿過較稀疏的物品。
+    down: 擋得較嚴格，雜點也可能擋住路。
+    range: 3–20
+    affects: [畫面]
+    level: advanced
+  params.evaluate.walk_clearance_m:
+    name: 和障礙物保持的距離
+    what: 走動時離牆與桌椅至少幾公尺，相當於人的身體寬度。
+    up: 不容易貼到物品，窄走道可能走不過去。
+    down: 能走進更窄的地方，畫面可能太靠近物品。
+    range: 0.15–0.35
+    affects: [畫面]
+    level: advanced
+  params.evaluate.camera_free_min_ratio:
+    name: 拍攝路線的檢查標準
+    what: 拍攝時走過的地方至少多少比例要被判定為可走。太低代表障礙物判斷太嚴格。只提醒。
+    up: 比較常提醒。
+    down: 比較少提醒。
+    affects: [檢查]
+    level: standard
+
+  # ================================================================ 匯出
+  params.export.max_size_mb:
+    name: 網頁模型的大小上限
+    what: 網頁模型檔最多幾 MB。放到 GitHub Pages 時，單一檔案不能超過 100 MB。
+    up: 可以保留更多細節，觀看的人要下載更久。
+    down: 下載較快，超過的部分會依重要程度刪減。
+    range: 30–100
+    affects: [檔案大小, 品質]
+    level: common
+  params.export.sort_by_importance:
+    name: 重要的部分排在前面
+    what: 把大而實心的點放在檔案前面；超過大小上限時，從不重要的開始刪。
+    enabled: 排序（建議）。
+    disabled: 不排序，超過大小上限時無法自動刪減。
+    affects: [檔案大小]
+    level: advanced
+  params.export.web_dir:
+    name: 網頁資料夾
+    what: 匯出的模型放在哪個資料夾。不需要改。
+    affects: [檢查]
+    level: advanced
+  params.export.max_pos_err_m:
+    name: 匯出後位置誤差的標準
+    what: 轉檔後重新讀回，位置最多差幾公尺。用來確認轉檔正確。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.export.max_color_err:
+    name: 匯出後顏色誤差的標準
+    what: 轉檔後重新讀回，顏色最多差多少（0–255）。用來確認轉檔正確。
+    up: 標準變寬鬆。
+    down: 標準變嚴格。
+    affects: [檢查]
+    level: standard
+  params.export.render_views:
+    name: 比較圖的張數
+    what: 匯出前後比較圖要放幾個視角。只影響檢查圖。
+    up: 比較圖較多。
+    down: 比較圖較少。
+    range: 3–8
+    affects: [檢查]
+    level: advanced
+  params.export.splat_alpha_threshold:
+    name: 網頁忽略太淡的點
+    what: 網頁顯示時，不透明度（0–255）低於這個數字的點不畫。
+    up: 網頁較順暢，淡的細節可能消失。
+    down: 細節較完整，顯示較慢。
+    range: 1–20
+    affects: [畫面]
+    level: advanced
+  params.export.site:
+    name: 產生可以上傳的網站
+    what: 是否另外產生一份可以直接放到網路上的網站資料夾。
+    enabled: 產生（建議）。
+    disabled: 不產生，之後無法直接部署。
+    affects: [檢查]
+    level: advanced
+  params.export.trim_to_max_size:
+    name: 超過大小時自動刪減
+    what: 檔案超過大小上限時怎麼辦。
+    enabled: 自動刪掉最不重要的點（建議）。
+    disabled: 不刪減，匯出會算未通過。
+    affects: [檔案大小, 品質]
+    level: advanced
+  params.export.evaluate_run:
+    name: 使用哪一次的教室量測
+    what: 網頁的可走範圍與房間尺寸來自哪一次量測。空白代表最新的一次。
+    affects: [畫面]
+    level: advanced
+
+  # ================================================================ 稠密重建（另外執行）
+  params.dense.min_points_in_crop:
+    name: 最少幾個點
+    what: 保留範圍內至少要有幾個點，否則算未通過。
+    up: 標準變嚴格。
+    down: 標準變寬鬆。
+    affects: [檢查]
+    level: standard
+  params.dense.max_dim_diff_pct:
+    name: 和 3D 模型的尺寸差異標準
+    what: 兩種方法量到的尺寸最多差百分之幾。超過只提醒。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: standard
+  params.dense.board_plane_max_offset_mm:
+    name: 標定板高度的誤差標準
+    what: 標定板表面的高度最多偏差幾毫米。超過只提醒。
+    up: 比較少提醒。
+    down: 比較常提醒。
+    affects: [檢查]
+    level: standard
+  params.dense.board_margin_m:
+    name: 標定板邊緣不計算的寬度
+    what: 計算標定板高度時，邊緣往內幾公尺不算。
+    up: 只看中間，較不受邊緣影響。
+    down: 使用更多範圍。
+    affects: [量測]
+    level: advanced
+  params.dense.board_band_m:
+    name: 標定板高度的計算範圍
+    what: 只用高度和標定板相差幾公尺內的點。
+    up: 使用更多點，可能混入雜點。
+    down: 比較嚴格。
+    affects: [量測]
+    level: advanced
+  params.dense.nn_radius_m:
+    name: 找最近點的起始範圍
+    what: 計算時先看多遠（公尺），只影響速度，結果相同。
+    affects: [時間]
+    level: advanced
+  params.dense.compare_views:
+    name: 比較圖的張數
+    what: 比較圖要放幾個視角。只影響檢查圖。
+    up: 比較圖較多。
+    down: 比較圖較少。
+    range: 3–6
+    affects: [檢查]
+    level: advanced
+  params.dense.mesh_sample_mm:
+    name: 網格圖的精細度
+    what: 檢查圖上每隔幾毫米取一個點。只影響圖片。
+    up: 圖較粗略，較快。
+    down: 圖較精細，較慢。
+    affects: [檢查]
+    level: advanced
+  params.dense.keep_depth_maps:
+    name: 保留深度圖
+    what: 計算過程的深度圖要不要留下，約佔 6 GB。
+    enabled: 保留，之後可以重複使用。
+    disabled: 刪除，節省空間。
+    affects: [檢查]
+    level: advanced
+  pipeline.dense.undistorter_args:
+    name: 去除鏡頭變形的指令
+    what: 額外傳給 COLMAP 的進階指令，預設沒有。
+    affects: [品質]
+    level: advanced
+  pipeline.dense.patch_match_args:
+    name: 深度計算的指令
+    what: 傳給 COLMAP 計算深度的進階指令。其中影像大小改小會比較快，但點變少。
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.dense.fusion_input_type:
+    name: 深度的合併方式
+    what: 合併多張深度圖時，使用哪一種結果。
+    options: {geometric: 比對多張影像是否一致，較準（建議）, photometric: 只看影像相似度，點較多但雜點也多}
+    affects: [品質]
+    level: advanced
+  pipeline.dense.fusion_args:
+    name: 合併深度的指令
+    what: 額外傳給 COLMAP 的進階指令，預設沒有。
+    affects: [品質]
+    level: advanced
+  pipeline.dense.meshers:
+    name: 產生哪些表面模型
+    what: 把點連成表面的方法，可以同時選多種：poisson 較平滑，delaunay 較貼近原本的點。
+    affects: [時間]
+    level: advanced
+  pipeline.dense.poisson_input:
+    name: 表面模型使用的範圍
+    what: 產生平滑表面時使用哪些點。
+    options: {crop: 只用保留範圍內的點（建議）, full: 使用全部的點，包含背景}
+    affects: [時間, 品質]
+    level: advanced
+  pipeline.dense.poisson_args:
+    name: 平滑表面的指令
+    what: 額外傳給 COLMAP 的進階指令，預設沒有。
+    affects: [品質]
+    level: advanced
+  pipeline.dense.delaunay_args:
+    name: 貼近原始點的表面指令
+    what: 額外傳給 COLMAP 的進階指令，預設沒有。
+    affects: [品質]
+    level: advanced
+
+  # ================================================================ 比較實驗
+  params.sfm_sweep.presets:
+    name: 要比較的設定組
+    what: 依序執行哪些特徵設定組。每多一組就多算一次相機位置。
+    affects: [時間]
+    level: experiment
+  params.sfm_sweep.ref_preset:
+    name: 比較的基準
+    what: 其他設定組都和這一組比較。
+    affects: [檢查]
+    level: experiment
+  params.sfm_sweep.compare_latest:
+    name: 一起比較目前的正式結果
+    what: 比較表要不要列出目前使用中的結果。
+    enabled: 一起列出。
+    disabled: 只比較這次的設定組。
+    affects: [檢查]
+    level: experiment
+  params.sfm_sweep.min_free_gb:
+    name: 需要的硬碟空間
+    what: 每一組開始前，硬碟至少要剩幾 GB。
+    up: 比較保守。
+    down: 空間不足時可能中途失敗。
+    affects: [檢查]
+    level: experiment
+  params.sweep.presets:
+    name: 要比較的訓練方法
+    what: 依序執行哪些訓練方法。每多一組就多訓練一次。
+    affects: [時間]
+    level: experiment
+  params.sweep.ref_preset:
+    name: 比較的基準
+    what: 其他訓練方法都和這一組比較。
+    affects: [檢查]
+    level: experiment
+  params.sweep.opaque_alpha:
+    name: 不透明區域的定義
+    what: 比較畫質時，只看不透明度高於這個數字的地方。
+    up: 只看更實心的部分。
+    down: 連半透明的部分也算進去。
+    affects: [檢查]
+    level: experiment
+  params.sweep.mask_mode:
+    name: 比較範圍
+    what: 各組比較畫質時看哪些地方。
+    options: {intersect: 只看每一組都有內容的地方，較公平, ref: 只看基準組有內容的地方，供對照}
+    affects: [檢查]
+    level: experiment
+  params.sweep.compare_views:
+    name: 比較圖的張數
+    what: 每一組比較圖要放幾個視角。
+    up: 比較圖較多。
+    down: 比較圖較少。
+    affects: [檢查]
+    level: experiment
+  params.sweep.eval_scales:
+    name: 比較的觀看距離
+    what: 把畫面縮小成幾種大小再比較，模擬從遠處看的效果。1 是原尺寸。
+    affects: [檢查]
+    level: experiment
+  params.sweep.min_free_gb:
+    name: 需要的硬碟空間
+    what: 每一組訓練前，硬碟至少要剩幾 GB。
+    up: 比較保守。
+    down: 空間不足時可能中途失敗。
+    affects: [檢查]
+    level: experiment
