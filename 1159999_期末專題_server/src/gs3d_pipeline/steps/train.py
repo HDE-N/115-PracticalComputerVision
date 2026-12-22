@@ -23,7 +23,8 @@ GPU：gsplat 的訓練與評估只能在 CUDA GPU 上執行（沒有 CPU 版）�
      M6d（2026-12-15）：多段錄影每段各自整段留出（session_windows；位移來自 align stats 的 sessions）；
      M6e（2026-12-16）：「gsplat 結束碼與 PLY」「座標未正規化」標為必要條件（required）；
      M7b（2026-12-16）：crop_of 傳入場景 type（room 用教室的自動裁切框）；
-     M7c（2026-12-16）：場景檔有 train_preset 時 log 與 stats 記錄設定組的來源（preset_source）
+     M7c（2026-12-16）：場景檔有 train_preset 時 log 與 stats 記錄設定組的來源（preset_source）；
+     2026-12-22（PLAN.md 第 5.30 節）：拉長的訓練中途存檔與評估（progress_eval）、模型壞掉時自動停止
 """
 
 from __future__ import annotations
@@ -39,15 +40,19 @@ import numpy as np
 
 from gs3d_pipeline.adapters.gsplat import (
     GsplatOutputs,
+    TrainHealth,
     TrainLogInfo,
     auto_steps_scaler,
     check_help,
     checkpoint_to_ply,
     git_commit,
+    gpu_memory_ratio,
+    mid_steps,
     parse_line,
     plan_training,
     prepare_downscaled,
     preset_scaler,
+    step_of,
     world_not_normalized,
 )
 from gs3d_pipeline.config.schema import Gs3dConfig, VideoHoldoutParams
@@ -69,6 +74,7 @@ from gs3d_pipeline.steps._runs import TEST_VIEWS, board_outline_of_run, crop_of,
 from gs3d_pipeline.steps.base import StepDef
 
 STATUS_EVERY_S = 5.0                   # 進度寫入 status.json 的間隔（終端機仍每 progress_every_s 秒一行）
+MEMORY_WARN_RATIO = 0.8                # 顯示卡記憶體用到這個比例時提醒（每 progress_every_s 秒查一次）
 
 
 # ---------------------------------------------------------------- 錄影的整段留出（M6b）
@@ -228,9 +234,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"步數依影像數放大：{P.steps_per_image} × 訓練 {n_train} 張 = {need} 步 → --steps-scaler {scaler:g}"
                  f"（上限 {P.max_steps_scaler:g}；增密排程跟著縮放）"
                  + ("；已達上限" if scaler < need / tc.max_steps else ""))
+    # 中途存檔與評估（PLAN.md 第 5.30 節）：只用在依影像數拉長的訓練，box_001 的指令不變
+    mid = mid_steps(tc.max_steps, P.mid_evals) if scaler != base_scaler else []
     plan = plan_training(tc, python=python, gsplat_dir=gsplat_dir, data_dir=data_dir,
                          result_dir=run_dir / "gsplat", steps_scaler=None if scaler == base_scaler else scaler,
-                         test_every=None if test_every == tc.test_every else test_every)
+                         test_every=None if test_every == tc.test_every else test_every, mid=mid)
+    if mid:
+        log.info("中途存檔與評估：第 " + "、".join(str(int(s * scaler)) for s in mid) + " 步"
+                 "（中斷時保留最後一次的模型；gsplat 不能從中途接續訓練）")
     if not plan.script.exists():
         raise ExternalToolError(f"找不到 {plan.script}（configs/pipeline.yaml 的 trainer.gsplat_dir）")
     if plan.normalizes_world:
@@ -273,11 +284,21 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     # ---- 5. 訓練（GPU）
     every = P.progress_every_s
     info = TrainLogInfo()
+    health = TrainHealth(plan.eff_steps)
     last_log = last_status = time.monotonic()
+    memory_warned = False
 
     def on_line(line: str) -> None:
-        nonlocal last_log, last_status
+        nonlocal last_log, last_status, memory_warned
         kind = parse_line(line, info)
+        health.n_init = info.n_init
+        problem = health.feed(line)
+        if problem is not None:
+            level, text = problem
+            if level == "stop" and P.abort_when_broken:       # 往外丟時 run_command 會先結束 gsplat
+                raise ExternalToolError(f"訓練中止：{text}。請換設定組（pipeline.trainer.preset，例：bilagrid_aa）"
+                                        "再訓練；詳見 logs/gsplat_train.log")
+            ctx.warn(text)
         if kind == "progress" and info.progress is not None:
             i, n, used, left = info.progress
             now = time.monotonic()
@@ -287,6 +308,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
             if now - last_log >= every:
                 last_log = now
                 log.info(f"   訓練 {i}/{n}（{i / max(n, 1):.0%}），已 {used}，預估剩 {left}")
+                used_ratio = None if memory_warned else gpu_memory_ratio()
+                if used_ratio is not None and used_ratio > MEMORY_WARN_RATIO:
+                    memory_warned = True                      # 只提醒一次
+                    ctx.warn(f"第 {i} 步時顯示卡記憶體已用 {used_ratio:.0%}（含其他程式）：用完時訓練會中斷")
         elif kind == "scene_scale":
             log.info(f"   gsplat scene_scale = {info.scene_scale:.4f}（未正規化時單位 = 公尺）")
         elif kind == "n_init":
@@ -306,6 +331,10 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     out = GsplatOutputs(plan.result_dir, plan.last_step)
     ply_out = run_dir / "point_cloud.ply"
     plys, ckpts = out.plys(), out.ckpts()
+    if mid and plys and step_of(plys[-1]) != plan.last_step:     # 沒有跑完：用最後一次中途存檔的模型
+        out = GsplatOutputs(plan.result_dir, step_of(plys[-1]))
+        ctx.warn(f"訓練沒有跑完（結束碼 {code}）：可用的模型是第 {out.last + 1} 步（共 {plan.eff_steps} 步）。"
+                 f"看過品質後要採用時：gs3d runs adopt --scene {ctx.scene} --step train {run_dir.name}")
     ply_from = None
     if plys:
         link_or_copy(plys[-1], ply_out)
@@ -321,6 +350,14 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         for c in ckpts[:-1]:
             c.unlink()
         log.info(f"刪除較早的 checkpoint {len(ckpts) - 1} 個（trainer.keep_last_ckpt_only）")
+
+    evals = out.progress_evals() if mid else []
+    if mid:
+        n_old = out.drop_intermediate()
+        log.info(f"刪除中途的模型與對照圖 {n_old} 個（每次評估的數字記在 stats 的 progress_eval）")
+        for e in evals:
+            quality = "、".join(f"{k.upper()} {e[k]:.4g}" for k in ("psnr", "ssim", "lpips") if e[k] is not None)
+            log.info(f"   第 {e['step']} 步：{quality}、{e['num_GS']} 顆高斯")
 
     ctx.check("gsplat 結束碼與 PLY", code == 0,
               f"結束碼 {code}，PLY 來源 {ply_from}" + ("" if code == 0 else "（非 0：見 logs/gsplat_train.log）"),
@@ -409,6 +446,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     if scaler != base_scaler:
         stats["steps_auto"] = {"steps_per_image": P.steps_per_image, "n_train": n_train,
                                "max_steps_scaler": P.max_steps_scaler, "preset_scaler": base_scaler}
+    if evals:                                            # 有中途評估時才加（第 5.30 節）；最後一筆 = 最終的品質
+        stats["progress_eval"] = evals
     stats["test_views"] = TEST_VIEWS
     if preset_source is not None:                        # 場景檔有 train_preset 時才加（M7c）
         stats["preset_source"] = preset_source

@@ -33,8 +33,10 @@ from gs3d_pipeline.core.colmap_model import Camera, Image, Model
 from gs3d_pipeline.core.geometry import R_to_qvec
 from gs3d_pipeline.core.rig import (
     model_rig_check,
+    moved_lenses,
     profile_calibration,
     rig_config_entries,
+    rig_drift,
     rot_angle_deg,
     select_rig_profile,
     session_calibration,
@@ -44,6 +46,7 @@ from gs3d_pipeline.runtime.errors import ConfigError
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.steps._import import calib_time_check
 from gs3d_pipeline.steps.align import quad_baselines
+from gs3d_pipeline.steps.sfm import check_drift
 
 K = np.array([[500.0, 0, 320.0], [0, 500.0, 240.0], [0, 0, 1.0]])
 PARAMS = [500.0, 500.0, 320.0, 240.0, *([0.0] * 8)]          # FULL_OPENCV，無畸變
@@ -135,6 +138,67 @@ def test_model_rig_check_four_cams() -> None:
         assert r["rig_yaml_rot_deg"] == pytest.approx(rot_angle_deg(R[b]))
         assert r["rot_deg_median"] == pytest.approx(rot_angle_deg(R[b]), abs=1e-4)
     assert res["cam1"]["rig_yaml_rot_deg"] > 80 and res["cam3"]["rig_yaml_rot_deg"] > 170    # 滾轉照樣比對
+
+
+# ---------------------------------------------------------------- 鏡頭移位（PLAN.md 第 5.30 節）
+def _drift_model(moved: dict[str, float], noise_deg: float, n: int = 30, n_wrong: int = 4,
+                 ) -> tuple[Model, dict[str, dict[int, str]], dict[str, str]]:
+    """兩段錄影 a、b 各 n 組；moved[段] = 該段 cam1 多轉的角度；每組另加小誤差，前 n_wrong 組的 cam1 完全算錯。"""
+    rng = np.random.default_rng(1)
+    images: dict[int, Image] = {}
+    pairs: dict[str, dict[int, str]] = {}
+    session_of: dict[str, str] = {}
+    for si, (session, deg) in enumerate(moved.items()):
+        for k in range(n):
+            R0, key = _rot(*rng.uniform(-40, 40, 3)), f"{si}{k:08d}"
+            pairs[key] = {}
+            for c in CAMS:
+                extra = _rot(*rng.normal(0, noise_deg, 3)) if c else np.eye(3)
+                if c == 1:
+                    extra = extra @ _rot(0, 0, 90 if k < n_wrong else deg)
+                name = f"cam{c}/{key}.jpg"
+                Rc = R0 if c == 0 else extra @ R[c] @ R0
+                images[len(images) + 1] = Image(len(images) + 1, R_to_qvec(Rc), np.zeros(3), 1, name)
+                pairs[key][c], session_of[name] = name, session
+    return Model({}, images, {}), pairs, session_of
+
+
+def test_rig_drift_finds_the_moved_lens() -> None:
+    model, pairs, session_of = _drift_model({"a": 0.0, "b": 4.0}, noise_deg=0.3)
+    rows = {(r["session"], r["cam"]): r for r in rig_drift(model, _quad_profile(), CAMS, pairs, session_of)}
+    assert set(rows) == {(s, c) for s in "ab" for c in (1, 2, 3)}
+    assert rows["b", 1]["offset_deg"] == pytest.approx(4.0, abs=0.3) and rows["b", 1]["n_outlier"] == 4
+    assert all(r["offset_deg"] < 0.4 for k, r in rows.items() if k != ("b", 1))
+    assert [(r["session"], r["cam"]) for r in moved_lenses(list(rows.values()), 1.5)] == [("b", 1)]
+
+
+def test_rig_drift_large_move_is_not_an_outlier() -> None:
+    """鏡頭偏了 25 度（超過判定算錯的 15 度）：和其他組一致，仍然要算出來。"""
+    model, pairs, session_of = _drift_model({"a": 25.0}, noise_deg=0.3)
+    row = next(r for r in rig_drift(model, _quad_profile(), CAMS, pairs, session_of) if r["cam"] == 1)
+    assert row["offset_deg"] == pytest.approx(25.0, abs=0.4) and row["n"] == 26
+
+
+def test_moved_lenses_needs_evidence() -> None:
+    base = {"session": "a", "cam": 1, "n": 100, "n_outlier": 0, "offset_deg": 3.0, "spread_deg": 0.5}
+    assert moved_lenses([base], 1.5) == [base]
+    for change in ({"n": 19}, {"spread_deg": 2.0}, {"offset_deg": 1.4}):       # 組數太少、散布太大、在上限內
+        assert moved_lenses([{**base, **change}], 1.5) == []
+
+
+def test_sfm_drift_check_warns_only() -> None:
+    ctx: Any = _Ctx()
+    rows = [{"session": "s1", "cam": 1, "n": 50, "n_outlier": 0, "offset_deg": 2.4, "spread_deg": 0.5},
+            {"session": "s2", "cam": 1, "n": 50, "n_outlier": 0, "offset_deg": 6.0, "spread_deg": 0.8},
+            {"session": "s2", "cam": 3, "n": 50, "n_outlier": 0, "offset_deg": 0.6, "spread_deg": 0.5}]
+    check_drift(ctx, rows, 1.5)
+    c = ctx.checks["鏡頭移位"]
+    assert not c["ok"] and c["warn_only"] and "cam1 最多偏 6.0°（s2）" in c["detail"] and "cam3" not in c["detail"]
+    check_drift(ctx, rows[2:], 1.5)
+    assert ctx.checks["鏡頭移位"]["ok"]
+    ctx.checks.clear()
+    check_drift(ctx, [], 1.5)                                                    # 沒有可比的影像：不列檢查
+    assert ctx.checks == {}
 
 
 def _make_quad_db(path: Path, groups: list[str], n_pts: int = 200) -> None:

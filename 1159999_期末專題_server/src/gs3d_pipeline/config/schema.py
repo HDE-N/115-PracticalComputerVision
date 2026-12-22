@@ -243,6 +243,7 @@ class SfmParams(Section):
     rig_check: bool
     rig_check_max_rot_deg: PosFloat
     rig_check_max_dir_deg: PosFloat
+    rig_drift_max_deg: PosFloat                  # 鏡頭移位的提醒角度（第 5.30 節）
 
 
 class SfmSweepParams(Section):
@@ -259,6 +260,7 @@ class AlignParams(Section):
     max_square_err_pct: PosFloat
     max_rms_mm: PosFloat
     max_images: PosInt
+    min_board_images: NonNegInt                  # 抽樣中看到板子的影像少於此數時，其餘影像也找（第 5.30 節）
     detect_workers: PosInt
     baseline_check_max_err_pct: PosFloat
     baseline_pair_max_dt_ms: NonNegFloat         # 錄影：兩台時間差 ≤ 此值的影格才配成一對（M6b；sfm 外參檢查共用）
@@ -291,6 +293,8 @@ class TrainParams(Section):
     progress_every_s: PosFloat
     steps_per_image: NonNegInt                   # 總步數 ≥ 此值 × 訓練影像數（0 = 不縮放；M6b）
     max_steps_scaler: PosFloat                   # 自動縮放的倍率上限（M6b）
+    mid_evals: Annotated[int, Field(ge=0, le=19)]    # 拉長的訓練中途存檔、評估幾次（第 5.30 節）
+    abort_when_broken: bool                      # 模型壞掉（誤差 nan、高斯幾乎全部失效）時停止訓練（第 5.30 節）
     video_holdout: VideoHoldoutParams
 
 

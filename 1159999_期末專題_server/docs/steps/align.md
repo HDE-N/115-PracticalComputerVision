@@ -75,6 +75,9 @@ stats.json 的鍵：
 | 相機間距尺度 cam0–cam{b}（獨立檢查；B0397，M9b） | 同上，cam0 和每一顆各一項（有實測值的才檢查） | 是 |
 | 對齊（mode: none） | — | 是 |
 
+偵測的影像（2026-12-22，PLAN.md 第 5.30 節）：超過 `max_images` 張時先平均抽樣；抽樣中看到板子的少於 `min_board_images` 張時，
+其餘影像也全部找一遍（stats 的 `board_search_expanded` 記抽樣張數與找到的張數；4,000 張約 18 秒）。
+
 必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
 docs/pipeline.md 第 2 節）：三角化角點數（不足時決定不了尺度，沒有輸出 sparse_aligned）。
 

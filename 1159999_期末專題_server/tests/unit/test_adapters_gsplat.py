@@ -153,6 +153,59 @@ def test_checkpoint_to_ply(tmp_path: Path) -> None:
     np.testing.assert_allclose(g.means, splats["means"].numpy(), rtol=1e-6)
 
 
+# ---------------------------------------------------------------- 中途存檔、異常判斷（PLAN.md 第 5.30 節）
+def test_mid_steps() -> None:
+    assert G.mid_steps(30000, 3) == [7500, 15000, 22500]
+    assert G.mid_steps(30000, 0) == [] and G.mid_steps(2, 3) == [1]            # 步數太少：不重複、不含 0
+    cmd = ["x", "--eval-steps", "30000", "--save-ply", "--ply-steps", "30000"]
+    assert G.with_mid_steps(cmd, [10, 20]) == ["x", "--eval-steps", "10", "20", "30000", "--save-ply",
+                                               "--ply-steps", "10", "20", "30000"]
+
+
+def _mcmc(health: G.TrainHealth, step: int, dead: int, total: int) -> tuple[str, str] | None:
+    """gsplat 實際的格式：第一行接在進度條後面。"""
+    line = f"loss=0.095| sh degree=3| :  25%|██▌       | {step}/600000 [1:06:42<16:15:13,  7.69it/s]"
+    assert health.feed(f"{line}Step {step}: Relocated {dead} GSs.") is None
+    return health.feed(f"Step {step}: Added 0 GSs. Now having {total} GSs.")
+
+
+def test_health_stops_only_when_gaussians_stay_dead() -> None:
+    h = G.TrainHealth(600000)
+    assert [_mcmc(h, s, 990, 1000) for s in range(12000, 28000, 2000)] == [None] * 8     # 總步數的 5% 之前不判斷
+    got = _mcmc(h, 30000, 990, 1000)
+    assert got is not None and got[0] == "stop" and "99%" in got[1]
+    h = G.TrainHealth(600000)
+    for k in range(40):                                                                  # 每 5 次有 1 次恢復：不停
+        assert _mcmc(h, 40000 + 2000 * k, 300 if k % 5 == 4 else 990, 1000) is None
+    h = G.TrainHealth(600000)
+    assert all(_mcmc(h, 40000 + 2000 * k, 340, 1000) is None for k in range(40))         # 正常的 MCMC：約 34%
+
+
+def test_gpu_memory_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(out: str) -> None:
+        monkeypatch.setattr(G.subprocess, "run", lambda *a, **k: G.subprocess.CompletedProcess(a, 0, out, ""))
+
+    fake("1000, 4000\n3000, 4000\n")
+    assert G.gpu_memory_ratio() == 0.75
+    for bad in ("", "[N/A], [N/A]\n"):                                                   # 查不到：不提醒
+        fake(bad)
+        assert G.gpu_memory_ratio() is None
+
+
+def test_health_nan_and_low_count() -> None:
+    h = G.TrainHealth(1000)
+    assert h.feed("loss=0.123| sh degree=3| :  1%| | 10/1000 [00:01<00:02, 9.0it/s]") is None
+    stop = h.feed("loss=nan| sh degree=3| :  1%| | 11/1000 [00:01<00:02, 9.0it/s]")
+    assert stop is not None and stop[0] == "stop"
+    assert h.feed("loss=nan| sh degree=3| :  1%| | 12/1000 [00:01<00:02, 9.0it/s]") is None      # 只回報一次
+    h = G.TrainHealth(1000)
+    h.n_init = 1000
+    assert h.feed("Step 600: 5 GSs pruned. Now having 400 GSs.") is None
+    warn = h.feed("Step 700: 5 GSs pruned. Now having 150 GSs.")
+    assert warn is not None and warn[0] == "warn"
+    assert h.feed("Step 800: 5 GSs pruned. Now having 140 GSs.") is None                 # 只提醒一次
+
+
 def test_prepare_downscaled(tmp_path: Path) -> None:
     cv2 = pytest.importorskip("cv2")
     src = tmp_path / "dataset"

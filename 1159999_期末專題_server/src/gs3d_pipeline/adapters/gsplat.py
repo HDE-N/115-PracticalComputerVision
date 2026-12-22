@@ -25,7 +25,8 @@
      本專題 core/gs_ply.py（from_splats、write_ply）、core/images.py（imread、imwrite）、runtime/io.py（link_or_copy）
   ③ 自行撰寫：TrainPlan / plan_training（把原本 main() 中的指令組成整理成可測試的函式）、
      --help 參數名稱檢查（help_options、used_options、check_help）、TrainLogInfo、GsplatOutputs；
-     M6b（2026-12-13）：auto_steps_scaler（依影像數放大步數）、plan_training 的 steps_scaler / test_every 覆寫
+     M6b（2026-12-13）：auto_steps_scaler（依影像數放大步數）、plan_training 的 steps_scaler / test_every 覆寫；
+     2026-12-22（PLAN.md 第 5.30 節）：中途存檔（mid_steps、with_mid_steps）、異常判斷（TrainHealth）
 """
 
 from __future__ import annotations
@@ -51,7 +52,16 @@ PROGRESS_RE = re.compile(r"(\d+)/(\d+) \[([\d:]+)<([\d:?]+)")      # tqdm：「 
 OPT_RE = re.compile(r"(?<![\w-])--([A-Za-z][\w.\-]*)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 NOT_NORMALIZED_RE = re.compile(r"^normalize_world_space:\s*false\s*$", re.M)
-HELP_TIMEOUT_S = 300                   # 載入 torch 與 gsplat 約 5–10 秒；第一次編譯 CUDA 擴充時較久
+MID_STEP_FLAGS = ("--eval-steps", "--save-steps", "--ply-steps")
+# [引用] gsplat v1.5.3 strategy/mcmc.py、strategy/default.py 印出的增密紀錄
+RELOCATED_RE = re.compile(r"Step (\d+): Relocated (\d+) GSs")
+COUNT_RE = re.compile(r"Now having (\d+) GSs")
+NAN_LOSS_RE = re.compile(r"\bloss=nan\b")
+DEAD_RATIO = 0.9                       # 一次重新配置有這麼多比例的高斯失效 = 異常（正常約 25–35%）
+DEAD_STREAK = 5                        # 連續幾次才判斷模型已經壞掉
+DEAD_AFTER = 0.05                      # 總步數的這個比例之前不判斷（剛開始時失效較多是正常的）
+LOW_COUNT_RATIO = 0.2                  # 高斯數低於初始的這個比例時提醒
+HELP_TIMEOUT_S = 300                  # 載入 torch 與 gsplat 約 5–10 秒；第一次編譯 CUDA 擴充時較久
 HELP_COLUMNS = "400"                   # tyro 依終端機寬度換行；給寬一點，參數名稱不會被切開
 
 
@@ -174,14 +184,34 @@ def _scaler_text(s: float) -> str:
     return f"{s:.4f}".rstrip("0").rstrip(".")
 
 
+def mid_steps(max_steps: int, n: int) -> list[int]:
+    """中途存檔與評估的步數（還沒乘上 --steps-scaler），平均分成 n + 1 段：30000、3 → [7500, 15000, 22500]。"""
+    return sorted({s for k in range(1, n + 1) if 0 < (s := max_steps * k // (n + 1)) < max_steps})
+
+
+def with_mid_steps(cmd: Sequence[str], steps: Sequence[int]) -> list[str]:
+    """在 --eval-steps、--save-steps、--ply-steps 原本的步數前面加上中途的步數。
+
+    # [引用] gsplat simple_trainer.py Config：eval_steps、save_steps、ply_steps 都是整數清單，
+    #        adjust_steps 會把每一個乘上 steps_scaler
+    """
+    out: list[str] = []
+    for a in cmd:
+        out.append(a)
+        if a in MID_STEP_FLAGS:
+            out += [str(s) for s in steps]
+    return out
+
+
 def plan_training(tc: TrainerConfig, *, python: str, gsplat_dir: Path, data_dir: Path,
-                  result_dir: Path, steps_scaler: float | None = None, test_every: int | None = None) -> TrainPlan:
+                  result_dir: Path, steps_scaler: float | None = None, test_every: int | None = None,
+                  mid: Sequence[int] = ()) -> TrainPlan:
     """依 pipeline.trainer 與設定組組出指令（同原版 S10 main() 的「資料與指令」）。
 
     python、gsplat_dir 由呼叫端解析（設定的 ~ 與相對路徑）；data_dir 是實際給 gsplat 的資料夾
     （data_factor > 1 時是縮小影像的資料夾）。
     steps_scaler：取代設定組的倍率（M6b，依影像數放大步數時）；test_every：取代 trainer.test_every
-    （M6b，錄影的整段留出依排列決定）。都省略時指令同原版。
+    （M6b，錄影的整段留出依排列決定）；mid：中途存檔與評估的步數（mid_steps）。都省略時指令同原版。
     """
     pname = tc.preset or "baseline"
     pset = tc.presets.get(pname)                       # 沒有 presets 時沿用第 1 版的行為（schema 已檢查名稱）
@@ -194,6 +224,8 @@ def plan_training(tc: TrainerConfig, *, python: str, gsplat_dir: Path, data_dir:
                                "data_dir": data_dir, "data_factor": tc.data_factor, "result_dir": result_dir,
                                "max_steps": tc.max_steps, "test_every": te}
     cmd = [fill_template(a, subs) for a in tc.command]
+    if mid:
+        cmd = with_mid_steps(cmd, mid)
     if tc.disable_video:
         cmd.append("--disable-video")
     cmd += list(tc.extra_args)
@@ -298,6 +330,58 @@ def parse_line(line: str, info: TrainLogInfo) -> str | None:
     return None
 
 
+def gpu_memory_ratio() -> float | None:
+    """顯示卡記憶體已用的比例（nvidia-smi，所有程序合計；多張時取最高的）；查不到時 None。"""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=5, check=False)
+        rows = [[float(v) for v in line.split(",")] for line in r.stdout.splitlines() if line.strip()]
+        return max((used / total for used, total in rows), default=None)
+    except (OSError, subprocess.TimeoutExpired, ValueError, ZeroDivisionError):
+        return None
+
+
+class TrainHealth:
+    """由 gsplat 的記錄判斷模型是不是壞掉了（PLAN.md 第 5.30 節）；feed() 每一行呼叫一次。
+
+    回傳 ("stop", 原因)：繼續訓練沒有意義；("warn", 說明)：只提醒；正常時 None。
+    兩種都只回傳一次（使用者選擇不自動停止時，才不會每一行都警告）。
+    """
+
+    def __init__(self, total_steps: int) -> None:
+        self.total = total_steps
+        self.n_init: int | None = None
+        self.streak = 0
+        self._relocated: tuple[int, int] | None = None        # （步數, 失效的顆數），等同一次的總數
+        self._warned_low = False
+        self._broken = False
+
+    def feed(self, line: str) -> tuple[str, str] | None:
+        if self._broken:
+            return None
+        if NAN_LOSS_RE.search(line):
+            self._broken = True
+            return "stop", "訓練誤差變成無效數值（nan）"
+        if (r := RELOCATED_RE.search(line)) is not None:
+            self._relocated = int(r[1]), int(r[2])
+        c = COUNT_RE.search(line)
+        if c is None:
+            return None
+        n = int(c[1])
+        if self._relocated is not None and n > 0:              # MCMC：先印失效的顆數，再印總數
+            step, dead = self._relocated
+            self._relocated = None
+            self.streak = self.streak + 1 if dead / n > DEAD_RATIO else 0
+            if self.streak >= DEAD_STREAK and step >= DEAD_AFTER * self.total:
+                self._broken = True
+                return "stop", (f"第 {step} 步時，{dead / n:.0%} 的高斯已經失效（幾乎透明），連續 {self.streak} 次"
+                                f"都超過 {DEAD_RATIO:.0%}：模型已經壞掉，繼續訓練不會恢復，記憶體也會用完")
+        if self.n_init and n < LOW_COUNT_RATIO * self.n_init and not self._warned_low:
+            self._warned_low = True
+            return "warn", f"高斯數降到 {n}，不到初始 {self.n_init} 的 {LOW_COUNT_RATIO:.0%}，畫面細節可能不夠"
+        return None
+
+
 # ---------------------------------------------------------------- 輸出檔
 class GsplatOutputs:
     """gsplat 的 result_dir 內容（檔名用「實際步數 − 1」）。"""
@@ -335,6 +419,22 @@ class GsplatOutputs:
     def val_renders(self) -> list[Path]:
         # [引用] gsplat Runner.eval：renders/val_step{step}_{i:04d}.png（左實拍、右渲染）
         return sorted(self.dir.glob(f"renders/val_step{self.last}_*.png"))
+
+    def progress_evals(self) -> list[dict[str, Any]]:
+        """每一次評估的品質（中途存檔時有多次），步數由小到大。"""
+        out = []
+        for p in sorted(self.dir.glob("stats/val_step*.json"), key=step_of):
+            d = read_json(p)
+            out.append({"step": step_of(p) + 1, **{k: d.get(k) for k in ("psnr", "ssim", "lpips", "num_GS")}})
+        return out
+
+    def drop_intermediate(self) -> int:
+        """刪除最後一次以外的模型與對照圖（評估的數字保留）；回傳刪除的檔案數。"""
+        old = [p for p in self.plys() if step_of(p) != self.last]
+        old += [p for p in self.dir.glob("renders/val_step*_*.png") if step_of(p) != self.last]
+        for p in old:
+            p.unlink()
+        return len(old)
 
 
 def world_not_normalized(cfg_txt: str) -> bool:

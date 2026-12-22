@@ -267,6 +267,21 @@ def _fake_sfm_run(project: ProjectPaths) -> Path:
     return run
 
 
+def test_align_searches_all_images_when_board_is_rare(project: ProjectPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """抽樣中看到板子的影像太少時，其餘影像也找（PLAN.md 第 5.30 節；room_001 只在開頭拍到板子）。"""
+    _fake_sfm_run(project)                                                   # 4 張影像
+    monkeypatch.setattr("gs3d_pipeline.core.charuco.CharucoBoard.detect",
+                        lambda self, gray: (np.zeros((0, 2)), np.zeros(0, int)))
+    for need, n_images in ((20, 4), (0, 2)):                                 # 0 = 不要再找
+        assert main([*_g(project), "run", "align", "--scene", SCENE, "--set", "params.align.max_images=2",
+                     "--set", f"params.align.min_board_images={need}"]) == 2     # 沒有板子：必要條件未過
+        runs = step_dir(project.runs_dir, "align", SCENE).glob("run_*")
+        run = max(runs, key=lambda p: p.stat().st_mtime_ns)
+        st = read_json(run / "stats.json")
+        assert len(load_csv(run / "detections.csv")) == n_images
+        assert st.get("board_search_expanded") == ({"sampled": 2, "found_in_sample": 0} if need else None)
+
+
 def test_align_mode_none_writes_dataset(project: ProjectPaths) -> None:
     up = _fake_sfm_run(project)
     assert main([*_g(project), "run", "align", "--scene", SCENE, "--set", "scene.align.mode=none"]) == 0

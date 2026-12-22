@@ -18,7 +18,8 @@ cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、imag
      M9b（2026-12-18）：select_rig_profile 加 camera、tiles（B0397 的設定檔要和 session 同型號、4 格位置相同；
        USB 的呼叫不傳，判斷與訊息不變）。4 台時 rig_config_entries、兩種外參檢查照原本的寫法逐台處理
        （cams[0] = cam0 為參考，Pi P5c 的 cam_from_rig 是每一顆和 cam0 那一對的外參，定義相同）
-     2026-12-22（PLAN.md 第 5.28 節）：session_calibration、profile_calibration（每個資料集用自己的標定）
+     2026-12-22（PLAN.md 第 5.28 節）：session_calibration、profile_calibration（每個資料集用自己的標定）；
+     第 5.30 節：rig_drift、moved_lenses（錄影中鏡頭有沒有移位）
 """
 
 from __future__ import annotations
@@ -36,6 +37,10 @@ from gs3d_pipeline.core.colmap_model import Image, Model
 from gs3d_pipeline.core.geometry import R_to_qvec
 
 CALIBRATED_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?")
+# 鏡頭移位（rig_drift、moved_lenses）
+OUTLIER_DEG = 15.0              # 離中心超過此角度的組視為算錯
+DRIFT_MIN_PAIRS = 20            # 少於此組數只列數字、不判斷
+DRIFT_SPREAD_RATIO = 2.0        # 偏移要大於散布的幾倍才算真的移動
 
 
 # ---------------------------------------------------------------- 設定檔
@@ -223,6 +228,52 @@ def model_rig_check(model: Model, prof: Mapping[str, Any], cams: Sequence[int],
                                 "dir_diff_deg_median": float(np.median(ddiff)),
                                 "baseline_spread_pct": float(np.std(base) / np.median(base) * 100)}
     return res
+
+
+def rig_drift(model: Model, prof: Mapping[str, Any], cams: Sequence[int], pairs: Mapping[str, Mapping[int, str]],
+              session_of: Mapping[str, str]) -> list[dict[str, Any]]:
+    """不加 rig 的重建中，每一段錄影、每一顆鏡頭的角度相對 rig.yaml 偏了多少（PLAN.md 第 5.30 節）。
+
+    - offset_deg：該段「cam_i 相對 cam0 的旋轉」的平均和 rig.yaml 的角度差；spread_deg：各組離平均的角度（中位數）。
+      offset 大、spread 小 = 鏡頭真的移動了；兩者都大 = 位置算得不準，不能判斷。
+    - 算錯的影像會差很多：先找「離其他組最近」的一組當中心，離中心 > OUTLIER_DEG 的不算（n_outlier）。
+      不直接和 rig.yaml 比，鏡頭偏很多時才不會把正確的組當成算錯的。
+    - 段的順序 = pairs 的順序（依時間）；session_of：影像名稱 → 錄影名稱。
+    """
+    ref = cams[0]
+    by_name = {im.name: im for im in model.images.values()}
+    diffs: dict[tuple[str, int], list[np.ndarray]] = {}
+    expected = {c: cam_from_ref(prof, ref, c)[0] for c in cams[1:]}
+    for files in pairs.values():
+        f0 = files.get(ref)
+        if f0 is None or f0 not in by_name:
+            continue
+        R0 = by_name[f0].R()
+        for c in cams[1:]:
+            f = files.get(c)
+            if f is not None and f in by_name:
+                diffs.setdefault((session_of.get(f0, ""), c), []).append(by_name[f].R() @ R0.T @ expected[c].T)
+    out = []
+    for (session, cam), rows in diffs.items():
+        D = np.stack(rows)
+        # 兩個旋轉的夾角：trace(A Bᵀ) = 逐元素相乘的和；一次算出全部兩兩的角度
+        flat = D.reshape(len(D), 9)
+        angles = np.degrees(np.arccos(np.clip((flat @ flat.T - 1) / 2, -1, 1)))
+        center = int(np.argmin(np.median(angles, axis=1)))
+        keep = angles[center] <= OUTLIER_DEG
+        # 旋轉的平均：矩陣相加後投影回旋轉矩陣（Hartley et al., Rotation Averaging, IJCV 2013 的 chordal L2 平均）
+        U, _, Vt = np.linalg.svd(D[keep].sum(0))
+        M = U @ np.diag([1.0, 1.0, float(np.sign(np.linalg.det(U @ Vt)))]) @ Vt
+        spread = [rot_angle_deg(d @ M.T) for d in D[keep]]
+        out.append({"session": session, "cam": cam, "n": int(keep.sum()), "n_outlier": int((~keep).sum()),
+                    "offset_deg": rot_angle_deg(M), "spread_deg": float(np.median(spread))})
+    return out
+
+
+def moved_lenses(rows: Sequence[Mapping[str, Any]], max_offset_deg: float) -> list[Mapping[str, Any]]:
+    """rig_drift 的結果中，判斷為移動過的鏡頭：組數夠、偏移超過上限，而且明顯大於各組之間的散布。"""
+    return [r for r in rows if r["n"] >= DRIFT_MIN_PAIRS and r["offset_deg"] > max_offset_deg
+            and r["offset_deg"] > DRIFT_SPREAD_RATIO * r["spread_deg"]]
 
 
 # ---------------------------------------------------------------- 配對清單

@@ -50,6 +50,14 @@ align run 的 `input_images.csv` 是錄影（沒有組）時：
    總步數 = max(`max_steps` × 設定組倍率, `steps_per_image` × 訓練影像數)，以 `--steps-scaler` 傳給 gsplat
    （增密排程跟著縮放），倍率上限 `max_steps_scaler`。照片模式也適用，但預設 0，box_001 指令與原版相同。
 3. 訓練時間檢查可設為只警告（`params.train.max_minutes_warn_only`；錄影範本為 true）。
+4. **中途存檔與評估**（2026-12-22，PLAN.md 第 5.30 節；`params.train.mid_evals`，預設 3 = 25%、50%、75%）：
+   只用在依影像數放大步數的訓練，box_001 的指令不變。
+   - 每次的品質記在 stats 的 `progress_eval`（step、psnr、ssim、lpips、num_GS；最後一筆是最終結果）；跑完後刪除中途的模型與對照圖。
+   - 中斷時保留最後一次的模型：`gsplat 結束碼與 PLY` 未通過、流程停止，看過後可以 `gs3d runs adopt`。
+   - **不能從中途接續訓練**：gsplat 的 checkpoint 沒有最佳化器與增密的狀態。
+5. **模型壞掉時停止**（`params.train.abort_when_broken`）：誤差變成 nan，或 MCMC 連續 5 次重新配置都有 > 90% 的高斯失效
+   （總步數的 5% 之後才判斷），結束碼 1 並說明原因。高斯數低於初始的 20%、顯示卡記憶體用到 80% 以上時只警告一次
+   （`adapters/gsplat.py` 的 `TrainHealth`、`gpu_memory_ratio`）。
 
 ## 流程與 GPU
 

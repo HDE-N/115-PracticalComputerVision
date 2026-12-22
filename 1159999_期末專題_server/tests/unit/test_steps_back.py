@@ -23,6 +23,7 @@ import logging
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -241,6 +242,26 @@ print("Scene scale: 0.5")
 print("Model initialized. Number of GS: 50")
 for i in (0, last // 2, last + 1):
     print(f"{i}/{last + 1} [00:01<00:02, 10.00it/s]", flush=True)
+if mode == "broken":                      # MCMC：每次都有 99% 的高斯失效（第 5.30 節）
+    import time
+    for k in range(1, 11):
+        print(f"Step {k * 10}: Relocated 990 GSs.")
+        print(f"Step {k * 10}: Added 0 GSs. Now having 1000 GSs.", flush=True)
+    time.sleep(60)
+k = args.index("--ply-steps") + 1         # 中途存檔：--ply-steps 可以有多個步數
+steps = []
+while k < len(args) and not args[k].startswith("--"):
+    steps.append(int(int(args[k]) * scaler) - 1)
+    k += 1
+for n, s in enumerate(steps[:-1]):
+    shutil.copy(tpl / "point_cloud.ply", res / "ply" / f"point_cloud_{s}.ply")
+    shutil.copy(tpl / "render.png", res / "renders" / f"val_step{s}_0000.png")
+    (res / "ckpts" / f"ckpt_{s}_rank0.pt").write_bytes(b"ckpt")
+    (res / "stats" / f"val_step{s:04d}.json").write_text(json.dumps(
+        {"psnr": 20.0 + n, "ssim": 0.8, "lpips": 0.3, "num_GS": 500 + n}))
+    if mode == "crash_mid" and n == 1:
+        print("RuntimeError: CUDA out of memory", file=sys.stderr)
+        sys.exit(1)
 if mode == "ckpt_only":
     shutil.copy(tpl / "ckpt.pt", res / "ckpts" / f"ckpt_{last}_rank0.pt")
 else:
@@ -539,6 +560,61 @@ def test_train_video_runs_and_time_warn_only(project: ProjectPaths, fake_gsplat:
     assert "steps_auto" not in st and "--steps-scaler" not in st["command"]       # 預設 steps_per_image 0
     checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
     assert not checks["訓練時間"]["ok"] and checks["訓練時間"]["warn_only"]
+
+
+LONG = ("--set", "params.train.steps_per_image=200")               # 倍率 20：10 × 20 = 200 步，中途 40、100、140
+
+
+def test_train_saves_and_evaluates_midway(project: ProjectPaths, fake_gsplat: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """拉長的訓練（第 5.30 節）：中途存檔並評估；跑完後只留最後的模型，評估的數字保留。"""
+    _video_align_run(project)
+    _gpu(monkeypatch)
+    assert main(_train_args(project, fake_gsplat, *LONG, "--set", "params.train.max_minutes_warn_only=true")) == 0
+    run = _latest(project, "train")
+    st = read_json(run / "stats.json")
+    cmd = st["command"]
+    for flag in ("--eval-steps", "--save-steps", "--ply-steps"):
+        i = cmd.index(flag)
+        assert cmd[i + 1:i + 5] == ["2", "5", "7", "10"], flag
+    assert [(e["step"], e["psnr"], e["num_GS"]) for e in st["progress_eval"]] == [
+        (40, 20.0, 500), (100, 21.0, 501), (140, 22.0, 502), (200, 30.0, 1000)]
+    assert st["psnr"] == 30.0 and st["ply_from"].endswith("point_cloud_199.ply")
+    assert [p.name for p in (run / "gsplat" / "ply").iterdir()] == ["point_cloud_199.ply"]
+    assert {p.name for p in (run / "gsplat" / "renders").iterdir()} == {"val_step199_0000.png", "val_step199_0001.png"}
+    # 次數 0 = 不要中途存檔：指令同以前
+    assert main(_train_args(project, fake_gsplat, *LONG, "--dry-run", "--set", "params.train.mid_evals=0")) == 0
+    cmd = read_json(_last_run(project, "train") / "stats.json")["command"]
+    assert cmd[cmd.index("--ply-steps") + 1:][:2] == ["10", "--disable-viewer"]
+
+
+def test_train_crash_keeps_last_saved_model(project: ProjectPaths, fake_gsplat: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """中途中斷：留下最後一次存的模型，run 是未通過（可以看過後採用），流程不會自動繼續。"""
+    _video_align_run(project)
+    _gpu(monkeypatch)
+    (Path(str(fake_gsplat) + "_tpl") / "mode.txt").write_text("crash_mid", encoding="utf-8")
+    assert main(_train_args(project, fake_gsplat, *LONG)) == 2
+    run = _last_run(project, "train")
+    st = read_json(run / "stats.json")
+    assert st["ply_from"].endswith("point_cloud_99.ply") and st["psnr"] == 21.0
+    assert (run / "point_cloud.ply").is_file() and st["gsplat_exit_code"] == 1
+    checks = {c["name"]: c for c in read_json(run / "checks.json")["checks"]}
+    assert not checks["gsplat 結束碼與 PLY"]["ok"] and checks["gsplat 結束碼與 PLY"]["required"]
+    assert read_latest(run.parent) is None
+    assert "可用的模型是第 100 步" in (run / "run.log").read_text(encoding="utf-8")
+
+
+def test_train_stops_when_model_is_broken(project: ProjectPaths, fake_gsplat: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    _video_align_run(project)
+    _gpu(monkeypatch)
+    (Path(str(fake_gsplat) + "_tpl") / "mode.txt").write_text("broken", encoding="utf-8")
+    t0 = time.monotonic()
+    assert main(_train_args(project, fake_gsplat, *LONG)) == 1
+    assert time.monotonic() - t0 < 40                                          # 沒有等到假程式睡完 60 秒
+    error = read_json(_last_run(project, "train") / "manifest.json")["error"]
+    assert "訓練中止" in error and "第 50 步" in error and "99%" in error
 
 
 def test_train_video_too_short_falls_back(project: ProjectPaths, fake_gsplat: Path,

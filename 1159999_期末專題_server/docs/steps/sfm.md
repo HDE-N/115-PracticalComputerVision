@@ -82,6 +82,7 @@ GPU 的處理：
 | `images.csv` | 欄位：`image, cam, group, registered, n_points3D` |
 | `input_images.csv` | 用到的影像清單（M6a；格式同 preprocess 的 `images.csv`，見 data_contracts 第 14 節） |
 | `rig_check.csv` | 欄位：`group, cam, n_inliers, rot_deg, rot_diff_deg, dir_diff_deg` |
+| `rig_drift.csv` | 不用 rig 時才有；欄位：`session, cam, n, n_outlier, offset_deg, spread_deg`（見下方「鏡頭移位」） |
 | `camera_path.jpg` | 相機軌跡俯視圖 |
 | `commands.txt` | 只有 `--dry-run` |
 
@@ -102,6 +103,7 @@ stats.json 的鍵：
 | COLMAP 參數名稱 | 全部存在（不符時直接停止） | |
 | rig 設定 | rig_configurator 成功 | 是（失敗時改為不使用 rig） |
 | 外參一致性 cam0→cam{i} | 旋轉差中位數 ≤ `rig_check_max_rot_deg`、平移方向差中位數 ≤ `rig_check_max_dir_deg` | `use_rig: false` 時 |
+| 鏡頭移位（不用 rig 時；2026-12-22，PLAN.md 第 5.30 節） | 每段錄影、每顆鏡頭相對 rig.yaml 的角度偏移 ≤ `rig_drift_max_deg` | 是 |
 | 註冊比例 | ≥ `min_registered_ratio` | |
 | 平均重投影誤差 | < `max_mean_reproj_px` | |
 | 模型數 | 1（`require_single_model: true` 時） | |
@@ -109,6 +111,12 @@ stats.json 的鍵：
 必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
 docs/pipeline.md 第 2 節）：mapper 沒有產生任何模型時的「註冊比例」。有模型時的註冊比例、重投影誤差、模型數是品質門檻。
 COLMAP 參數名稱不符時本來就是執行錯誤（結束碼 1）。
+
+**鏡頭移位**（`rig_drift.csv`、stats 的 `rig_drift`；每段錄影 × 每顆鏡頭一列）：
+- `offset_deg`：該段「cam_i 相對 cam0 的旋轉」的平均和 rig.yaml 差幾度；`spread_deg`：各組離平均的角度（中位數）；
+  `n`、`n_outlier`：採用的組數、算錯而不計的組數（離中心 > 15°）。
+- 判斷為移動過：組數 ≥ 20、偏移 > `rig_drift_max_deg`，而且大於散布的 2 倍（散布大代表位置算得不準，不能判斷）。
+- 只警告：不用 rig 的重建沒有使用鏡頭之間的角度，不受影響。看到時請鎖緊鏡頭、重新標定；這份資料之後不能用 rig 約束。
 
 ## 程式來源
 

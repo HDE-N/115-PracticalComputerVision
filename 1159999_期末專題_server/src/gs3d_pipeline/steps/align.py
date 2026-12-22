@@ -25,7 +25,8 @@ GPU：運算量很小（角點偵測 + 數百個角點三角化），全部在 C
      「三角化角點數」標為必要條件（required，流程中未過時停止）；
      M7b（2026-12-16）：自動裁切框依場景 type（room 用教室的做法）；align_check 圖的範圍包含教室的框
      M9b（2026-12-18）：B0397 的相機間距（rig.yaml 的實測值是 {另一顆: mm}）：cam0 和每一顆各一項檢查
-     （quad_baselines，只警告、門檻不變）；USB（實測值是數字）的檢查、訊息與 stats 不變
+     （quad_baselines，只警告、門檻不變）；USB（實測值是數字）的檢查、訊息與 stats 不變；
+     2026-12-22（PLAN.md 第 5.30 節）：抽樣中看到板子的影像太少時，其餘影像也找（min_board_images）
 """
 
 from __future__ import annotations
@@ -144,8 +145,11 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         # ---- 1. 偵測
         ims = sorted(model.images.values(), key=lambda im: im.name)
         max_n = P.max_images
+        rest: list[Image] = []                       # 抽樣沒選到的影像；看到板子的太少時再找
         if len(ims) > max_n:
-            ims = [ims[i] for i in np.linspace(0, len(ims) - 1, max_n).round().astype(int)]
+            picked = set(np.linspace(0, len(ims) - 1, max_n).round().astype(int).tolist())
+            rest = [im for i, im in enumerate(ims) if i not in picked]
+            ims = [ims[i] for i in sorted(picked)]
 
         def detect(im: Image) -> tuple[int, np.ndarray | None, np.ndarray | None]:
             gray = imread(und_img / im.name, cv2.IMREAD_GRAYSCALE)
@@ -156,6 +160,12 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
 
         with ctx.stage("偵測 ChArUco"), ThreadPoolExecutor(P.detect_workers) as ex:
             det = list(ex.map(detect, ims))
+            n_sampled = sum(1 for _, _, ids in det if ids is not None and len(ids))
+            if rest and n_sampled < P.min_board_images:
+                log.info(f"抽樣的 {len(ims)} 張只有 {n_sampled} 張看到板子（< {P.min_board_images}）："
+                         f"改找其餘 {len(rest)} 張")
+                det += list(ex.map(detect, rest))
+                stats["board_search_expanded"] = {"sampled": len(ims), "found_in_sample": n_sampled}
         missing = [model.images[i].name for i, c, _ in det if c is None]
         if missing:
             raise InputError(f"讀不到去畸變影像 {len(missing)} 張，例：{missing[:3]}")

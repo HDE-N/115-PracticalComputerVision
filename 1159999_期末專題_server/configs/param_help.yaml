@@ -452,6 +452,13 @@ params:
     down: 標準變嚴格。
     affects: [檢查]
     level: standard
+  params.sfm.rig_drift_max_deg:
+    name: 鏡頭移位的提醒角度
+    what: 錄影中，鏡頭的角度和標定時最多可以差幾度。超過只提醒，不會停止。
+    up: 比較少提醒。
+    down: 比較常提醒，可能誤報。
+    affects: [檢查]
+    level: standard
 
   pipeline.colmap.bin:
     name: COLMAP 程式的位置
@@ -603,6 +610,14 @@ params:
     up: 可能更準，時間稍長。
     down: 比較快。
     range: 200–500
+    affects: [時間, 量測]
+    level: advanced
+  params.align.min_board_images:
+    name: 標定板太少時全部重找
+    what: 抽樣的影像中，看到標定板的少於這個張數時，改成每一張都找。
+    up: 更容易全部重找，多花不到一分鐘。
+    down: 少找一點，板子很少入鏡時可能會失敗。
+    range: 10–50
     affects: [時間, 量測]
     level: advanced
   params.align.detect_workers:
@@ -808,6 +823,21 @@ params:
     range: 10–40
     affects: [時間, 品質]
     level: common
+  params.train.mid_evals:
+    name: 訓練途中存檔幾次
+    what: 長時間的訓練中途存下模型並檢查品質。中斷時還有模型可以用，但不能從中途繼續訓練。
+    up: 存得更頻繁，每次多花一兩分鐘。
+    down: 中斷時損失較多。填 0 就不存。
+    range: 0–9
+    affects: [時間]
+    level: advanced
+  params.train.abort_when_broken:
+    name: 模型壞掉時自動停止
+    what: 訓練途中發現模型已經壞掉時，要不要停下來。
+    enabled: 停止並說明原因，不會白跑（建議）。
+    disabled: 只提醒，繼續訓練到結束。
+    affects: [時間]
+    level: advanced
   params.train.video_holdout.every_s:
     name: 每隔幾秒留一段當考題
     what: 每隔幾秒留下一小段影像不拿來訓練，用來檢查模型畫得像不像。

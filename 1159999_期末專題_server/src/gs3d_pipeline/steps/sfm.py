@@ -21,7 +21,8 @@ COLMAP 的 Ceres 沒有編入 CUDA / cuDSS 時會自行改用 CPU 而不報錯�
      M6d（2026-12-15）：多段錄影時依時間配對只在同一段內、各段註冊張數（session_registration）；
      M6e（2026-12-16）：沒有產生任何模型時的「註冊比例」標為必要條件（required）；
      M9b（2026-12-18）：B0397 的標定比對多傳相機型號與 4 格位置（preprocess stats 的 camera、tiles）；
-       4 台時 rig 設定與外參一致性檢查照原本的寫法逐台處理（cam0→cam1/2/3）
+       4 台時 rig 設定與外參一致性檢查照原本的寫法逐台處理（cam0→cam1/2/3）；
+     2026-12-22（PLAN.md 第 5.30 節）：鏡頭移位（check_drift；不用 rig 時才有，只警告）
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import argparse
 import dataclasses
 import json
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,9 @@ from gs3d_pipeline.core.plots import draw_camera_path
 from gs3d_pipeline.core.rig import (
     cam_from_ref,
     model_rig_check,
+    moved_lenses,
     rig_config_entries,
+    rig_drift,
     rot_angle_deg,
     select_rig_profile,
     sequential_pairs,
@@ -345,6 +348,12 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         log.info(f"重建模型中的外參（{k}，{mc['n_groups']} {unit}，不加 rig）：相對旋轉 {mc['rot_deg_median']:.2f}°"
                  f"（rig.yaml {mc['rig_yaml_rot_deg']:.2f}°），差異中位數 旋轉 {mc['rot_diff_deg_median']:.2f}°、"
                  f"平移方向 {mc['dir_diff_deg_median']:.2f}°，基線長散布 {mc['baseline_spread_pct']:.1f}%")
+    drift: list[dict[str, Any]] = []
+    if has_extr and prof is not None and not use_rig and P.rig_check:
+        drift = rig_drift(model, prof, cams, pairs, {r.file: r.session or "" for r in table})
+        if drift:
+            save_csv(run_dir / "rig_drift.csv", drift)
+        check_drift(ctx, drift, P.rig_drift_max_deg)
     path_img = draw_camera_path(model)
     if path_img is not None:
         imwrite(run_dir / "camera_path.jpg", path_img)
@@ -385,6 +394,8 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
         "rig_check": {"two_view": rig_check, "model": model_check},
         "undistorted_dir": "undistorted", "undistorted_cameras": und_cams, "sparse_txt": "sparse_txt",
         "colmap": str(colmap)}
+    if drift:                                         # 不用 rig 時才加的鍵（第 5.30 節）
+        stats["rig_drift"] = drift
     if video:                                         # 錄影模式才加的鍵（照片模式 stats 與原版相同）
         stats.update({"mode": "video", "n_view_pairs": len(pairs), "n_match_pairs": n_match_pairs,
                       "vocab_tree": str(s.vocab_tree or ""),
@@ -400,6 +411,29 @@ def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str
     log.info(f"註冊 {ms['n_images']}/{n_input}、3D 點 {ms['n_points']}、平均重投影誤差 {err_txt} px → "
              f"{ctx.paths.rel(cmds.undistorted)}（train）、{ctx.paths.rel(cmds.sparse_txt)}（align）")
     return stats
+
+
+def check_drift(ctx: StepContext, drift: Sequence[Mapping[str, Any]], max_deg: float) -> None:
+    """「鏡頭移位」檢查（只警告）：每一段錄影、每一顆鏡頭的角度和標定差多少（PLAN.md 第 5.30 節）。"""
+    if not drift:
+        return
+    for r in drift:
+        ctx.log.info(f"鏡頭角度（{r['session'] or '全部'} cam{r['cam']}）：和 rig.yaml 差 {r['offset_deg']:.2f}°，"
+                     f"各組散布 {r['spread_deg']:.2f}°（{r['n']} 組，另有 {r['n_outlier']} 組算錯不計）")
+    moved = moved_lenses(drift, max_deg)
+    worst: dict[int, Mapping[str, Any]] = {}
+    for r in moved:
+        if r["cam"] not in worst or r["offset_deg"] > worst[r["cam"]]["offset_deg"]:
+            worst[r["cam"]] = r
+    if moved:
+        detail = ("、".join(f"cam{c} 最多偏 {r['offset_deg']:.1f}°（{r['session'] or '全部'}）"
+                           for c, r in sorted(worst.items()))
+                  + f"，上限 {max_deg:g}°。鏡頭可能鬆動或被碰到：請鎖緊並重新標定；"
+                    "這次的重建不使用鏡頭之間的角度，不受影響（rig_drift.csv）")
+    else:
+        top = max(drift, key=lambda r: r["offset_deg"])
+        detail = f"和標定最多差 {top['offset_deg']:.2f}°（cam{top['cam']} {top['session']}；上限 {max_deg:g}°）"
+    ctx.check("鏡頭移位", not moved, detail, warn_only=True)
 
 
 def session_registration(table: Sequence[ImageRow], registered: set[str], sess_names: Sequence[str],
