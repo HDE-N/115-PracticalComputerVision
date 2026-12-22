@@ -39,11 +39,22 @@ params_override:
     steps_per_image: 200
     max_steps_scaler: 20
 
-viewer:                       # 先用範本的值；看過結果後再調整、加導覽點
+viewer:                       # 有導覽點時，網頁從第一個導覽點開始（position、look_at 只用在環繞模式）
   camera_up: [0, 1, 0]
   position: [0.0, 1.5, 1.0]
   look_at: [0.0, 1.2, -2.0]
   eye_height_m: 1.5
   walk_speed_mps: 1.2
   fov_deg: 60
-  tour: []
+  # 導覽點（2026-12-22）：依繞教室一圈的順序，數字鍵 1–9。位置取自 run_20261222_060815 的可走範圍，
+  # 並選在附近有較多同方向照片的地方（沒拍到的角度，畫面會糊）。座標原點是小圓桌上的標定板中心。
+  tour:
+    - {name: 入口, position: [2.4, 3.9], look_at: [-0.5, 0.3, -0.5]}
+    - {name: 書櫃, position: [2.6, 4.8], look_at: [4.3, 0.5, 4.0]}
+    - {name: 標定板圓桌, position: [0.2, 1.0], look_at: [0.0, 0.0, 0.0]}
+    - {name: 沙發區, position: [-1.6, 1.1], look_at: [-0.3, 0.0, -1.8]}
+    - {name: 玻璃牆, position: [-1.9, -0.4], look_at: [-4.3, 0.8, -1.7]}
+    - {name: 高腳桌, position: [2.4, -2.8], look_at: [-0.2, 0.4, -3.5]}
+    - {name: 橘色大樹, position: [2.8, 0.8], look_at: [4.3, 0.8, -3.0]}
+    - {name: 森林壁畫, position: [2.0, -1.0], look_at: [4.3, 0.8, -0.4]}
+    - {name: 吧台, position: [-1.0, 2.0], look_at: [-1.7, 0.5, 4.7]}
