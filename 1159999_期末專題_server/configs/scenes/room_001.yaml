@@ -1,0 +1,49 @@
+# 場景：room_001（教室，B0397 四鏡頭相機的錄影，2026-12-19，Pi 4 錄影 6 段、共約 97 分鐘）
+# 由 _template_room.yaml 複製（2026-12-20，PLAN.md 第 5.26 節）。拍攝要點見範本的 capture_plan。
+# 使用 5 段：20261219_172048、174437、181653、183647、190314；
+# 不用 20261219_183451（只有 37 秒，Pi 記錄電壓不足 3 次、掉幀 1.6%，超過門檻 1%）。
+
+name: room_001
+type: room                    # sfm 依時間配對、教室的自動裁切框、evaluate 量房間、網頁走動模式
+profile: object               # Pi 錄影時的設定檔（session.json 的 profile；沒有重新對焦，沿用 object 的標定）
+rig_file: rig_history/rig_20261219.yaml   # 錄影時的標定（session.json 的 rig_state：2026-12-19T16:07:19，同 table_002）
+description: 教室（B0397 錄影）
+
+align:
+  mode: charuco
+  origin: board_center        # y = 0 是板面；這次板子放在小圓桌上（不是地板），地板在 y ≈ −桌高，見下面 params_override
+
+crop: auto                    # 教室的做法（M7b）；跑完 align 看 align_check.jpg，框要包住整間教室
+
+measured:
+  object_dims_mm: null        # 教室不量物體
+  room_dims_m: null           # 房間的 [長, 寬, 高]（公尺）：沒有量（使用者 2026-12-20）；之後量到再填入、重跑 evaluate
+
+train_preset: room            # MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒（M7c）
+
+params_override:
+  preprocess:
+    video:
+      max_per_cam: 1200       # 4 台共 4,800 張（使用者 2026-12-20：「可以多取一些圖片」；原提案 750）
+  align:
+    max_images: 4800          # 板子只在開頭約 1 分鐘：預設 300 張平均取樣只抽到 3 張有板子（2026-12-21 align 失敗），改成全部影像
+  crop_auto:
+    room_y_min_m: -0.7        # 板子在小圓桌上：預設 −0.05 會把地板切掉，往下放到地板以下（桌高目測約 0.5 m）
+  evaluate:
+    table_y_m: -0.52          # 地板高度（教室模式）：align run_20261221_233641 稀疏點的地板層中位數 −0.520 m（使用者 2026-12-21 同意；原目測 −0.5）
+  sfm:
+    use_rig: false            # 錄影不用 rig（M9c 決定 1）
+  train:                      # 錄影場景（同範本）
+    max_minutes_warn_only: true
+    psnr_min: 25.0
+    steps_per_image: 200
+    max_steps_scaler: 20
+
+viewer:                       # 先用範本的值；看過結果後再調整、加導覽點
+  camera_up: [0, 1, 0]
+  position: [0.0, 1.5, 1.0]
+  look_at: [0.0, 1.2, -2.0]
+  eye_height_m: 1.5
+  walk_speed_mps: 1.2
+  fov_deg: 60
+  tour: []

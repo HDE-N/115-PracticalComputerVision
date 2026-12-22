@@ -16,12 +16,13 @@ torch / torchvision / cv2 在函式內才 import（沒有 GPU 的環境也能 im
      PyTorch（torch.nn.functional.interpolate mode="area"、conv2d、pad mode="reflect"）；
      OpenCV（cv2.imdecode、cv2.resize INTER_AREA、cv2.Laplacian）；NumPy
      「Laplacian 變異數」清晰度指標：Pech-Pacheco et al., ICPR 2000（同 core/capture.py 的 measure_image）
-  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節；CPU 版的算法同 core/capture.py 的 measure_image）
+  ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節；CPU 版的算法同 core/capture.py 的 measure_image）；
+     M9c（2026-12-19，PLAN.md 第 5.25 節）：measure_jpeg_tiles（B0397 的 4 合 1 解碼一次、切格後逐格量測）
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -156,4 +157,43 @@ def measure_jpegs(datas: Sequence[bytes], thumb_w: int, diff_w: int, device: str
                 out.append(_cpu_one(d, thumb_w, diff_w, img))   # GPU 不能解的改用 CPU 再試
             else:
                 out.append({**_gpu_measure(img, thumb_w, diff_w), "cpu_retry": False})
+    return out
+
+
+Rect = tuple[int, int, int, int]
+
+
+def _cpu_tiles(data: bytes, rects: Mapping[int, Rect], thumb_w: int, diff_w: int,
+               gpu_error: str = "") -> dict[str, Any]:
+    gray = _cpu_gray(data)
+    if gray is None:
+        return {"ok": False, "error": "OpenCV 無法解碼" + (f"（{gpu_error}）" if gpu_error else ""),
+                "width": None, "height": None, "tiles": {}, "cpu_retry": bool(gpu_error)}
+    tiles = {c: _cpu_measure(np.ascontiguousarray(gray[y:y + h, x:x + w]), thumb_w, diff_w)
+             for c, (x, y, w, h) in rects.items()}
+    return {"ok": True, "error": "", "width": int(gray.shape[1]), "height": int(gray.shape[0]), "tiles": tiles,
+            "cpu_retry": bool(gpu_error)}
+
+
+def measure_jpeg_tiles(datas: Sequence[bytes], rects: Mapping[int, Rect], thumb_w: int, diff_w: int,
+                       device: str) -> list[dict[str, Any]]:
+    """B0397 的 4 合 1（M9c）：每張解碼一次、依 rects 切格，每格的清晰度與曝光（算法同 measure_jpegs）。
+
+    回傳 [{ok, error, width, height（整張）, tiles: {相機: {lap_var, mean, sat_ratio, small, …}}, cpu_retry}]。
+    """
+    if device != DEVICE_GPU:
+        return [_cpu_tiles(d, rects, thumb_w, diff_w) for d in datas]
+    import torch
+
+    out: list[dict[str, Any]] = []
+    with torch.no_grad():
+        for d, img in zip(datas, _gpu_decode(datas), strict=True):
+            if isinstance(img, str):
+                out.append(_cpu_tiles(d, rects, thumb_w, diff_w, img))   # GPU 不能解的改用 CPU 再試
+                continue
+            g = img.reshape(int(img.shape[-2]), int(img.shape[-1]))
+            tiles = {c: _gpu_measure(g[y:y + h, x:x + w].contiguous(), thumb_w, diff_w)
+                     for c, (x, y, w, h) in rects.items()}
+            out.append({"ok": True, "error": "", "width": int(g.shape[1]), "height": int(g.shape[0]),
+                        "tiles": tiles, "cpu_retry": False})
     return out

@@ -24,7 +24,8 @@ frames.csv（每張有效影格一列）、timeline.jpg、stats.json。
   ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節第 2 項）；
      M6d（2026-12-15，PLAN.md 第 5.10 節）：多段錄影合併（order_sessions 的檢查與位移、各段各自挑影格、
      images.csv / frames.csv 的 session 欄、stats 的 sessions）；
-     M6e（2026-12-16）：超過上限時的二分搜尋在 core/video.py（本檔只改 log 文字）
+     M6e（2026-12-16）：超過上限時的二分搜尋在 core/video.py（本檔只改 log 文字）；
+     M9c（2026-12-19）：B0397 的錄影交給 steps/preprocess_video_quad.py（USB 的判定與輸出不變）
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from gs3d_pipeline.core.image_table import IMAGE_TABLE, ImageRow, save_table
 from gs3d_pipeline.core.images import imwrite
 from gs3d_pipeline.core.jpeg_gpu import measure_jpegs, pick_device
 from gs3d_pipeline.core.plots import draw_timeline
+from gs3d_pipeline.core.quad import MODEL
 from gs3d_pipeline.core.video import Selection, longest_gap, merge_spans, seg_number, select_frames_parts
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
@@ -220,7 +222,17 @@ def run_video(ctx: StepContext, cfg: Gs3dConfig, up: Path, ingest_stats: Mapping
 
 
 def run_video_sessions(ctx: StepContext, cfg: Gs3dConfig, sources: Sequence[VideoSource]) -> dict[str, Any]:
-    """一段或多段錄影（M6d）。多段時先 order_sessions（檢查、排序、位移）；單段時與 M6d 之前的 run_video 相同。"""
+    """一段或多段錄影（M6d）。多段時先 order_sessions（檢查、排序、位移）；單段時與 M6d 之前的 run_video 相同。
+
+    B0397（ingest stats 的 camera: B0397，M9c）交給 steps/preprocess_video_quad.py（整張 4 合 1 一起挑）。
+    """
+    if any(s.stats.get("camera") == MODEL for s in sources):
+        if not all(s.stats.get("camera") == MODEL for s in sources):
+            raise InputError("B0397 的錄影不能和 USB 相機的錄影合併：" + "、".join(
+                f"{s.up.name} {s.stats.get('camera') or 'USB'}" for s in sources))
+        from gs3d_pipeline.steps.preprocess_video_quad import run_quad_video_sessions  # 避免循環 import
+
+        return run_quad_video_sessions(ctx, cfg, sources)
     P = cfg.params.preprocess
     V = P.video
     log = ctx.log

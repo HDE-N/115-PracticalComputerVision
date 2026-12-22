@@ -168,6 +168,20 @@ stats.json 的鍵：
 
 必要條件（M6e）：有錄影片段、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對（各片段）。
 
+### B0397 四鏡頭相機（M9c，2026-12-19；PLAN.md 第 5.25 節）
+
+`session.json` 的 `format_version: 2` 且 `mode: video` 時（格式見 [data_contracts.md](../data_contracts.md) 第 24 節）：
+
+- 每段讀 `quad.csv` / `quad.mjpeg`（一個串流），索引、SHA256SUMS、影格數的檢查同 USB；解析度要等於 `quad.size`。
+- 時間：fps 門檻 `min_fps_b0397`（4.5；決定 3）；掉幀以 T = 1 / `quad.expected_fps`（200 ms）計，門檻 `max_drop_ratio` 不變。
+  短於 1 秒的片段不判定 fps（同 USB）。
+- 沿用 M9a / M9b：「4 格的位置（session.json 的 rect）」（必要條件）、標定比對（camera、tiles）。
+- **不列**：「兩台錄影時間重疊」「對焦讀回與標定相同」（決定 5）、「時鐘是 V4L2 緩衝時間」（USB 的時鐘）。
+  改成只警告的「時鐘是感光元件時間」（`clock: sensor`；`monotonic` 時時間戳較不準）。
+- 只記錄：`segments.csv` 多 `controls_mismatch`、`md_missing`、`restarts`（Pi 的 segment.json）；
+  stats 的 `camera`、`quad`（含 `frame_duration_us`、`tiles`）、`clock_check`；`per_cam` 只有 `quad` 一筆。
+- 縮圖總覽：每 `contact_every_s` 秒一列，4 格依 `display_rotation` 轉正（同 M9a）。
+
 ## 程式來源
 
 - 照片模式移植自原資料夾 `S6/ingest.py`。

@@ -152,6 +152,26 @@ stats.json 另有：
   （單段也有一筆，`offset_s` 為 0）；sfm、align 的 stats 把 `offset_s` 往下帶，train 用它切各段的整段留出；
 - 多段時 `input_runs`（全部 ingest run，依時間排序）；`input_run` 是第一段。
 
+### B0397 四鏡頭相機（M9c，2026-12-19；PLAN.md 第 5.25 節）
+
+ingest stats 的 `camera: B0397`（錄影）時，以**整張 4 合 1** 為單位挑（決定 2）：
+
+0. 早於錄影開始的影格（`t_s < 0`：按下開始前已曝光、開始後才收到，第 1 段開頭的 1–2 張）不用：
+   檔名是 `t_s` 的毫秒，負的會變成 0、兩張會同名。張數記在 stats 的 `n_quads_before_t0`。
+1. 量測：每張 4 合 1 GPU（nvJPEG）灰階解碼一次，依 manifest 的 `crop` 切 4 格，每格算清晰度、亮度、過曝、差異小圖
+   （算法與參數同 USB 錄影）。
+2. 每格的局部中位數：該格前後 `local_window_s` 秒內所有影格清晰度的中位數。
+   任何一格低於 `blur_abs_min`，或低於該格局部中位數 × `local_ratio` → 整張是模糊（原因寫哪一格）。
+3. 分數 = 4 格中最差的一格（各格清晰度 ÷ 該格局部中位數）。每 `window_s` 秒的小窗取分數最高的一張當候選；
+   候選模糊就不要（同 USB 的第 2 步）。
+4. 去重複：4 格的差異小圖接在一起，和上一張保留的比平均灰階差 < `dedupe_min_diff` → 只留分數高的（走走停停時停下來的影格只留一張）。
+5. 上限 `max_per_cam` = 保留的 4 合 1 張數（4 格同時保留），超過時小窗加大重算（同 USB，M6e）。多段合併（M6d）照舊。
+
+輸出：`images/cam<i>/<t_ms 補零 9 位>.jpg` 4 格同名（同一張 4 合 1，`t_s` 都是 4 合 1 的時間），
+切出的格重新壓成 JPEG（品質 100、4:4:4，同照片模式的 B0397）；`frames.csv` 每張 4 合 1 各 4 列，`keep` 相同，
+`lap_rel_local` 是該格的清晰度 ÷ 該格局部中位數。stats 另有 `camera`、`tiles`、`tile_jpeg`（sfm 比對標定用 `tiles`）。
+檢查與門檻同 USB 錄影（每台保留張數 = 保留的 4 合 1 張數）。
+
 ## 程式來源
 
 - 照片模式移植自原資料夾 `S7/preprocess.py`；量測在 `core/capture.py`，縮圖總覽在 `core/plots.py`，流程在 `steps/preprocess.py`。

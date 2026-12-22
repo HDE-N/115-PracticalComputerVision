@@ -16,7 +16,8 @@ M7b（2026-12-16）：params.crop_auto 的教室鍵（room_*）；
 M7c（2026-12-16）：場景的 train_preset（名稱檢查在 config/loader.py，訊息才能指出場景檔）；
 M7d（2026-12-16）：params.evaluate 的教室模式鍵、場景的 measured.room_dims_m；
 M7e（2026-12-16）：場景 viewer 的走動模式鍵與導覽點（TourPoint）、params.export.evaluate_run；
-M9b（2026-12-18）：場景的 rig_file（讀哪一份 rig.yaml；路徑檢查與讀檔在 config/loader.py）
+M9b（2026-12-18）：場景的 rig_file（讀哪一份 rig.yaml；路徑檢查與讀檔在 config/loader.py）；
+M9c（2026-12-19）：params.ingest.video.min_fps_b0397
 """
 
 from __future__ import annotations
@@ -186,6 +187,7 @@ class IngestVideoParams(Section):
     """ingest 錄影模式（M6a；session.json 的 mode: video 時才讀）。"""
 
     min_fps: PosFloat                            # 每台每個片段的實際 fps 下限（門檻）
+    min_fps_b0397: PosFloat                      # B0397 4 合 1 每個片段的實際 fps 下限（門檻，M9c）
     max_drop_ratio: Ratio                        # 每台掉幀比例上限（門檻）
     min_overlap_ratio: Ratio                     # 兩台錄影時間重疊比例下限（門檻）
     contact_every_s: PosFloat                    # 縮圖總覽每幾秒一列

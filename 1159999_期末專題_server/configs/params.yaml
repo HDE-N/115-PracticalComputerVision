@@ -18,6 +18,7 @@ ingest:                       # 匯入
   contact_groups_per_page: 60 # 每頁總覽的組數
   video:                      # 錄影模式（session.json 的 mode: video；M6a，2026-12-13 使用者同意）
     min_fps: 24               # （門檻）每台每個片段的實際 fps 下限
+    min_fps_b0397: 4.5        # （門檻）B0397 4 合 1 每個片段的實際 fps 下限（M9c，2026-12-19 使用者同意；同 Pi P5d）
     max_drop_ratio: 0.01      # （門檻）每台掉幀比例上限（算法同 Pi 端：間隔 > 1.5 T 時掉 round(間隔 / T) − 1 張）
     min_overlap_ratio: 0.95   # （門檻）兩台錄影時間重疊比例下限
     contact_every_s: 10       # 縮圖總覽每幾秒一列

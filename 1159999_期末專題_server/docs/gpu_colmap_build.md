@@ -421,6 +421,8 @@ log 沒有 `without cuDSS` 警告，BA 確實走 cuDSS。
 - GPU 只在全域 BA 的線性求解時短暫使用；mapper 大部分時間在 CPU 上做註冊、三角化、局部 BA，
   而且 GPU 版執行時 CPU 平行度較低（原因未確認）。
 - **管線維持用 conda 版 COLMAP（CPU BA）**，不切換 `colmap.bin`。
+- 待測（2026-12-21，未排程）：資料量更大時整體 BA 佔 mapper 時間的比例變高（table_002 的 3,396 張約 84%），
+  結論可能不同。重測的做法見 PLAN.md 第 8.1 節。
 
 ### 8.3 用 gs3d 跑完整的 sfm + align（不改程式、不更新 latest）
 

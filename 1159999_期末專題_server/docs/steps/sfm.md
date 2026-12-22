@@ -30,6 +30,9 @@ gs3d run sfm --scene box_001 --no-latest --set pipeline.colmap.preset=guided
   - 外參一致性檢查用「跨相機影像對」代替組：cam0 的每張與另一台時間最接近、
     時間差 ≤ `params.align.baseline_pair_max_dt_ms` 的影格一對一配對（`core/image_table.view_pairs`）。
     `rig_check.csv` 的 `group` 欄是該對 cam0 影像的檔名主幹。
+  - B0397 的錄影（M9c，PLAN.md 第 5.25 節決定 1）：4 格的時間都是 4 合 1 的時間，所以同一張 4 合 1 的 4 格自然配成
+    cam0→cam1/2/3 的影像對。下排（cam2、cam3）實際比上排晚約一幀，相機在移動時這兩對的數值包含移動量
+    （錄影時外參一致性只警告）。不用 rig 時每張影像各自估位姿，這個時間差不影響重建。
 
 ## 配對方式（`colmap.matcher`）
 

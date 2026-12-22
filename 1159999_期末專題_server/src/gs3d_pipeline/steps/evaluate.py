@@ -28,7 +28,8 @@ GPU：物品場景不使用（約數萬顆高斯的 NumPy / OpenCV 運算；GPU 
      M7d（2026-12-16）教室模式 run_room（房間量測、平面圖、可走範圍、三項檢查）、build_targets 的 room、
      summary.md 的房間一節（物品場景的 summary 由 object_section 產生，內容不變）；
      M9a（2026-12-18）B0397 的 S6 摘要不寫時間差；
-     M9b（2026-12-18）B0397 的相機間距尺度誤差是各對中最大，目標達成表的說明跟著改
+     M9b（2026-12-18）B0397 的相機間距尺度誤差是各對中最大，目標達成表的說明跟著改；
+     M9c（2026-12-19）B0397 錄影的 S6 摘要寫 4 合 1 的 fps 與掉幀（沒有兩台重疊）
      （原資料夾撰寫：run 追溯與指標彙整、目標達成表、誤差比較、summary.md）
 """
 
@@ -134,6 +135,11 @@ def step_metrics(tag: str, s: Mapping[str, Any]) -> str:
     """各步的主要指標（一行，給 summary.md 與 log）。"""
     g = s.get
     video = g("mode") == "video"                 # 錄影模式（M6a）的鍵不同（M6e 起依模式顯示）
+    if tag == "S6" and video and g("camera") == "B0397":     # M9c：一個 4 合 1 串流，沒有兩台重疊
+        q = (g("per_cam") or {}).get("quad") or {}
+        return (f"{g('session')}：{g('n_segments')} 個片段 / {g('n_frames')} 張 4 合 1"
+                f"（{fmt(g('duration_s'), '.1f')} 秒），有問題 {g('n_frames_bad')}，"
+                f"平均 {fmt(q.get('fps_mean'), '.2f')} fps、掉幀 {fmt(q.get('drop_ratio'), '.2%')}")
     if tag == "S6" and video:
         return (f"{g('session')}：{g('n_segments')} 個片段 / {g('n_frames')} 張影格"
                 f"（{fmt(g('duration_s'), '.1f')} 秒），有問題 {g('n_frames_bad')}，"

@@ -22,6 +22,7 @@ session 層級的 json（接續拍攝時 Pi 會改寫）的舊版移到 _history
      M6e（2026-12-16）：有影像組、影像檔案完整、SHA-256、SHA256SUMS 四項標為必要條件（required）；
      M9a（2026-12-18）：B0397 的照片 session（collect_quad_groups、4 格位置的檢查；USB 的輸出與檢查不變）
      M9b（2026-12-18）：B0397 的標定比對多比相機型號與 4 格位置（quad.tiles，也記在 stats 的 quad.tiles）
+     M9c（2026-12-19）：B0397 的錄影（format_version: 2 + mode: video）交給 steps/ingest_video.py
 """
 
 from __future__ import annotations
@@ -83,9 +84,9 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 def run(ctx: StepContext, cfg: Gs3dConfig, args: argparse.Namespace) -> dict[str, Any]:
     src, session, session_name = load_session(ctx, args)
     fv = session.get("format_version")
-    if fv is not None and (fv != QUAD_FORMAT or session.get("mode") == "video"):
+    if fv is not None and fv != QUAD_FORMAT:
         raise InputError(f"session.json 的 format_version {fv!r}（mode {session.get('mode')!r}）目前不支援："
-                         f"USB 相機沒有這個欄位；B0397 = {QUAD_FORMAT}，只支援照片（錄影在 M9c）")
+                         f"USB 相機沒有這個欄位；B0397 = {QUAD_FORMAT}（照片 M9a、錄影 M9c）")
     if session.get("mode") == "video":
         return run_video(ctx, cfg, src, session, session_name)
     return run_photo(ctx, cfg, src, session, session_name)

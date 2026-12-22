@@ -10,7 +10,9 @@
 
 程式來源：
   ① pytest；OpenCV（cv2.imencode 產生合成 JPEG）；NumPy；PyYAML
-  ③ 自行撰寫（2026-12-18，PLAN.md 第 5.23 節「M9a 細節」第 4 項；第 5.24 節「M9b 細節」第 6 項）
+  ③ 自行撰寫（2026-12-18，PLAN.md 第 5.23 節「M9a 細節」第 4 項；第 5.24 節「M9b 細節」第 6 項）；
+     M9c（2026-12-19）：mode video 不再是「不支援」（錄影的測試在 test_steps_quad_video.py），
+     本檔的常數與 _rect、_write_quad_rig 也給錄影的測試用
 """
 
 from __future__ import annotations
@@ -280,14 +282,13 @@ def test_quad_ingest_problems(project: ProjectPaths, quad_src: Path, kind: str, 
 
 
 def test_quad_unsupported_format_version(project: ProjectPaths, quad_src: Path) -> None:
-    for change in ({"format_version": 3}, {"mode": "video"}):
-        s = read_json(quad_src / "session.json")
-        s.update(change)
-        _write_json(quad_src / "session.json", s)
-        assert _ingest(project, quad_src) == 1
-        man = read_json(_newest(project, "ingest") / "manifest.json")
-        assert man["status"] == "error" and "format_version" in man["error"]
-        _write_json(quad_src / "session.json", _session_json())
+    # M9c（2026-12-19）：B0397 的錄影（mode video）已支援，見 test_steps_quad_video.py；這裡只剩未知的格式版本
+    s = read_json(quad_src / "session.json")
+    s["format_version"] = 3
+    _write_json(quad_src / "session.json", s)
+    assert _ingest(project, quad_src) == 1
+    man = read_json(_newest(project, "ingest") / "manifest.json")
+    assert man["status"] == "error" and "format_version" in man["error"]
 
 
 def test_quad_session_missing_layout_fields(project: ProjectPaths, quad_src: Path) -> None:

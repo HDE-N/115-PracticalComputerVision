@@ -15,7 +15,9 @@
   ③ 自行撰寫（2026-12-13，PLAN.md 第 5.8 節）：索引檢查、兩台重疊比例、
      挑影格（小窗、局部清晰度、去重複、上限）、時間覆蓋；
      M6d（2026-12-15）：select_frames_parts（多段錄影各段各自挑、上限合計、小窗一起加大）；
-     M6e（2026-12-16）：grow_window（超過上限後在最後兩個小窗長度之間二分搜尋，最多 8 次）
+     M6e（2026-12-16）：grow_window（超過上限後在最後兩個小窗長度之間二分搜尋，最多 8 次）；
+     M9c（2026-12-19，PLAN.md 第 5.25 節決定 2）：quad_scores（B0397 的 4 合 1 逐格判定模糊、分數取最差的一格）、
+     select_frames / select_frames_parts 的 blur（已判定的模糊原因；省略時結果不變）
 """
 
 from __future__ import annotations
@@ -234,11 +236,44 @@ def grow_window(run: Callable[[float], R], count: Callable[[R], int], *, window_
     return best, rounds
 
 
+def quad_scores(t_s: Sequence[float] | np.ndarray, laps: np.ndarray, cams: Sequence[int], *, abs_min: float,
+                local_window_s: float, local_ratio: float) -> tuple[np.ndarray, list[str], np.ndarray]:
+    """B0397 的 4 合 1（M9c，PLAN.md 第 5.25 節決定 2）：laps = 每張每格的清晰度（張數 × 格數，依時間排序）。
+
+    - 每格的局部中位數：該格前後 local_window_s 秒內所有影格清晰度的中位數（同 select_frames 的第 2 步）。
+    - 模糊：任何一格 < abs_min，或 < 該格局部中位數 × local_ratio → 整張模糊（原因寫第一個不合格的格）。
+    - 分數 = 4 格中最差的一格（各格清晰度 ÷ 該格局部中位數）。
+    回傳（分數, 每張的模糊原因（"" = 不模糊）, 每格局部中位數（張數 × 格數））。
+    """
+    t = np.asarray(t_s, float)
+    v = np.asarray(laps, float).reshape(len(t), len(cams))
+    med = np.zeros_like(v)
+    for k in range(len(cams)):
+        m = local_medians(t, v[:, k], range(len(t)), local_window_s)
+        med[:, k] = [m[i] for i in range(len(t))]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = np.where(med > 0, v / np.where(med > 0, med, 1.0), np.inf)
+    score = rel.min(axis=1) if len(t) else np.zeros(0)
+    reasons: list[str] = []
+    for i in range(len(t)):
+        why = ""
+        for k, c in enumerate(cams):
+            if v[i, k] < abs_min:
+                why = f"模糊（cam{c} 清晰度 {v[i, k]:.1f} < 絕對下限 {abs_min:g}）"
+            elif v[i, k] < med[i, k] * local_ratio:
+                why = (f"模糊（cam{c} 清晰度 {v[i, k]:.1f} < 前後 {local_window_s:g} 秒中位數 "
+                       f"{med[i, k]:.1f} × {local_ratio:g}）")
+            if why:
+                break
+        reasons.append(why)
+    return score, reasons, med
+
+
 def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.ndarray,
                   small: Sequence[np.ndarray] | None, *, window_s: float, abs_min: float, local_window_s: float,
                   local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
                   max_rounds: int = 60, med_cache: dict[int, float] | None = None,
-                  bisect_rounds: int = 8) -> Selection:
+                  bisect_rounds: int = 8, blur: Sequence[str] | None = None) -> Selection:
     """一台相機的挑影格（PLAN.md 第 5.8 節第 2 項的第 2–5 步）。輸入依時間排序。
 
     1. 小窗：依 t_s 切成 window_s 的小窗，每窗取清晰度（lap）最高的一張當候選。
@@ -248,17 +283,21 @@ def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.n
     4. 保留張數 > max_keep 時，小窗乘 grow 倍，從第 1 步重算；之後在最後兩個長度之間二分搜尋（grow_window，M6e）。
     med_cache：局部中位數的快取（同一組輸入重複呼叫時傳同一個 dict，M6d 的 select_frames_parts 用）；
     省略時每次呼叫各自一個（同 M6d 之前）。
+    blur（M9c）：每張已判定的模糊原因（"" = 不模糊；quad_scores 的結果）。給了時第 2 步改用它，lap 是分數；
+    省略時同 M9c 之前。
     """
     t = np.asarray(t_s, float)
     v = np.asarray(lap, float)
     n = len(t)
     if n and np.any(np.diff(t) < 0):
         raise ValueError("t_s 必須依時間排序")
+    if blur is not None and len(blur) != n:
+        raise ValueError("blur 的張數和 t_s 不同")
     cache: dict[int, float] = {} if med_cache is None else med_cache
 
     def run(w: float) -> Selection:
         return _select_once(t, v, small, w, abs_min=abs_min, local_window_s=local_window_s, local_ratio=local_ratio,
-                            dedupe_min_diff=dedupe_min_diff, med_cache=cache)
+                            dedupe_min_diff=dedupe_min_diff, med_cache=cache, blur=blur)
 
     sel, rounds = grow_window(run, lambda s: int(s.keep.sum()), window_s=window_s, max_keep=max_keep, grow=grow,
                               max_rounds=max_rounds, bisect_rounds=bisect_rounds)
@@ -272,8 +311,11 @@ def select_frames(t_s: Sequence[float] | np.ndarray, lap: Sequence[float] | np.n
 
 def _select_once(t: np.ndarray, v: np.ndarray, small: Sequence[np.ndarray] | None, w: float, *, abs_min: float,
                  local_window_s: float, local_ratio: float, dedupe_min_diff: float,
-                 med_cache: dict[int, float]) -> Selection:
-    """select_frames 的第 1–3 步（一個小窗長度算一次）；local_median、n_rounds 由呼叫端填。"""
+                 med_cache: dict[int, float], blur: Sequence[str] | None = None) -> Selection:
+    """select_frames 的第 1–3 步（一個小窗長度算一次）；local_median、n_rounds 由呼叫端填。
+
+    blur 給了時（M9c），第 2 步改用每張已判定的模糊原因。
+    """
     n = len(t)
     win = np.floor(t / w).astype(np.int64) if n else np.zeros(0, np.int64)
     reason = ["同一小窗有更清晰的影格"] * n
@@ -288,9 +330,16 @@ def _select_once(t: np.ndarray, v: np.ndarray, small: Sequence[np.ndarray] | Non
         cand.append(start + int(np.argmax(v[start:end])))
         start = end
     # 2. 局部清晰度
+    sharp: list[int] = []
+    if blur is not None:                                   # M9c：4 合 1 的模糊已逐格判定（quad_scores）
+        for i in cand:
+            if blur[i]:
+                reason[i] = blur[i]
+            else:
+                sharp.append(i)
+        cand = []
     need = [i for i in cand if i not in med_cache]
     med_cache.update(local_medians(t, v, need, local_window_s))
-    sharp: list[int] = []
     for i in cand:
         m = med_cache[i]
         if v[i] < abs_min:
@@ -324,23 +373,29 @@ SelectPart = tuple[Sequence[float] | np.ndarray, Sequence[float] | np.ndarray, S
 
 def select_frames_parts(parts: Sequence[SelectPart], *, window_s: float, abs_min: float, local_window_s: float,
                         local_ratio: float, dedupe_min_diff: float, max_keep: int, grow: float = 1.25,
-                        max_rounds: int = 60, bisect_rounds: int = 8) -> list[Selection]:
+                        max_rounds: int = 60, bisect_rounds: int = 8,
+                        blurs: Sequence[Sequence[str]] | None = None) -> list[Selection]:
     """一台相機分幾段錄影時的挑影格（M6d）：parts = 每段的 (t_s, lap, small)，各段的 t_s 各自依時間排序。
 
     第 1–3 步（小窗、局部清晰度、去重複）各段各自做、不跨段；第 4 步的上限 max_keep 以各段合計，
     超過時各段的小窗一起乘 grow 倍重算，再二分搜尋（grow_window，M6e；各段同一個小窗長度）。
     只有一段時 = [select_frames(...)]（完全相同）。
+    blurs（M9c）：每段的模糊原因（select_frames 的 blur）；省略時同 M9c 之前。
     """
     opts: dict[str, Any] = {"abs_min": abs_min, "local_window_s": local_window_s, "local_ratio": local_ratio,
                             "dedupe_min_diff": dedupe_min_diff}
+    bl: list[Sequence[str] | None] = list(blurs) if blurs is not None else [None] * len(parts)
+    if len(bl) != len(parts):
+        raise ValueError("blurs 的段數和 parts 不同")
     if len(parts) == 1:
         t, v, s = parts[0]
         return [select_frames(t, v, s, window_s=window_s, max_keep=max_keep, grow=grow, max_rounds=max_rounds,
-                              bisect_rounds=bisect_rounds, **opts)]
+                              bisect_rounds=bisect_rounds, blur=bl[0], **opts)]
     caches: list[dict[int, float]] = [{} for _ in parts]
 
     def run(w: float) -> list[Selection]:
-        return [select_frames(t, v, s, window_s=w, max_keep=len(t), max_rounds=1, med_cache=caches[k], **opts)
+        return [select_frames(t, v, s, window_s=w, max_keep=len(t), max_rounds=1, med_cache=caches[k], blur=bl[k],
+                              **opts)
                 for k, (t, v, s) in enumerate(parts)]
 
     sels, rounds = grow_window(run, lambda xs: sum(int(x.keep.sum()) for x in xs), window_s=window_s,

@@ -1,0 +1,43 @@
+# 場景：table_002（第一份 B0397 四鏡頭相機的錄影，2026-12-19，Pi 4 錄影 2 段：20261219_161721、20261219_162713）
+# 由 _template_tabletop.yaml 複製（2026-12-19，PLAN.md 第 5.25 節 M9c）。
+# 桌上：盒子、雨傘、張開的書、外套、耳機、ChArUco 標定板（CC400-30-22.5，同 configs/board.yaml）。
+# 走走停停繞桌子錄影（下排比上排晚約一幀，Pi PLAN 第 10.8 節）。只量盒子（尺寸待使用者提供，填入 measured.objects）。
+
+name: table_002
+type: object
+profile: object               # Pi 錄影時的設定檔（session.json 的 profile）
+rig_file: rig_history/rig_20261219.yaml   # M9c 決定 6：B0397 2026-12-19 16:07 的標定（14:10 那份作廢，RX0 被動到）
+description: 桌上的盒子、雨傘、張開的書、外套、耳機（B0397 錄影）
+
+align:
+  mode: charuco
+  origin: board_center
+
+# 先用自動裁切框；框會畫在 align_check.jpg、cleanup_check.jpg，請確認有包住所有物品（外套、雨傘可能比較大）。
+# 框太小（cleanup 的「裁切框邊界」警告）時改成手填方框，例：
+#   crop:
+#     min: [-0.60, -0.03, -0.60]
+#     max: [ 0.60,  0.40,  0.60]
+crop: auto
+
+measured:
+  object_dims_mm: null        # 多物體只量盒子：盒子量好後取消下面 objects 的註解、填入長寬高（mm）；object_dims_mm 維持 null
+  # objects:
+  #   - {name: 盒子, dims_mm: [長, 寬, 高]}
+
+params_override:
+  preprocess:
+    video:
+      max_per_cam: 500        # M9c 決定 4：4 格同一張 4 合 1，共 2,000 張（兩段合計；table_001 為 1,700 張）
+  sfm:
+    use_rig: false            # 錄影不用 rig（M9c 決定 1：下排比上排晚約一幀，相機移動時 4 格不是同一時刻）
+  train:                      # 錄影場景（同範本，PLAN.md 第 5.6 節決定 5）
+    max_minutes_warn_only: true
+    psnr_min: 25.0
+    steps_per_image: 200
+    max_steps_scaler: 20
+
+viewer:
+  camera_up: [0, 1, 0]
+  position: [0.70, 0.50, 0.70]
+  look_at: [0.0, 0.03, 0.0]

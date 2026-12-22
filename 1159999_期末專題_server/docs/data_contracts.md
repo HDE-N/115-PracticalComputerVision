@@ -562,3 +562,27 @@ profiles.<設定檔>:
   `--set scene.rig_file` 報錯（rig.yaml 在 --set 之前就讀了）。manifest.json 的 `config.sources.rig` 記實際讀的檔案。
   例：table_001 → `rig_history/rig_20261214.yaml`、box_001 → `rig_history/rig_20261202.yaml`（USB 的標定），
   `configs/rig.yaml` 放最新的 B0397 標定。
+
+## 24. B0397 錄影 session（M9c：ingest 的輸入）
+
+Pi 專案 P5d 的格式（`../1159999_期末專題_pi/PLAN.md` 第 10.15 節；Pi 端為準）。`session.json` 的版面欄位同第 22 節：
+
+```
+<session>/
+  session.json            mode: "video"、format_version: 2、camera: "B0397"、scene、session、profile、segment_s、
+                          clock（"sensor" | "monotonic"）、clock_check{frames, ok, reason, lag_ms_median, lag_ms_range}、
+                          t0_ns（按下開始的時間）、quad{…, frame_duration_us, expected_fps}、cameras[{id, name, tile, rect}]、
+                          controls（4 顆共用）、rig_state
+  session_summary.json、notes.txt：同 USB（cameras 的鍵是 "quad"）
+  seg_NNNN/
+    quad.mjpeg            4 合 1 JPEG 依序相接（Pi 的編碼器輸出，原始 bytes）
+    quad.csv              frame,t_ns,t_read_ns,offset,bytes（t_ns = 感光元件時間；第 1 段開頭可能有早於 t0_ns 的影格）
+    segment.json          cameras{"quad": {frames, fps, drops, drop_ratio, max_gap_ms, gap_from_prev_ms, queue_dropped,
+                          restarts, controls_mismatch, md_missing}}、temp_max_c、throttled_seen_hex、undervoltage_checks、events
+    SHA256SUMS
+```
+
+- 一個 4 合 1 串流：沒有「兩台」的時間差與重疊；4 格的時間都用該張 4 合 1 的 `t_ns`（PLAN.md 第 5.25 節決定 1）。
+- 下排（cam2、cam3）比上排晚約一幀（`quad.frame_duration_us`，Pi PLAN 第 10.8 節）；錄影不用 rig，只影響兩項只警告的檢查。
+- ingest 的 `manifest.csv`：每張影格 4 列（cam 0–3，同一個 offset / bytes），多一欄 `crop`；`segments.csv` 的 cam 是 `quad`。
+- preprocess：整張 4 合 1 一起挑，`images/cam<i>/<t_ms>.jpg` 4 格同名（docs/steps/preprocess.md 第 2 節「B0397」）。
