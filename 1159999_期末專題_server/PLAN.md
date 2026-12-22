@@ -3978,6 +3978,42 @@ M10c 拆成兩部分：**M10c-1**（本節：建立重建、排程後端、看�
 - 標定（第 I 節）：5 個場景的標定、錄影比對結果正確，只有 p5b_test 沒有標定紀錄而提醒。
 - 待使用者確認：第 2 項。
 
+### 5.28 每個資料集用自己的標定；教室改用 bilagrid_aa（2026-12-22，使用者同意：「可以，請你先做1、2」）
+
+**背景**
+- 使用者（2026-12-22）：「每個資料集，都有其對應的內外參，這點要注意」。已核對 box_001、table_001、table_002、room_001
+  每一步實際讀的 rig.yaml（SHA-256）和拍攝當時的標定一致。
+- 漏洞：ingest 只比對解析度、相機型號、4 格位置（USB 另比對焦）。B0397 重新標定後這些都不變，用錯標定不會被發現；
+  新建的場景 `rig_file: null`（= 最新的標定），之後重新標定，舊場景就會用到新的。
+- 設定組 `room`（MCMC）用在 room_001 時失敗（2026-12-22，run_20261221_235346）：約 9 萬步起幾乎 100% 的高斯不透明度低於門檻，
+  15 萬步時記憶體用完（45 GB）。換 `bilagrid_aa` 的短測試（3 萬步，run_20261222_050538）正常：62.7 萬顆、PSNR 28.34、記憶體 10 GB。
+
+**1. 標定**
+- 拍攝當時的標定時間在 `session.json` 的 `rig_state`（Pi 錄影時寫入）；場景的標定時間在 rig.yaml 設定檔的 `calibrated`。
+  共用的讀法放在 `core/rig.py`（`session_calibration`、`profile_calibration`；網頁的「建立」頁也改用它）。
+- ingest（照片、錄影）新增檢查「拍攝時的標定與場景相同」：**必要條件**，不同時流程停止，訊息說明改場景檔的 `rig_file`；
+  `require_calib_match: false` 時只警告（同其他標定比對）。
+- 沒有紀錄（照片 session、沒有標定時的錄影）：只在 log 提醒，checks.json 不加項目，所以 box_001 的 parity 不變。
+- 網頁新建場景：`rig_file` 直接寫明檔案，不再是 null。
+  - 這個場景在 `workspace/incoming/` 已有錄影時，依錄影記錄的時間在 `configs/rig.yaml`、`configs/rig_history/` 找同一份；
+    找不到、或錄影用了不同的標定時不建立，說明原因。
+  - 還沒有錄影時用目前的 `configs/rig.yaml`。
+  - 用到 `configs/rig.yaml` 時先在 `rig_history/` 留一份（已有相同內容的就用那一份），場景指到 `rig_history/`。
+- 不改：既有場景檔（p5b_test 沒有標定紀錄，是測試資料）、sfm 與 preprocess 的檢查。
+
+**2. 教室的訓練方法**
+- `room_001.yaml`、`_template_room.yaml` 的 `train_preset` 改成 `bilagrid_aa`；設定組 `room` 保留（table_001 的比較用過），註明不建議用在教室。
+- `bilagrid_aa` 沒有點數上限；網頁檔案超過 100 MB 時由 export 依重要度裁減（既有功能）。
+
+**驗收**
+1. 完整的單元測試、ruff、mypy。2. parity 不變（等 GPU 空閒）。3. `gs3d config check --all`。
+
+**驗收紀錄**（2026-12-22，使用者授權 Claude 執行）
+- 第 1 項通過：813 個單元測試（含新網站）、ruff、mypy（89 個檔案）；第 3 項通過。
+- 以實際的錄影唯讀檢查：table_001、table_002、room_001 共 10 段的標定都和場景相同；box_001、p5b_test 沒有紀錄，只提醒；
+  故意以 table_001 的標定檢查 table_002 的錄影時停止。
+- 第 2 項等 room_001 的訓練結束後執行。
+
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 
 | 步驟 | 原版 run | 數值 |

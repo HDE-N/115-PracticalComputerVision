@@ -562,6 +562,8 @@ profiles.<設定檔>:
   `--set scene.rig_file` 報錯（rig.yaml 在 --set 之前就讀了）。manifest.json 的 `config.sources.rig` 記實際讀的檔案。
   例：table_001 → `rig_history/rig_20261214.yaml`、box_001 → `rig_history/rig_20261202.yaml`（USB 的標定），
   `configs/rig.yaml` 放最新的 B0397 標定。
+  - 2026-12-22 起（PLAN.md 第 5.28 節）：網頁新建的場景一律寫明 `rig_file`；ingest 比對 `session.json` 的 `rig_state`
+    （拍攝當時的標定時間）和設定檔的 `calibrated`，不同時停止。手動複製範本時也請寫明，不要留 null。
 
 ## 24. B0397 錄影 session（M9c：ingest 的輸入）
 

@@ -83,8 +83,8 @@ def test_template_valid_after_rename(project: ProjectPaths, template: str, kind:
     assert cfg.model.scene is not None and cfg.model.scene.type == kind
     assert cfg.model.params.evaluate.table_y_m is None          # M6a：範本不覆寫，由板子厚度推得
     assert cfg.model.params.train.max_minutes_warn_only is True     # 兩個範本都是錄影場景的訓練設定
-    if kind == "room":                                              # M7c：教室範本選用設定組 room
-        assert cfg.model.scene.train_preset == "room" and cfg.model.pipeline.trainer.preset == "room"
+    if kind == "room":                                              # 2026-12-22 起教室範本不用 room（MCMC）
+        assert cfg.model.scene.train_preset == cfg.model.pipeline.trainer.preset == "bilagrid_aa"
     else:
         assert cfg.model.scene.train_preset is None
     with pytest.raises(ConfigError, match="必須等於檔名"):

@@ -18,10 +18,12 @@ cameras.<id>.cam_from_rig.R / t（公尺；本專題 rig 座標 = cam0）、imag
      M9b（2026-12-18）：select_rig_profile 加 camera、tiles（B0397 的設定檔要和 session 同型號、4 格位置相同；
        USB 的呼叫不傳，判斷與訊息不變）。4 台時 rig_config_entries、兩種外參檢查照原本的寫法逐台處理
        （cams[0] = cam0 為參考，Pi P5c 的 cam_from_rig 是每一顆和 cam0 那一對的外參，定義相同）
+     2026-12-22（PLAN.md 第 5.28 節）：session_calibration、profile_calibration（每個資料集用自己的標定）
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -33,6 +35,8 @@ from gs3d_pipeline.core.colmap_db import db_inlier_matches, db_keypoints, db_nam
 from gs3d_pipeline.core.colmap_model import Image, Model
 from gs3d_pipeline.core.geometry import R_to_qvec
 
+CALIBRATED_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?")
+
 
 # ---------------------------------------------------------------- 設定檔
 def _tiles(v: Any) -> dict[int, list[int]] | None:
@@ -43,6 +47,24 @@ def _tiles(v: Any) -> dict[int, list[int]] | None:
         return {int(k): [int(x) for x in p] for k, p in v.items()}
     except (TypeError, ValueError):
         return None
+
+
+def session_calibration(session: Mapping[str, Any]) -> str | None:
+    """拍攝當時用的標定時間；沒有紀錄時 None（照片 session、還沒標定時的錄影）。
+
+    Pi 錄影時寫在 session.json 的 rig_state，例：「已標定（2026-12-19T16:07:19.713）」、
+    「已標定，對焦一致（2026-12-14T13:52:53.589）」。
+    """
+    m = CALIBRATED_RE.search(str(session.get("rig_state") or ""))
+    return m.group(0) if m else None
+
+
+def profile_calibration(rig_cfg: Mapping[str, Any] | None, profile: str | None) -> str | None:
+    """rig.yaml 設定檔的標定時間（calibrated）；沒有這個設定檔或沒有相機時 None。"""
+    prof = ((rig_cfg or {}).get("profiles") or {}).get(profile) if profile else None
+    if not prof or not prof.get("cameras") or not prof.get("calibrated"):
+        return None
+    return str(prof["calibrated"]).replace(" ", "T")         # yaml 沒有加引號時會讀成 datetime
 
 
 def select_rig_profile(rig_cfg: Mapping[str, Any] | None, profile: str | None, cams: Sequence[int],

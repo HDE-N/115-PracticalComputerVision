@@ -19,7 +19,7 @@ measured:
   object_dims_mm: null        # 教室不量物體
   room_dims_m: null           # 房間的 [長, 寬, 高]（公尺）：沒有量（使用者 2026-12-20）；之後量到再填入、重跑 evaluate
 
-train_preset: room            # MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒（M7c）
+train_preset: bilagrid_aa     # 雙邊網格 + 抗鋸齒；原本的 room（MCMC）2026-12-22 訓練失敗：高斯幾乎全部變透明、記憶體不足（PLAN.md 第 5.28 節）
 
 params_override:
   preprocess:

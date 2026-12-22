@@ -7,7 +7,8 @@
 name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
 type: object                  # object（物體）| room（教室）| outdoor（建築外觀）
 profile: object               # 對焦設定檔：rig.yaml 的 profiles（內參要在同一解析度、同一對焦值下標定）
-rig_file: null                # null = configs/rig.yaml（最新的標定）；舊場景指定 configs/ 底下的舊檔，例：rig_history/rig_20261214.yaml
+rig_file: null                # 錄影當時的標定檔（configs/ 底下），例：rig_history/rig_20261219.yaml。手動複製本檔時請寫明，網頁新建時會自動填
+                              # null = configs/rig.yaml（最新的標定）：之後重新標定時，這個場景會用錯標定，ingest 會停止
 description: 桌上的物體
 
 align:                        # 尺度與座標對齊

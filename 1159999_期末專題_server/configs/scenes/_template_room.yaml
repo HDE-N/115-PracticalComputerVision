@@ -5,14 +5,15 @@
 # 以 _ 開頭的檔案是範本：gs3d config check --all 不會檢查它（name 還沒改，直接載入會報錯）。
 #
 # 教室專用的處理分階段加入（PLAN.md 第 5.12 節），完成前用物品場景的做法：
-#   M7b 教室的自動裁切框（稀疏點百分位）；M7c 訓練設定組 room（train_preset）；M7d 房間尺寸、平面圖；M7e 網頁走動模式。
+#   M7b 教室的自動裁切框（稀疏點百分位）；M7c 訓練設定組（train_preset）；M7d 房間尺寸、平面圖；M7e 網頁走動模式。
 #   M7d 起 evaluate 量房間的長寬高，並輸出平面圖 floorplan.png 與可走範圍 walkable.json（docs/steps/evaluate.md）。
 
 name: CHANGE_ME               # 必須與檔名相同（不含 .yaml）
 type: room                    # object（物體）| room（教室）| outdoor（建築外觀）；room 時 sfm 依時間配對（M6b）
 profile: room                 # 對焦設定檔：rig.yaml 的 profiles.room（Pi 上以 room 設定檔標定，見 README「教室」）
                               # rig.yaml 沒有 room 時 sfm 讓 COLMAP 自行估計內參（log 會說明）
-rig_file: null                # null = configs/rig.yaml（最新的標定）；舊場景指定 configs/ 底下的舊檔，例：rig_history/rig_20261214.yaml
+rig_file: null                # 錄影當時的標定檔（configs/ 底下），例：rig_history/rig_20261219.yaml。手動複製本檔時請寫明，網頁新建時會自動填
+                              # null = configs/rig.yaml（最新的標定）：之後重新標定時，這個場景會用錯標定，ingest 會停止
 description: 教室（錄影）
 
 align:                        # 尺度與座標對齊：ChArUco 板平放在地板，y = 0 是板面，地板 = −板厚（board.yaml 的 thickness_mm）
@@ -30,7 +31,7 @@ measured:
   object_dims_mm: null        # 教室不量物體
   room_dims_m: null           # 房間的 [長, 寬, 高]（公尺，雷射測距儀或捲尺量；M7d）；evaluate 列出誤差，不當門檻
 
-train_preset: room            # 訓練設定組（M7c）：pipeline.yaml trainer.presets 的 room（MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒）；
+train_preset: bilagrid_aa     # 訓練設定組（M7c）：雙邊網格 + 抗鋸齒；2026-12-22 起不用 room（MCMC，room_001 訓練失敗，PLAN.md 第 5.28 節）
                               # 省略 = pipeline.yaml 的 trainer.preset；--set pipeline.trainer.preset=… 優先於這裡
 
 params_override:              # 覆寫 params.yaml（只寫和預設不同的項目）

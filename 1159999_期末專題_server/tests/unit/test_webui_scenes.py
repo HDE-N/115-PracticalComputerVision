@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 import yaml
 
-from conftest import SCENE
+from conftest import RIG, SCENE
 from gs3d_pipeline.config.loader import list_scenes, load_config, scene_path
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.paths import ProjectPaths
@@ -60,8 +60,9 @@ def test_new_scene_tabletop(project: ProjectPaths) -> None:
     assert data["description"] == "桌上的書" and data["profile"] == "object" and data["type"] == "object"
     assert data["crop"] == {"min": [-0.3, -0.01, -0.3], "max": [0.3, 0.3, 0.3]}
     assert data["measured"] == {"object_dims_mm": [210.0, 140.0, 105.0]}
-    assert {k: v for k, v in data.items() if k not in ("name", "description", "crop", "measured")} == \
-        {k: v for k, v in tpl.items() if k not in ("name", "description", "crop", "measured")}
+    assert data["rig_file"] == "rig_history/rig_20260101.yaml"                       # 標定檔寫明，不是 null
+    changed = ("name", "description", "crop", "measured", "rig_file")
+    assert {k: v for k, v in data.items() if k not in changed} == {k: v for k, v in tpl.items() if k not in changed}
     assert "desk_002" in list_scenes(project)
     load_config(project, "desk_002")                                                 # 同 gs3d config check
 
@@ -76,6 +77,53 @@ def test_new_scene_room_defaults(project: ProjectPaths) -> None:
     SC.new_scene(project, {"template": "tabletop", "name": "desk_auto", "crop": "auto"}, today=TODAY)
     data = yaml.safe_load(text_of(project, "desk_auto"))
     assert data["crop"] == "auto" and data["description"] == "桌上的物體"
+
+
+def _calibrate(project: ProjectPaths, path: str, when: str) -> None:
+    p = project.config_dir / path
+    p.parent.mkdir(exist_ok=True)
+    profile = {**RIG["profiles"]["object"], "calibrated": when}
+    p.write_text(yaml.safe_dump({"profiles": {"object": profile}}), encoding="utf-8")
+
+
+def _record(project: ProjectPaths, scene: str, session: str, when: str | None) -> None:
+    d = project.workspace / "incoming" / scene / session
+    d.mkdir(parents=True)
+    state = f"已標定（{when}）" if when else None
+    (d / "session.json").write_text(json.dumps({"scene": scene, "rig_state": state}), encoding="utf-8")
+
+
+def _new(project: ProjectPaths, name: str) -> Any:
+    SC.new_scene(project, {"template": "tabletop", "name": name}, today=TODAY)
+    return yaml.safe_load(text_of(project, name))["rig_file"]
+
+
+def test_new_scene_pins_calibration(project: ProjectPaths) -> None:
+    """之後重新標定，先建立的場景不受影響（PLAN.md 第 5.28 節）。"""
+    history = project.config_dir / "rig_history"
+    first = (project.config_dir / "rig.yaml").read_text(encoding="utf-8")
+    assert _new(project, "a") == _new(project, "b") == "rig_history/rig_20260101.yaml"        # 只留一份
+    assert (history / "rig_20260101.yaml").read_text(encoding="utf-8") == first
+    _calibrate(project, "rig.yaml", "2026-01-01T09:30:00")                                    # 同一天又標定一次
+    assert _new(project, "c") == "rig_history/rig_20260101_093000.yaml"
+    assert load_config(project, "a").data["rig"]["profiles"]["object"]["calibrated"] == "2026-01-01T00:00:00"
+    (project.config_dir / "rig.yaml").unlink()
+    assert _new(project, "d") is None                                                         # 還沒有標定
+
+
+def test_new_scene_uses_calibration_of_its_recording(project: ProjectPaths) -> None:
+    _calibrate(project, "rig_history/old.yaml", "2025-12-01T08:00:00.5")
+    _record(project, "old", "s1", "2025-12-01T08:00:00.5")
+    _record(project, "old", "s2", None)
+    assert _new(project, "old") == "rig_history/old.yaml"                                     # 不是最新的 rig.yaml
+    _record(project, "lost", "s1", "2025-11-01T08:00:00")
+    with pytest.raises(SC.SceneFileError, match="伺服器上沒有這一份"):
+        _new(project, "lost")
+    _record(project, "mixed", "s1", "2025-12-01T08:00:00.5")
+    _record(project, "mixed", "s2", "2026-01-01T00:00:00")
+    with pytest.raises(SC.SceneFileError, match="不同的標定"):
+        _new(project, "mixed")
+    assert not {"lost", "mixed"} & set(list_scenes(project))
 
 
 @pytest.mark.parametrize(("body", "msg"), [

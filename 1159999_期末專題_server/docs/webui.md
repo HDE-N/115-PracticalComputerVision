@@ -118,6 +118,8 @@ ssh -L 8090:localhost:8090 <帳號>@<伺服器>
 **新建場景**（`#/scene-new`，M8c 決定 5）：
 - 範本：物品（`_template_tabletop.yaml`）或教室（`_template_room.yaml`）；
 - 只填：名稱、說明、設定檔、裁切框（auto 或手填 min / max）、物品尺寸（mm，可留空）；
+- 標定檔（`rig_file`）自動寫明（2026-12-22，PLAN.md 第 5.28 節）：伺服器上已有這個場景的錄影時，用錄影當時的那一份；
+  還沒有時用目前的 `configs/rig.yaml`，並在 `configs/rig_history/` 留一份。找不到錄影當時的標定、或各段的標定不同時不建立；
 - 其他內容與註解照範本；檔頭寫明由網頁從哪個範本建立；
 - 存檔前用 `gs3d config check` 同樣的驗證，不合法不寫檔。
 

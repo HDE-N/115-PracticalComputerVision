@@ -120,7 +120,8 @@ trainer:                               # train 3DGS 訓練（gsplat examples/sim
                                        # cleanup / export / sweep / 網頁都要用同一模式渲染
       args: ["--use-bilateral-grid", "--antialiased"]
     room:                              # 教室（M7c，PLAN.md 第 5.20 節）：mcmc 上限 300 萬（≈ 96 MB，網頁不用裁減）+ 雙邊網格 + 抗鋸齒；
-                                       # 教室範本以場景檔的 train_preset: room 選用
+                                       # 不建議使用：room_001（3,846 張）約 9 萬步起高斯幾乎全部變透明、記憶體不足（2026-12-22，
+                                       # PLAN.md 第 5.28 節）；教室範本改用 bilagrid_aa，這一組只留著對照
       strategy: mcmc
       args: ["--strategy.cap-max", "3000000", "--use-bilateral-grid", "--antialiased"]
 

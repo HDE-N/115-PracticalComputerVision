@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ import yaml
 from gs3d_pipeline.adapters.gsplat import auto_steps_scaler, preset_scaler
 from gs3d_pipeline.adapters.pi import incoming_dir
 from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
+from gs3d_pipeline.core.rig import profile_calibration, session_calibration
 from gs3d_pipeline.pipeline.catalog import get_path
 from gs3d_pipeline.pipeline.datasets import SUMMARY_NAME, ingested_sessions
 from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, STEPS_BY_NAME, step_dir
@@ -56,7 +56,6 @@ PRESET_TEXT = {
     "mcmc": "固定模型點數上限（300 萬），不校正顏色。",
 }
 NAME_MAX = 60
-CALIBRATED_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?")
 
 
 class RebuildError(JB.JobError):
@@ -145,22 +144,8 @@ def scene_calibration(cfg: LoadedConfig) -> dict[str, Any]:
     prof = _dict(profiles.get(profile)) if profile else {}
     has = bool(prof.get("cameras"))
     return {"file": src.path if src else None, "sha256": src.sha256 if src else None, "profile": profile,
-            "calibrated": _time_text(prof.get("calibrated")) if has else None,
+            "calibrated": profile_calibration(cfg.data.get("rig"), profile),
             "camera": prof.get("camera") if has else None, "n_cameras": len(prof["cameras"]) if has else 0}
-
-
-def _time_text(v: Any) -> str | None:
-    """標定時間：yaml 沒有加引號時會讀成 datetime，統一成 2026-12-19T16:07:19.713。"""
-    return str(v).replace(" ", "T") if v else None
-
-
-def session_calibration(info: Mapping[str, Any]) -> str | None:
-    """拍攝當時的標定時間；沒有紀錄時 None。
-
-    Pi 寫在 session.json 的 rig_state，例：「已標定（2026-12-19T16:07:19.713）」。
-    """
-    m = CALIBRATED_RE.search(str(info.get("rig_state") or ""))
-    return m.group(0) if m else None
 
 
 def _check_calibration(sessions: Sequence[Mapping[str, Any]], names: Sequence[str],

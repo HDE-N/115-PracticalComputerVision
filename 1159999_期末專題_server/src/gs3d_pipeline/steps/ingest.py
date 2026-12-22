@@ -58,6 +58,7 @@ from gs3d_pipeline.runtime.io import read_json, save_csv
 from gs3d_pipeline.steps._import import (
     calib_checks,
     calib_profile,
+    calib_time_check,
     cam_calib,
     do_import,
     load_session,
@@ -415,6 +416,7 @@ def run_photo(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
                   f"{skew_ok_ratio:.1%}（最大 {max(skews) if skews else '-'} ms）")
     calib_checks(ctx, P, prof, profile, cfg.scene.profile, want_wh, None if layout else G["focus_mismatch"],
                  no_calib=no_calib)
+    calib_time_check(ctx, P, session, profile)
     ctx.check("Pi 標記待重拍的組（S7 會剔除）", not retakes,
               f"{len(retakes)} 組" + (f"：{retakes[:5]}" if retakes else ""), warn_only=True)
     ctx.check("電壓 / 降頻旗標", not throttled_g, f"{len(throttled_g)} 組", warn_only=True)

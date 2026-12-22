@@ -3,6 +3,7 @@
 - 新建（M8c 決定 5）：從範本的文字改出新檔，只替換 name、description、profile、crop、measured.object_dims_mm
   這幾個鍵的那一行（crop 是整個區塊），其他內容與註解照範本；檔頭寫明由網頁建立。
   替換後再讀回比對，確認改到的是對的鍵（範本格式改了時停止，不寫出錯的檔案）。
+  rig_file 寫明這個場景的標定檔（PLAN.md 第 5.28 節）：之後 configs/rig.yaml 換成新的標定時，舊場景不受影響。
 - 修改：整個 YAML 文字（保留註解）；驗證、比對 SHA-256、備份（M8c 決定 6）後原子寫入。
 - 驗證一律用 config/loader.load_config（同 `gs3d config check --scene`），以 scene_text 驗證還沒存檔的內容。
 - 不能存：box_001（M8c 決定 7）；這個場景有排隊或執行中的網頁工作，或有執行中的 run / 流程；name 改了。
@@ -14,7 +15,8 @@
      PyYAML safe_load（判斷名稱要不要加引號）
   ② 本專題既有模組：config/loader（load_config、parse_yaml_text、list_scenes、scene_path）、
      adapters/pi（場景名稱規則，同 Pi）、runtime/run（執行中的 run）、pipeline/record（執行中的流程）、webui/jobs
-  ③ 自行撰寫（M8c，2026-12-16；刪除：第 5.17 節，同日）
+     core/rig（標定時間；2026-12-22）
+  ③ 自行撰寫（M8c，2026-12-16；刪除：第 5.17 節，同日）；2026-12-22：calibration_file（第 5.28 節）
 """
 
 from __future__ import annotations
@@ -31,20 +33,23 @@ from typing import Any
 
 import yaml
 
-from gs3d_pipeline.adapters.pi import SCENE_RE
+from gs3d_pipeline.adapters.pi import SCENE_RE, incoming_dir
 from gs3d_pipeline.config.loader import list_scenes, load_config, parse_yaml_text, scene_path
+from gs3d_pipeline.core.rig import profile_calibration, session_calibration
 from gs3d_pipeline.pipeline.record import list_pipelines, read_pipeline
 from gs3d_pipeline.runtime.errors import ConfigError, Gs3dError
 from gs3d_pipeline.runtime.io import write_text_atomic
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import list_runs
 from gs3d_pipeline.webui import jobs as JB
+from gs3d_pipeline.webui.readers import read_json_safe
 
 TEMPLATES = {"tabletop": "_template_tabletop.yaml", "room": "_template_room.yaml"}
 READONLY_SCENES = {"box_001": "box_001 是 parity 測試的基準，網頁上唯讀（M8c 決定 7）"}
 PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DESCRIPTION_MAX = 200
 TEMPLATE_HEADER = "# 場景範本："
+RIG_HISTORY = "rig_history"             # configs/ 底下放各次標定的資料夾
 
 
 class SceneFileError(Exception):
@@ -311,8 +316,68 @@ def build_scene_text(template_text: str, template_file: str, body: Mapping[str, 
     return text, expect
 
 
+# ---------------------------------------------------------------- 標定檔（PLAN.md 第 5.28 節）
+def _calibrations(path: Path) -> set[str]:
+    """一份 rig.yaml 裡各設定檔的標定時間；讀不到時為空。"""
+    try:
+        rig = parse_yaml_text(path.read_text(encoding="utf-8"), path.name)
+    except (OSError, ConfigError):
+        return set()
+    profiles = rig.get("profiles")
+    names = profiles if isinstance(profiles, Mapping) else {}
+    return {t for t in (profile_calibration(rig, str(n)) for n in names) if t}
+
+
+def _keep_in_history(paths: ProjectPaths, rig: Path) -> Path:
+    """configs/rig.yaml 之後會換成新的標定：在 rig_history/ 留一份給這個場景用（已有相同內容的就用那一份）。"""
+    history = paths.config_dir / RIG_HISTORY
+    text = rig.read_text(encoding="utf-8")
+    for p in sorted(history.glob("*.yaml")) if history.is_dir() else []:
+        if p.read_text(encoding="utf-8") == text:
+            return p
+    stamp = re.sub(r"\D", "", max(_calibrations(rig)))              # 2026-12-19T16:07:19.713 → 20261219160719713
+    dst = history / f"rig_{stamp[:8]}.yaml"
+    if dst.exists():                                                # 同一天標定過兩次：檔名加上時間
+        dst = history / f"rig_{stamp[:8]}_{stamp[8:]}.yaml"
+    history.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(dst, text)
+    return dst
+
+
+def calibration_file(paths: ProjectPaths, scene: str) -> str | None:
+    """新場景的 rig_file（configs/ 底下的相對路徑）；伺服器上沒有任何標定時 None。
+
+    伺服器上已經有這個場景的錄影時，用錄影記錄的那一份標定；還沒有時用目前的 configs/rig.yaml。
+    """
+    shot: set[str] = set()
+    for s in JB.incoming_sessions(paths, scene):
+        info = read_json_safe(incoming_dir(paths, scene) / s / "session.json")
+        t = session_calibration(info) if isinstance(info, dict) else None
+        if t:
+            shot.add(t)
+    if len(shot) > 1:
+        raise SceneFileError(f"這個場景的錄影用了不同的標定（{'、'.join(sorted(shot))}）："
+                             "內外參不同的錄影不能一起重建，請分成不同的場景")
+    current = paths.config_dir / "rig.yaml"
+    if not shot:
+        found = current if current.is_file() and _calibrations(current) else None
+    else:
+        want = next(iter(shot))
+        history = paths.config_dir / RIG_HISTORY
+        files = [current, *(sorted(history.glob("*.yaml")) if history.is_dir() else [])]
+        found = next((p for p in files if p.is_file() and want in _calibrations(p)), None)
+        if found is None:
+            raise SceneFileError(f"錄影是用 {want} 的標定拍的，但伺服器上沒有這一份："
+                                 f"請先把 Pi 的 rig.yaml 放進 configs/{RIG_HISTORY}/")
+    if found is None:
+        return None
+    if found == current:
+        found = _keep_in_history(paths, current)
+    return found.relative_to(paths.config_dir).as_posix()
+
+
 def new_scene(paths: ProjectPaths, body: Mapping[str, Any], today: str | None = None) -> dict[str, Any]:
-    """POST /api/scene-new：由範本建立 configs/scenes/<name>.yaml。"""
+    """POST /api/scene-new：由範本建立 configs/scenes/<name>.yaml；rig_file 寫明標定檔（calibration_file）。"""
     tpl = body.get("template")
     if tpl not in TEMPLATES:
         raise SceneFileError(f"範本要是 {'、'.join(TEMPLATES)}")
@@ -326,12 +391,15 @@ def new_scene(paths: ProjectPaths, body: Mapping[str, Any], today: str | None = 
     text, _ = build_scene_text(tpath.read_text(encoding="utf-8"), tfile, body,
                                today or datetime.now().strftime("%Y-%m-%d"))
     scene = str(name)
-    error = validate_text(paths, scene, text)
-    if error:
-        raise SceneFileError(error)
     path = scene_path(paths, scene)
     if path.exists():
         raise SceneFileError(f"場景 {scene} 已經存在")
+    rig = calibration_file(paths, scene)
+    if rig is not None:
+        text = _set_scalar(text, "rig_file", rig)
+    error = validate_text(paths, scene, text)
+    if error:
+        raise SceneFileError(error)
     write_text_atomic(path, text)
     return {"scene": scene, "path": paths.rel(path)}
 

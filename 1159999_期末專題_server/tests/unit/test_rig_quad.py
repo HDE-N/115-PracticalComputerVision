@@ -5,6 +5,7 @@
 - core/rig.py：select_rig_profile 的 camera / tiles、rig_config_entries 4 個 sensor、兩種外參一致性檢查逐對。
 - steps/align.py：quad_baselines（3 對的間距、缺一對實測值、baseline_err_pct 取最大、沒有 cam0）。
 - config/loader.py：場景檔的 rig_file（讀指定的檔、超出 configs/、檔案不存在、--set 報錯）。
+- steps/_import.py：calib_time_check（拍攝時的標定要和場景的相同；2026-12-22，PLAN.md 第 5.28 節）。
 
 程式來源：
   ① pytest；NumPy；Python 標準函式庫 sqlite3、logging
@@ -16,7 +17,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -30,13 +33,16 @@ from gs3d_pipeline.core.colmap_model import Camera, Image, Model
 from gs3d_pipeline.core.geometry import R_to_qvec
 from gs3d_pipeline.core.rig import (
     model_rig_check,
+    profile_calibration,
     rig_config_entries,
     rot_angle_deg,
     select_rig_profile,
+    session_calibration,
     two_view_rig_check,
 )
 from gs3d_pipeline.runtime.errors import ConfigError
 from gs3d_pipeline.runtime.paths import ProjectPaths
+from gs3d_pipeline.steps._import import calib_time_check
 from gs3d_pipeline.steps.align import quad_baselines
 
 K = np.array([[500.0, 0, 320.0], [0, 500.0, 240.0], [0, 0, 1.0]])
@@ -233,6 +239,60 @@ def test_quad_baselines_without_cam0_or_measurements() -> None:
     assert stats == {} and ctx.checks == {}
     quad_baselines(ctx, 2.0, C, pairs, ["cam0", "cam1"], {1: None}, stats)  # type: ignore[arg-type]
     assert set(stats) == {"baselines"} and ctx.checks == {}                          # 沒有實測值：不比較、不寫誤差
+
+
+# ---------------------------------------------------------------- 每個資料集用自己的標定（PLAN.md 第 5.28 節）
+T1, T2 = "2026-12-19T14:10:00.5", "2026-12-19T16:07:19.713"
+
+
+class _IngestCtx(_Ctx):
+    """calib_time_check 用到的 ctx：設定、場景名稱、提醒。"""
+
+    scene = SCENE
+
+    def __init__(self, calibrated: Any) -> None:
+        super().__init__()
+        self.warnings: list[str] = []
+        self.config = {"rig": {"profiles": {"object": {"cameras": {0: {}}, "calibrated": calibrated}}}}
+
+    def check(self, name: str, ok: bool, detail: str = "", warn_only: bool = False, required: bool = False) -> bool:
+        self.checks[name] = {"ok": ok, "detail": detail, "warn_only": warn_only, "required": required}
+        return ok
+
+    def warn(self, message: str) -> None:
+        self.warnings.append(message)
+
+
+def test_calibration_times() -> None:
+    assert session_calibration({"rig_state": f"已標定（{T2}）"}) == T2
+    assert session_calibration({"rig_state": f"已標定，對焦一致（{T1}）"}) == T1                # USB 的寫法
+    assert session_calibration({"rig_state": None}) is session_calibration({}) is None
+    rig = {"profiles": {"object": {"cameras": {0: {}}, "calibrated": datetime(2026, 12, 19, 16, 7, 19)},
+                        "room": {"calibrated": T1}}}
+    assert profile_calibration(rig, "object") == "2026-12-19T16:07:19"          # yaml 讀成 datetime 時
+    assert profile_calibration(rig, "room") is None                             # 沒有相機 = 沒有標定
+    assert profile_calibration(rig, "nope") is profile_calibration(None, "object") is None
+
+
+@pytest.mark.parametrize(("strict", "shot", "expect"), [
+    (True, T2, (True, False, True)), (True, T1, (False, False, True)), (False, T1, (False, True, False))])
+def test_ingest_checks_calibration_time(strict: bool, shot: str, expect: tuple[bool, bool, bool]) -> None:
+    ctx: Any = _IngestCtx(T2)
+    P: Any = SimpleNamespace(require_calib_match=strict)
+    calib_time_check(ctx, P, {"rig_state": f"已標定（{shot}）"}, "object")
+    c = ctx.checks["拍攝時的標定與場景相同"]
+    assert (c["ok"], c["warn_only"], c["required"]) == expect and ctx.warnings == []
+    assert ("rig_file" in c["detail"]) is (shot != T2)
+
+
+def test_ingest_without_calibration_record() -> None:
+    """照片 session 沒有紀錄：只提醒，不加檢查項目（box_001 的 checks.json 和原版相同）。"""
+    ctx: Any = _IngestCtx(T2)
+    P: Any = SimpleNamespace(require_calib_match=True)
+    calib_time_check(ctx, P, {"rig_state": None}, "object")
+    assert ctx.checks == {} and len(ctx.warnings) == 1
+    calib_time_check(ctx, P, {"rig_state": f"已標定（{T1}）"}, "room")   # 沒有這個設定檔的標定：不重複檢查
+    assert ctx.checks == {} and len(ctx.warnings) == 1
 
 
 # ---------------------------------------------------------------- 場景檔的 rig_file

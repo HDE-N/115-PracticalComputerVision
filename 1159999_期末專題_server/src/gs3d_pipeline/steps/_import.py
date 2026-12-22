@@ -5,7 +5,8 @@
 - load_session(ctx, args)：來源資料夾與 session.json（場景、模式檢查）
 - plan_import(...)：每個檔案「新增 / 已存在 / session 層級 json 更新」；同名但內容不同 → 整批停止
 - do_import(...)：硬連結（失敗時複製）並驗證；session 層級 json 的舊版移到 _history/
-- calib_profile、cam_calib：rig.yaml 的標定設定檔；calib_checks：解析度、對焦、設定檔與標定的比對
+- calib_profile、cam_calib：rig.yaml 的標定設定檔；calib_checks：解析度、對焦、設定檔與標定的比對；
+  calib_time_check：拍攝當時的標定和場景的是不是同一份
 
 程式來源：
   ① Python 標準函式庫 os.link（硬連結）、shutil.copy2（複製）、shutil.disk_usage（剩餘空間）
@@ -13,7 +14,8 @@
      core/capture.py（HISTORY_DIR、SUMS_NAME、sha256_file）；runtime（StepContext、read_json）
   ③ 自行撰寫：M6a（2026-12-13）從 steps/ingest.py 拆出成函式，讓錄影模式共用（行為不變）；
      load_session 接受 mode: video；
-     M9a（2026-12-18）：calib_checks 可以不做對焦的檢查（B0397）、可以指定沒有標定時的說明
+     M9a（2026-12-18）：calib_checks 可以不做對焦的檢查（B0397）、可以指定沒有標定時的說明；
+     2026-12-22（PLAN.md 第 5.28 節）：calib_time_check（拍攝時的標定要和場景的相同）
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Any
 
 from gs3d_pipeline.config.schema import IngestParams
 from gs3d_pipeline.core.capture import HISTORY_DIR, SUMS_NAME, sha256_file
+from gs3d_pipeline.core.rig import profile_calibration, session_calibration
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json
@@ -77,6 +80,26 @@ def calib_checks(ctx: StepContext, P: IngestParams, prof: Mapping[str, Any] | No
                   warn_only=True)
     ctx.check("session 設定檔 = 場景設定檔", profile == scene_profile,
               f"session {profile!r}、configs/scenes/{ctx.scene}.yaml {scene_profile!r}", warn_only=not strict)
+
+
+def calib_time_check(ctx: StepContext, P: IngestParams, session: Mapping[str, Any], profile: str | None) -> None:
+    """拍攝當時的標定（session.json 的 rig_state）要和場景的標定（rig.yaml）是同一份（PLAN.md 第 5.28 節）。
+
+    重新標定後解析度、相機型號、4 格位置都不變，calib_checks 看不出來；內外參不同時相機位置會算錯，所以是必要條件。
+    沒有紀錄（照片、還沒標定時的錄影）時只提醒、不加檢查項目（box_001 的 checks.json 和原版相同）。
+    """
+    shot, used = session_calibration(session), profile_calibration(ctx.config.get("rig"), profile)
+    if shot is None:
+        if used is not None:
+            ctx.warn(f"session 沒有記錄拍攝當時的標定，使用 {used} 的標定；拍攝後相機移動過或重新對焦時，結果會不準")
+        return
+    if used is None:                                         # rig.yaml 沒有這個設定檔：calib_checks 已經說明
+        return
+    strict = P.require_calib_match
+    ctx.check("拍攝時的標定與場景相同", shot == used,
+              f"拍攝時 {shot}、場景 {used}"
+              + ("" if shot == used else f"；請在 configs/scenes/{ctx.scene}.yaml 的 rig_file 指定拍攝當時的標定檔"),
+              warn_only=not strict, required=strict)
 
 
 def load_session(ctx: StepContext, args: argparse.Namespace) -> tuple[Path, dict[str, Any], str]:

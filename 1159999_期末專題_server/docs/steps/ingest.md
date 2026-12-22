@@ -61,12 +61,20 @@ stats.json 的鍵：
 | 與 Pi 端 SHA256SUMS 比對（有檔案時） | 不符 0、缺少 0 | |
 | 時間差 ≤ `max_skew_ms` 的組比例 | ≥ `min_skew_ok_ratio` | |
 | 解析度與標定相同、對焦讀回與標定相同 | 相同 | `require_calib_match: false` 時 |
+| 拍攝時的標定與場景相同（session 有記錄標定時才有這一項，見下面） | 標定時間相同 | `require_calib_match: false` 時 |
 | 設定檔已標定 | — | 是（沒有標定時） |
 | session 設定檔 = 場景設定檔 | 相同 | `require_calib_match: false` 時 |
 | Pi 標記待重拍的組、電壓 / 降頻旗標、完全相同的影像、session_summary.json、data/raw 中有來源沒有的檔案 | — | 是 |
 
 必要條件（M6e，checks.json 的 `"required": true`；`gs3d pipeline run` 只在這些未過時停止，其他只警告，
-docs/pipeline.md 第 2 節）：有影像組、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對。
+docs/pipeline.md 第 2 節）：有影像組、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對、
+拍攝時的標定與場景相同。
+
+**每個資料集用自己的標定**（2026-12-22，PLAN.md 第 5.28 節；照片、錄影都檢查）：
+- 拍攝當時的標定時間在 `session.json` 的 `rig_state`，場景的標定時間在 rig.yaml 設定檔的 `calibrated`；兩者要相同。
+  重新標定後解析度、相機型號、4 格位置都不變，只有這一項看得出來。
+- 不同時流程停止：在場景檔的 `rig_file` 指定拍攝當時的那一份（`configs/rig_history/`），再重跑 ingest。
+- 沒有記錄標定的 session（照片、還沒標定時的錄影）只在 log 提醒，checks.json 沒有這一項。
 
 JPEG 結構：這批 UVC 相機的影像在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常；EOI 之後有非 0 資料才算損壞。
 
@@ -166,7 +174,9 @@ stats.json 的鍵：
 | 解析度與標定相同、對焦讀回（`session.json` 的 `controls`）與標定相同、session 設定檔 = 場景設定檔 | 相同 | `require_calib_match: false` 時 |
 | 每個片段都正常結束、索引超過檔案長度而不用的影格、片段之間的空檔、時鐘是 V4L2 緩衝時間、電壓 / 降頻旗標、session_summary.json、data/raw 中有來源沒有的檔案 | — | 是 |
 
-必要條件（M6e）：有錄影片段、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對（各片段）。
+另有「拍攝時的標定與場景相同」（2026-12-22，同照片模式的說明）。
+
+必要條件（M6e）：有錄影片段、影像檔案完整、匯入後 SHA-256 / 硬連結驗證、與 Pi 端 SHA256SUMS 比對（各片段）、拍攝時的標定與場景相同。
 
 ### B0397 四鏡頭相機（M9c，2026-12-19；PLAN.md 第 5.25 節）
 

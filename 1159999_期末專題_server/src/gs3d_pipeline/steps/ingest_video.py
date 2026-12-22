@@ -60,7 +60,14 @@ from gs3d_pipeline.core.video import FrameIndex, gap_stats, overlap_ratio, read_
 from gs3d_pipeline.runtime.context import StepContext
 from gs3d_pipeline.runtime.errors import InputError
 from gs3d_pipeline.runtime.io import read_json, save_csv
-from gs3d_pipeline.steps._import import calib_checks, calib_profile, cam_calib, do_import, plan_import
+from gs3d_pipeline.steps._import import (
+    calib_checks,
+    calib_profile,
+    calib_time_check,
+    cam_calib,
+    do_import,
+    plan_import,
+)
 
 VIDEO_MANIFEST_FIELDS = ["segment", "cam", "frame", "t_ns", "t_s", "offset", "bytes", "pad_bytes", "status", "reason",
                          "width", "height"]
@@ -470,6 +477,7 @@ def run_video(ctx: StepContext, cfg: Gs3dConfig, src: Path, session: Mapping[str
         prof, no_calib = select_rig_profile(ctx.config.get("rig"), profile, cam_ids, list(image_wh),
                                             camera=MODEL, tiles=quad_tiles(session))
         calib_checks(ctx, P, prof, profile, cfg.scene.profile, image_wh, None, no_calib=no_calib)
+    calib_time_check(ctx, P, session, profile)
     ctx.check("每個片段都正常結束（有 segment.json）", not unfinished,
               f"沒有正常結束 {len(unfinished)}"
               + (f"：{unfinished[:5]}（只用索引在檔案長度內的影格）" if unfinished else ""),

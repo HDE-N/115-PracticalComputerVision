@@ -57,7 +57,8 @@ bash scripts/check.sh         # ruff lint、mypy、單元測試（含 tests/unit
   `cp ../1159999_期末專題_pi/config/rig.yaml configs/rig.yaml`；table_002 的 `rig_file` 指到 `rig_history/rig_20261219.yaml`。
 - 更新方式：從 Pi 取回 `config/rig.yaml`（Pi 的 SSH 埠 <埠號>：`scp -P 22 piuser@<Pi IP>:<Pi 倉庫>/1159999_期末專題_pi/config/rig.yaml <暫存>/`），
   舊檔先存到 `configs/rig_history/rig_<標定日期>.yaml`，再換上新檔。
-- **舊場景用舊的標定**（M9b）：場景檔的 `rig_file` 指定 `configs/` 底下的那一份（省略 = `configs/rig.yaml`）。
+- **每個場景用錄影當時的標定**（M9b）：場景檔的 `rig_file` 指定 `configs/` 底下的那一份（省略 = `configs/rig.yaml`）。
+  2026-12-22 起 ingest 會比對錄影當時的標定時間，不同就停止；網頁新建場景時自動寫明 `rig_file`。
   - table_001 → `rig_history/rig_20261214.yaml`（USB 2026-12-14 的標定；這份要先從目前的 `configs/rig.yaml` 複製出來）。
   - box_001 → `rig_history/rig_20261202.yaml`（拍攝時的標定，對焦 150，原資料夾 S5）。parity 測試也用這份
     （`tests/conftest.py` 的 `copy_parity_configs`）。M9b 起手動重跑 box_001 不用再換檔。
@@ -163,7 +164,7 @@ workspace/        （不上傳）data/raw、runs/、pipelines/
 教室專用的處理分階段加入：M7b 裁切框、M7c 訓練設定組、M7d 房間尺寸與平面圖、M7e 網頁走動（部署已在 M8d 完成）。
 - M7b 起，`type: room` 的 `crop: auto` 是教室的做法（全部稀疏點的百分位外擴 0.1 m，包含牆、天花板）：
   跑完 align 先看 `align_check.jpg`，框要包住整間教室（docs/steps/cleanup.md「教室的 crop: auto」）。
-- M7c 起，教室範本寫了 `train_preset: room`（MCMC 上限 300 萬顆 + 雙邊網格 + 抗鋸齒，網頁約 96 MB），不用加 `--set`。
+- 教室範本的 `train_preset` 是 `bilagrid_aa`（2026-12-22 起；原本的 `room` 用在 room_001 時訓練失敗，PLAN.md 第 5.28 節），不用加 `--set`。
   要換組時加 `--set pipeline.trainer.preset=<名稱>`（優先於場景檔，docs/steps/train.md）。
 - M7d 起 evaluate 量房間的長、寬、高（與場景檔 `measured.room_dims_m` 比較，只列出），
   並輸出平面圖 `floorplan.png`、可走範圍 `walkable.json`（docs/steps/evaluate.md「教室模式」）。

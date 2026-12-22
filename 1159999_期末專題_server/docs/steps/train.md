@@ -15,7 +15,7 @@ gs3d run train --scene box_001 --set pipeline.trainer.data_factor=2   # 影像�
 - 指令加 `--no-normalize-world-space`：高斯留在 align 的公尺座標，之後的步驟直接使用。
 - 以測試視角（依攤平後的檔名排序，每 `test_every` 張取 1 張，同 gsplat）的 PSNR / SSIM / LPIPS 驗收。
 - 設定組（`pipeline.trainer.preset`）：可指定策略（default / mcmc）、額外參數、`steps_scaler`（`--steps-scaler`，步數與增密排程一起乘上倍率）。
-- 場景檔的設定組（M7c）：場景檔可以寫 `train_preset: <名稱>`（教室範本是 `room`）。優先順序：
+- 場景檔的設定組（M7c）：場景檔可以寫 `train_preset: <名稱>`（教室範本是 `bilagrid_aa`）。優先順序：
   1. `--set pipeline.trainer.preset=…`（手動指定；train_sweep 每一組也是這樣指定）；
   2. 場景檔的 `train_preset`（也可以 `--set scene.train_preset=…`）；
   3. `pipeline.yaml` 的 `trainer.preset`（目前 `bilagrid_aa`）。
@@ -25,7 +25,8 @@ gs3d run train --scene box_001 --set pipeline.trainer.data_factor=2   # 影像�
   - 300 萬顆 × 32 bytes ≈ 96 MB，export 不用裁減。
   - gsplat 的 `mcmc` 子指令自動帶入 `init_opa 0.5`、`init_scale 0.1`、`opacity_reg 0.01`、`scale_reg 0.01`。
   - 已知風險：box_001 的比較（原資料夾 HQ_PLAN.md）中，MCMC 讓裁切後的桌面變半透明（不透明覆蓋率 18.6% vs bilagrid 48.1%）。
-    教室最後用哪一組，等 room_001 的結果再決定。
+  - **不建議使用**（2026-12-22，PLAN.md 第 5.28 節）：room_001（訓練 3,846 張、60 萬步）約 9 萬步起幾乎 100% 的高斯
+    不透明度低於 0.005，15 萬步時顯示卡記憶體用完。教室改用 `bilagrid_aa`；這一組只留著對照。
 - 測試清單寫成 `test_views.txt`（M6b，每行一個 COLMAP 影像名稱）。cleanup、export、train_sweep、dense 依這份清單取測試視角
   （`steps/_runs.views_of_train`）；沒有這個檔的 run（匯入的原版 run、M6b 之前的 run）依 `test_every` 重算，結果相同。
 

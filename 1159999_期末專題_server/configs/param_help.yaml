@@ -191,7 +191,7 @@ params:
     level: standard
   params.ingest.require_calib_match:
     name: 拍攝設定要和標定相同
-    what: 檢查解析度與對焦是不是和鏡頭標定時一樣。
+    what: 檢查解析度、對焦，以及錄影時用的標定，是不是和場景指定的鏡頭標定一樣。
     enabled: 不同就算未通過，避免用錯標定。
     disabled: 不檢查。相機位置可能算不準。
     affects: [檢查]

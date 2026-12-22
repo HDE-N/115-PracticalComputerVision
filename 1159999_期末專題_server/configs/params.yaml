@@ -11,7 +11,7 @@ ingest:                       # 匯入
   decode_check: true          # 以 OpenCV 完整解碼每張影像，確認可讀且尺寸 = session.json 的解析度
   max_skew_ms: 20             # 同組時間差上限
   min_skew_ok_ratio: 0.95     # 時間差合格的組比例
-  require_calib_match: true   # 解析度、設定檔、每組讀回的對焦值必須與 rig.yaml 的標定值相同
+  require_calib_match: true   # 解析度、設定檔、每組讀回的對焦值、錄影當時的標定時間必須與 rig.yaml 的標定相同
   workers: 8                  # 同時檢查幾張影像（SHA-256 與解碼）
   contact_sheet: true         # 產生縮圖總覽 contact_sheet_pNN.jpg
   contact_thumb_width: 320    # 總覽中每張縮圖的寬度（px）
