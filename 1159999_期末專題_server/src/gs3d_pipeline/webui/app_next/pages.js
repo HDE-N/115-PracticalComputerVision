@@ -2,12 +2,15 @@
 // 首頁、挑戰、原理在 showcase.js（M10e），建立頁在 build.js（M10c-1）。
 // 資料格式見 webui/preview.py、webui/overview.py、webui/param_help.py。
 // M10c-1（2026-12-22）：排程頁可以操作、結果頁列出版本（內容在 build.js）；共用的小元件移到 dom.js。
+// M11a（2026-12-23，第 5.31 節 K）：工作、場景、資料改成一段一個畫面；場景頁加上地板清晰度與地點。
 // 程式來源：③ 自行撰寫（2026-12-20）
 
 import { schedulePanels, versionsPanel } from "./build.js";
-import { bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section,
+import { bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
   when } from "./dom.js";
-import { compareGallery, timeBars } from "./showcase.js";
+import { flow, screen } from "./flow.js";
+import { compareGallery, placeKeys, placesItem, timeBars } from "./showcase.js";
+import { openScene, world } from "./world.js";
 
 const POLL_MS = 5000;
 const enc = encodeURIComponent;
@@ -53,19 +56,21 @@ function queueContent(q, send) {
     row(`${j.title}：${t(j.scene)}`, `${when(j.created)} 加入`, j.state === "running" ? "執行中" : "排隊中", j.state === "running" ? "ok" : ""));
   const recent = q.recent.map((r) =>
     row(`${r.title}：${t(r.scene)}`, `${when(r.created)} 開始，花了 ${duration(r.seconds)}`, r.status_text, STATUS_STATE[r.status]));
-  return [
-    section("正在執行", ...(q.running.length ? q.running.map((r) => runningCard(r, q.titles))
-      : [h("p", "empty", "目前沒有執行中的步驟。")])),
-    scripts.length ? section("從終端機啟動的工作", h("ul", "rows panel", ...scripts)) : null,
-    ...schedulePanels(q.schedule, send),
-    queued.length ? section("舊網站送出的工作", h("ul", "rows panel", ...queued)) : null,
-    section("最近完成的步驟", recent.length ? h("ul", "rows panel", ...recent) : h("p", "empty", "還沒有完成的步驟。")),
-    section("伺服器狀態", systemList(q.system)),
-  ].filter(Boolean);
+  const plan = schedulePanels(q.schedule, send);
+  const busy = q.running.length > 0;
+  return {
+    now: [h("h1", "", busy ? "正在訓練與計算" : "目前沒有工作"),
+      ...(busy ? q.running.map((r) => runningCard(r, q.titles)) : [h("p", "empty", "伺服器空閒，可以開始新的重建。")]),
+      plan.running, scripts.length ? section("從終端機啟動的工作", h("ul", "rows panel", ...scripts)) : null],
+    next: [plan.next, queued.length ? section("舊網站送出的工作", h("ul", "rows panel", ...queued)) : null],
+    past: [section("最近完成的步驟", recent.length ? h("ul", "rows panel", ...recent) : h("p", "empty", "還沒有完成的步驟。")),
+      plan.history],
+    machine: [section("伺服器", systemList(q.system))],
+  };
 }
 
 export async function queuePage(root, args, signal) {
-  const body = h("div", "");
+  const bodies = { now: h("div", ""), next: h("div", ""), past: h("div", ""), machine: h("div", "machine") };
   const stale = h("p", "stale", "");
   stale.hidden = true;
   stale.setAttribute("role", "status");
@@ -75,11 +80,14 @@ export async function queuePage(root, args, signal) {
   let turn = 0;                                    // 較早送出、較晚回來的內容不覆蓋新的
   const refresh = async () => {
     const mine = turn += 1;
-    const content = queueContent(await getJSON("/api/next/queue", signal), send);
+    const q = await getJSON("/api/next/queue", signal);
     if (mine !== turn) return;
-    const key = body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    body.replaceChildren(...content);              // 重畫後把鍵盤焦點放回同一個按鈕
-    if (key) [...body.querySelectorAll("[data-key]")].find((b) => b.dataset.key === key)?.focus();
+    world.busy = q.running.length > 0;
+    const content = queueContent(q, send);
+    const key = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    // 只換各段裡的內容，不影響捲動位置；重畫後把鍵盤焦點放回同一個按鈕
+    for (const [name, body] of Object.entries(bodies)) body.replaceChildren(...content[name].filter(Boolean));
+    if (key) [...root.querySelectorAll("[data-key]")].find((b) => b.dataset.key === key)?.focus({ preventScroll: true });
     stale.hidden = true;
   };
   const send = async (url, data, question) => {
@@ -95,13 +103,15 @@ export async function queuePage(root, args, signal) {
     await refresh().catch(() => {});               // 連不上時由下一次自動更新說明
   };
   await refresh();
-  root.replaceChildren(pageHead("排程", "現在做到哪裡、接下來要做什麼。每 5 秒自動更新。"), stale, problem, body);
+  flow(root, [["進行中", bodies.now], ["接下來", bodies.next], ["紀錄", bodies.past], ["伺服器", bodies.machine]]
+    .map(([name, body]) => ({ name, world: "off", el: screen("wide", body) })), signal);
+  root.append(h("div", "toasts", stale, problem));   // 固定在畫面下方：捲到哪一段都看得到
   const tick = async () => {
     try {
       if (!document.hidden) await refresh();       // 分頁在背景時不更新
     } catch (e) {
       if (signal.aborted) return;
-      stale.textContent = "暫時連不上伺服器，下面是上一次的內容。會自動重試。";
+      stale.textContent = "暫時連不上伺服器，畫面是上一次的內容。會自動重試。";
       stale.hidden = false;
     }
     if (!signal.aborted) timer = setTimeout(tick, POLL_MS);
@@ -180,35 +190,76 @@ function trainingTable(trainings) {
   return wrap;
 }
 
+// 地板上每個點的大小；由瀏覽器從目前的模型算出（cloud.js 的 floorDetail），點雲載入完才有
+function detailBands(rows) {
+  const most = Math.max(...rows.map((r) => r.mm));
+  return h("dl", "bands", ...rows.map((r) => {
+    const line = h("div", "", h("dt", "", `${r.from}–${r.to} m`), h("dd", "", h("span", "fill"), `${r.mm.toFixed(0)} mm`));
+    const t = Math.min(r.from / 3, 1);             // 這一圈中間的顏色，同 cloud.js 著色器的 smoothstep(0.5, 3.5, 距離)
+    line.style.setProperty("--size", String(r.mm / most));
+    line.style.setProperty("--far", `${Math.round(t * t * (3 - 2 * t) * 100)}%`);
+    return line;
+  }));
+}
+
+function detailItem(place) {
+  if (!place?.isRoom || !world.cloud) return null;
+  const body = h("div", "", h("p", "empty", "正在讀取模型…"));
+  const mine = world.detail;
+  mine.then((rows) => {
+    if (rows.length < 2) {
+      body.replaceChildren(h("p", "empty", "沒有足夠的地板資料可以比較。"));
+      return;
+    }
+    const last = rows.at(-1);
+    const times = last.mm / rows[0].mm;
+    body.replaceChildren(detailBands(rows), times < 1.5 ? "" : h("p", "advice",
+      `離標定板 ${last.from} 公尺外的點，是標定板旁邊的 ${times.toFixed(1)} 倍大。可以走近外圍的牆面和家具，再補拍一次。`));
+  });
+  return { name: "清晰度", view: () => world.cloud.detail(0.2), el: screen("", h("h2", "", "哪裡清楚，哪裡模糊"),
+    h("p", "", "數字是地板上每個點的大小，越小越清楚。左邊是離標定板的距離，顏色和背景的點雲相同。"), body) };
+}
+
 export async function resultsPage(root, args, signal) {
   const [{ scenes }, { scenes: models }] = await Promise.all([
     getJSON("/api/next/results", signal), getJSON("/api/next/scenes", signal)]);
   if (!scenes.length) {
-    root.replaceChildren(pageHead("重建結果", "還沒有任何結果。"));
+    flow(root, [{ name: "概況", world: "off", el: screen("", pageHead("我的場景", "還沒有任何結果。"),
+      h("p", "actions", link("#/build", "btn primary", "新增重建"))) }], signal);
     return;
   }
   const scene = args[0] || models[0]?.scene || scenes[0].scene;       // 沒有指定時：最新匯出的場景
-  const [r, v] = await Promise.all([getJSON(`/api/next/results/${enc(scene)}`, signal),
-    getJSON(`/api/next/versions/${enc(scene)}`, signal)]);
+  const [r, v, place] = await Promise.all([getJSON(`/api/next/results/${enc(scene)}`, signal),
+    getJSON(`/api/next/versions/${enc(scene)}`, signal), openScene(scene, signal)]);
   const bars = timeBars(r.steps);
   const hasModel = models.some((m) => m.scene === scene);
   const total = r.total_s === null ? "" : `整個重建花了 ${duration(r.total_s)}。`;
-  root.replaceChildren(
-    scenePills("#/results/", scenes, scene),
-    pageHead(r.title, `${total}${r.missing.length ? `還沒有完成：${r.missing.join("、")}。` : ""}`),
-    h("p", "actions", hasModel ? link(`/viewer/?scene=${enc(scene)}&home=1`, "btn primary", "進入 3D 場景") : null,
-      link(`#/build/${enc(scene)}`, "btn", "調整參數重建"), link(`#/how/${enc(scene)}`, "btn", "看製作過程")),
-    r.highlights.length ? h("section", "stats", ...r.highlights.map(highlight)) : "",
-    compareGallery(scene, r.shots) || "",
-    versionsPanel(scene, v, () => resultsPage(root, args, signal)) || "",
-    bars ? section("時間花在哪裡", bars) : "",
-    section("每一步的結果", h("p", "sub", "「未達標」代表低於本專題設定的標準，模型通常仍然可以觀看；點開可以看原因。"),
-      ...r.steps.map(stepDetails)));
-  if (r.trainings.length) {
-    root.append(section("每次訓練的比較",
+  const gallery = compareGallery(scene, r.shots);
+  // 換版本後整頁重新讀取，背景的點雲也跟著換
+  const versions = versionsPanel(scene, v, () => window.dispatchEvent(new Event("hashchange")));
+  const places = placesItem(place);
+  const name = shortName(r.title);
+  const orbit = () => world.cloud?.overview(0.24);
+  const dim = (title, el) => (el ? { name: title, world: "dim", view: orbit, el: screen("wide", el) } : null);
+  const goTo = flow(root, [
+    { name: "概況", view: orbit, el: screen("title", scenePills("#/results/", scenes, scene),
+      h("h1", name.length > 6 ? "long" : "", name),
+      h("p", "", `${total}${r.missing.length ? `還沒有完成：${r.missing.join("、")}。` : ""}`),
+      h("p", "actions", hasModel ? link(`/viewer/?scene=${enc(scene)}&home=1`, "btn primary big", "進入 3D") : null,
+        link(`#/build/${enc(scene)}`, "btn", "調整參數重建"), link(`#/how/${enc(scene)}`, "btn", "看製作過程")),
+      r.highlights.length ? h("div", "stats", ...r.highlights.map(highlight)) : null) },
+    dim("比較", gallery),
+    detailItem(place),
+    places,
+    dim("版本", versions),
+    dim("花費時間", bars ? section("時間花在哪裡", bars) : null),
+    dim("每一步", section("每一步的結果", h("p", "sub", "「未達標」代表低於本專題設定的標準，模型通常仍然可以觀看；點開可以看原因。"),
+      ...r.steps.map(stepDetails))),
+    dim("訓練紀錄", r.trainings.length ? section("每次訓練的比較",
       h("p", "sub", "箭頭向上代表越高越好，向下代表越低越好。每次用來檢查的影像可能不同，差距很小時不代表真的有差別。"),
-      trainingTable(r.trainings)));
-  }
+      trainingTable(r.trainings)) : null),
+  ], signal);
+  placeKeys(places, goTo, signal);
 }
 
 // ================================================================ 資料
@@ -229,14 +280,17 @@ function sessionRow(s) {
 
 export async function dataPage(root, args, signal) {
   const { scenes } = await getJSON("/api/next/data", signal);
-  root.replaceChildren(
-    pageHead("資料", "伺服器上的錄影與照片。可以選擇資料、調整參數並重建。"),
-    ...(scenes.length ? scenes.map((g) => section(g.title,
+  const total = scenes.reduce((a, g) => a + g.bytes, 0);
+  flow(root, [
+    { name: "開始", world: "off", el: screen("", pageHead("錄影資料", scenes.length
+      ? `伺服器上有 ${scenes.length} 個場景的錄影與照片，共 ${bytes(total)}。`
+      : "伺服器上還沒有資料。從樹莓派下載後會出現在這裡。")) },
+    ...scenes.map((g) => ({ name: shortName(g.title), world: "off", el: screen("wide", section(g.title,
       h("p", "sub", `${g.scene} · ${g.sessions.length} 份 · 共 ${bytes(g.bytes)}　`,
         link(`#/results/${enc(g.scene)}`, "", "查看重建結果"), "　",
         link(`#/build/${enc(g.scene)}`, "", "用這些資料重建")),
-      h("ul", "rows panel", ...g.sessions.map(sessionRow))))
-      : [h("p", "note", "伺服器上還沒有資料。從樹莓派下載後會出現在這裡。")]));
+      h("ul", "rows panel", ...g.sessions.map(sessionRow)))) })),
+  ], signal);
 }
 
 // ================================================================ 參數說明

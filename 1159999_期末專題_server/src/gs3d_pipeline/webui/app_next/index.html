@@ -1,16 +1,15 @@
 <!DOCTYPE html>
 <!--
-  新網站（M10a：場景卡片；M10b：排程、結果、資料、參數說明；M10c-1：建立、排程的操作、版本；
-  M10e：挑戰、原理、比較）。PLAN.md 第 5.27 節。
+  新網站（M10a–M10e 的內容；M11a 起是「掃描」風格）。PLAN.md 第 5.27、5.31 節。
   一個頁面，以網址的 # 切換：#/、#/play、#/how/<場景>、#/build/<場景>、#/queue、#/results/<場景>、#/data、#/params。
-  各頁內容在 showcase.js、pages.js、build.js。
-  程式來源：③ 自行撰寫（2026-12-20）；外觀參考 Apple 網站的版面原則（大標題、留白、圓角卡片），未使用其商標、字型檔與圖示
+  各頁內容在 showcase.js、pages.js、build.js；整頁捲動在 flow.js；背景在 world.js、cloud.js、effects.js。
+  程式來源：③ 自行撰寫（2026-12-20；M11a：2026-12-23）；外觀的參考來源見 app.css
 -->
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-world="off">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>3D 場景</title>
 <link rel="stylesheet" href="/viewer/css/base.css">
 <link rel="stylesheet" href="/app/app.css">
@@ -21,23 +20,21 @@
   <a class="brand" href="#/">3D 場景</a>
   <nav aria-label="主選單">
     <a href="#/" data-page="explore">探索</a>
-    <a href="#/play" data-page="play">挑戰</a>
-    <a href="#/how" data-page="how">原理</a>
-    <a href="#/build" data-page="build">建立</a>
-    <a href="#/queue" data-page="queue">排程</a>
-    <a href="#/results" data-page="results">結果</a>
-    <a href="#/data" data-page="data">資料</a>
+    <a href="#/results" data-page="results">我的場景</a>
+    <a href="#/build" data-page="build">新增</a>
+    <a href="#/queue" data-page="queue">工作</a>
   </nav>
-  <span class="badge">預覽版</span>
+  <button class="fx-switch" id="fx" type="button" aria-pressed="false">特效</button>
 </header>
-<main id="main" tabindex="-1" aria-busy="true"><p class="note">載入中…</p></main>
+<main id="main" tabindex="-1" aria-busy="true"></main>
 <footer class="footer">
   <nav aria-label="其他頁面">
+    <a href="#/how" data-page="how">怎麼做出來的</a>
+    <a href="#/play" data-page="play">實拍還是模型？</a>
+    <a href="#/data" data-page="data">錄影資料</a>
     <a href="#/params" data-page="params">參數說明</a>
-    <a href="#/how">名詞小辭典</a>
-    <a href="#/results">每一步的結果</a>
   </nav>
-  <p>畫面與數字都來自實際的拍攝和重建結果。</p>
+  <p>預覽版。畫面與數字都來自實際的拍攝和重建結果。</p>
 </footer>
 <dialog id="photo" aria-label="檢查圖">
   <button class="btn" id="photo-close" type="button">關閉</button>

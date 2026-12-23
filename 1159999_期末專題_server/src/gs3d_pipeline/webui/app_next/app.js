@@ -1,22 +1,28 @@
-// 新網站（M10a 首頁、M10b 多頁）：依網址的 # 顯示各頁。頁面內容在 pages.js，資料來自 webui/preview.py 的 /api/next/…。
+// 新網站（M10a 首頁、M10b 多頁；M11a 換成「掃描」風格）：依網址的 # 顯示各頁。
+// 頁面內容在 showcase.js、pages.js、build.js，資料來自 webui/preview.py 的 /api/next/…。
 // 每一頁是 async (root, args, signal) 函式；離開頁面時 signal 取消未完成的讀取與定時更新。
-// 程式來源：③ 自行撰寫（2026-12-20）
+// menu：這一頁屬於上方選單的哪一項；plain：不分段、照一般方式捲動的頁面。
+// 程式來源：③ 自行撰寫（2026-12-20；M11a：2026-12-23）
 
 import { buildPage } from "./build.js";
 import { h } from "./dom.js";
+import { effectsOn, setEffects } from "./effects.js";
 import { dataPage, paramsPage, queuePage, resultsPage } from "./pages.js";
 import { explorePage, howPage, playPage } from "./showcase.js";
+import { applyEffects, setWorld } from "./world.js";
 
 const PAGES = {
   explore: { title: "探索場景", render: explorePage },
-  play: { title: "實拍還是模型？", render: playPage },
-  how: { title: "3D 是怎麼做出來的", render: howPage },
-  build: { title: "建立重建", render: buildPage },
-  queue: { title: "排程", render: queuePage },
-  results: { title: "重建結果", render: resultsPage },
-  data: { title: "資料", render: dataPage },
-  params: { title: "參數說明", render: paramsPage },
+  play: { title: "實拍還是模型？", render: playPage, menu: "explore", plain: true },
+  how: { title: "3D 是怎麼做出來的", render: howPage, menu: "results" },
+  build: { title: "新增重建", render: buildPage },
+  queue: { title: "工作", render: queuePage },
+  results: { title: "我的場景", render: resultsPage },
+  data: { title: "資料", render: dataPage, menu: "build" },
+  params: { title: "參數說明", render: paramsPage, plain: true },
 };
+const LEAVE_MS = 180;                  // 換頁時舊內容淡出的時間（同 app.css 的 main）
+const SLOW_MS = 700;                   // 超過這個時間還沒讀完，才顯示「載入中」
 
 const main = document.getElementById("main");
 let controller = null;
@@ -27,6 +33,15 @@ function route() {
   return { name: name in PAGES ? name : "explore", args };
 }
 
+function put(page) {
+  main.replaceChildren(page);
+  main.classList.remove("leaving");
+}
+
+function note(text) {
+  return h("div", "page plain", h("p", "note", text));
+}
+
 async function show() {
   // 「跳到內容」的 #main 不是換頁
   if (location.hash === "#main" && controller) { main.focus(); return; }
@@ -34,25 +49,36 @@ async function show() {
   controller = new AbortController();
   const { signal } = controller;
   const { name, args } = route();
+  const page = PAGES[name];
   for (const a of document.querySelectorAll("nav [data-page]")) {
     if (a.dataset.page === name) a.setAttribute("aria-current", "page");
+    else if (a.dataset.page === page.menu) a.setAttribute("aria-current", "true");
     else a.removeAttribute("aria-current");
   }
-  document.title = PAGES[name].title;
+  document.title = page.title;
   main.setAttribute("aria-busy", "true");
-  main.replaceChildren(h("p", "note", "載入中…"));
-  window.scrollTo(0, 0);
-  if (!first) main.focus({ preventScroll: true });
-  first = false;
+  main.classList.add("leaving");
+  const root = h("div", `page ${page.plain ? "plain" : ""}`);
+  const fade = new Promise((done) => { setTimeout(done, !first && effectsOn() ? LEAVE_MS : 0); });
+  const slow = setTimeout(() => put(note("載入中…")), SLOW_MS);
+  signal.addEventListener("abort", () => clearTimeout(slow));
+  let content = root;
   try {
-    await PAGES[name].render(main, args, signal);
+    await Promise.all([page.render(root, args, signal), fade]);
   } catch (e) {
     if (signal.aborted) return;
     console.error(e);
-    main.replaceChildren(h("p", "note", `讀不到這一頁的內容（${e.message}）。請確認預覽伺服器還在執行，再重新整理。`));
-  } finally {
-    if (!signal.aborted) main.setAttribute("aria-busy", "false");
+    setWorld("off");
+    content = note(`讀不到這一頁的內容（${e.message}）。請確認預覽伺服器還在執行，再重新整理。`);
   }
+  if (signal.aborted) return;
+  clearTimeout(slow);
+  if (page.plain) setWorld("off");
+  put(content);
+  main.setAttribute("aria-busy", "false");
+  window.scrollTo(0, 0);
+  if (!first) main.focus({ preventScroll: true });
+  first = false;
 }
 
 // 檢查圖放大：圖片按鈕帶 data-photo（網址）與 aria-label（標題）
@@ -69,5 +95,16 @@ document.getElementById("photo-close").addEventListener("click", () => photo.clo
 photo.addEventListener("click", (e) => { if (e.target === photo) photo.close(); });
 photo.addEventListener("close", () => photoImg.removeAttribute("src"));
 
+// 特效開關；系統設定「減少動態效果」時固定關閉，不顯示開關
+const fx = document.getElementById("fx");
+fx.hidden = matchMedia("(prefers-reduced-motion: reduce)").matches;
+fx.setAttribute("aria-pressed", String(effectsOn()));
+fx.addEventListener("click", () => {
+  setEffects(!effectsOn());
+  fx.setAttribute("aria-pressed", String(effectsOn()));
+  applyEffects();
+});
+
+applyEffects();
 window.addEventListener("hashchange", show);
 show();

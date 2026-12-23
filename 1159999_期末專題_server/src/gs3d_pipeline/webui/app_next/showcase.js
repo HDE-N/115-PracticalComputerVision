@@ -1,7 +1,11 @@
 // 首頁、挑戰、原理，以及「實拍 / 模型」比較（M10e，PLAN.md 第 5.27 節 J）。資料格式見 webui/showcase.py。
+// M11a（2026-12-23，第 5.31 節 K）：首頁與原理改成一段一個畫面，背景是場景的點雲。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
-import { button, duration, fileURL, getJSON, h, link, pageHead, scenePills, section } from "./dom.js";
+import { button, duration, fileURL, getJSON, h, link, pageHead, scenePills, section, shortName } from "./dom.js";
+import { countUp, effectsOn } from "./effects.js";
+import { flow, screen } from "./flow.js";
+import { openScene, world } from "./world.js";
 
 const enc = encodeURIComponent;
 const shotURL = (scene, i, kind) => `/shot/${enc(scene)}/${i}/${kind}.jpg`;
@@ -59,7 +63,7 @@ export function compareGallery(scene, n) {
   });
   return section("實拍和模型比一比",
     h("p", "sub", "拖曳中間的線來比較。這些角度沒有拿來訓練，所以能看出模型真正學到多少。"),
-    stage, n > 1 ? h("div", "views", ...thumbs) : null);
+    h("div", "gallery", stage, n > 1 ? h("div", "views", ...thumbs) : null));
 }
 
 // ================================================================ 每一步花多少時間（單一數列的長條圖，數值直接標在旁邊）
@@ -92,25 +96,51 @@ function explored(s) {
   }
 }
 
-function sceneCard(s, info) {
-  const enter = link(`/viewer/?scene=${enc(s.scene)}&home=1`, "enter");
-  const cover = h("div", "cover");
+// 首頁「選擇場景」的一條：點下去直接進入 3D
+function lane(s, info) {
+  const a = link(`/viewer/?scene=${enc(s.scene)}&home=1`, "");
   if (info?.shots || s.has_cover) {
     const img = image(info?.shots ? shotURL(s.scene, Math.floor(info.shots / 2), "model") : `/cover/${enc(s.scene)}`, "");
     img.addEventListener("error", () => img.remove());
-    cover.append(img);
+    a.append(img);
   }
-  const meta = [s.type === "room" ? "可以走動的空間" : "桌上物品"];
-  if (info?.images) meta.push(`${wan(info.images)} 張影像`);
-  if (s.n_gaussians) meta.push(`${wan(s.n_gaussians)} 個點`);
   const seen = explored(s);
   const progress = !seen ? "還沒去過" : seen.ratio !== null ? `探索了 ${Math.round(seen.ratio * 100)}%` : "去過了";
-  enter.append(cover, h("div", "body",
-    h("div", "text", h("h3", "", s.description || s.scene), h("p", "meta", meta.join(" · ")),
-      h("p", `seen ${seen ? "yes" : ""}`, progress)),
-    h("span", "go", seen ? "繼續探索" : "進入")));
-  return h("article", "card", enter, h("p", "more",
-    link(`#/how/${enc(s.scene)}`, "", "怎麼做出來的"), link(`#/results/${enc(s.scene)}`, "", "重建結果")));
+  a.append(h("div", "", h("strong", "", shortName(s.description || s.scene)),
+    h("span", "", [s.n_gaussians ? `${wan(s.n_gaussians)} 個點` : "", progress].filter(Boolean).join(" · "))));
+  return a;
+}
+
+// ================================================================ 地點（首頁、場景頁共用）
+let place = 0;                         // 目前選的地點；換頁時保留
+let placeScene = "";
+
+export function placesItem(info) {
+  if (!info?.tour.length || !world.cloud) return null;       // 沒有點雲時按了不會動，不顯示
+  if (placeScene !== info.scene) [place, placeScene] = [0, info.scene];
+  const stops = info.tour.map((p, i) => {
+    const b = button("", "", () => {
+      place = i;
+      world.cloud.visit(p);
+      stops.forEach((x, k) => x.setAttribute("aria-pressed", String(k === i)));
+    });
+    b.append(h("span", "", String(i + 1)), p.name);
+    b.setAttribute("aria-pressed", String(i === place));
+    return b;
+  });
+  return { name: "地點", stops, view: () => world.cloud.visit(info.tour[place]), el: screen("", h("h2", "", "站到現場去看"),
+    h("p", "", "選一個地點，或按數字鍵 1–9，畫面會移動到那裡。"), h("div", "stops", ...stops)) };
+}
+
+// 數字鍵 1–9：捲到「地點」並移動過去
+export function placeKeys(item, goTo, signal) {
+  if (!item) return;
+  addEventListener("keydown", (e) => {
+    const b = item.stops[Number(e.key) - 1];
+    if (!b || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+    b.click();
+    goTo(item.name);
+  }, { signal });
 }
 
 function figure(value, unit, label) {
@@ -130,31 +160,45 @@ function totalsStrip(t) {
 export async function explorePage(root, args, signal) {
   const [{ scenes }, show] = await Promise.all([
     getJSON("/api/next/scenes", signal), getJSON("/api/next/showcase", signal)]);
+  const lead = scenes.find((s) => s.type === "room") || scenes[0];          // 最新的空間；沒有時用最新的物品
+  if (!lead) {
+    flow(root, [{ name: "開始", el: screen("", h("h1", "", "走進重建的世界"),
+      h("p", "", "還沒有可以進入的場景。重建完成並匯出後，會出現在這裡。"),
+      h("p", "actions", link("#/build", "btn primary", "新增重建"))) }], signal);
+    return;
+  }
   const info = new Map(show.scenes.map((s) => [s.scene, s]));
-  const lead = scenes.find((s) => info.get(s.scene)?.shots) || null;        // 最新、而且有對照圖的場景
-  const playable = show.scenes.some((s) => s.shots);
-  const words = h("div", "hero-text", h("h1", "", "走進重建的世界"),
-    h("p", "", "用樹莓派拍下教室與桌面，再由電腦重建成可以走進去的 3D 空間。"),
-    h("p", "actions",
-      lead ? link(`/viewer/?scene=${enc(lead.scene)}&home=1`, "btn primary", "進入最新的場景") : null,
-      playable ? link("#/play", "btn", "玩「實拍還是模型？」") : null));
-  const hero = h("section", `hero ${lead ? "split" : ""}`, words, lead
-    ? h("figure", "hero-figure", compare(lead.scene, Math.floor(info.get(lead.scene).shots / 2), false),
-      h("figcaption", "meta", `拖曳中間的線：左邊是照片，右邊是 3D 模型。（${lead.description || lead.scene}）`)) : null);
-  root.replaceChildren(hero,
-    section("選一個場景", scenes.length
-      ? h("div", "cards", ...scenes.map((s) => sceneCard(s, info.get(s.scene))))
-      : h("p", "empty", "還沒有可以進入的場景。重建完成並匯出後，會出現在這裡。")),
-    playable ? challengeBanner(show.scenes.find((s) => s.shots)) : "",
-    show.scenes.length ? totalsStrip(show.totals) : "");
+  const quiz = show.scenes.find((s) => s.shots);
+  const at = await openScene(lead.scene, signal);
+  const total = h("b", "", (lead.n_gaussians || 0).toLocaleString("en-US"));
+  if (effectsOn()) countUp(total, lead.n_gaussians || 0, (n) => Math.round(n).toLocaleString("en-US"), 3.2, signal);
+  const size = (label, v) => h("div", "", h("dt", "", label), h("dd", "", v.toFixed(2), h("small", "", "m")));
+  const places = placesItem(at);
+  const goTo = flow(root, [
+    { name: "開始", view: () => world.cloud?.overview(0.24), el: screen("",
+      h("h1", "", total, `個點，重建出${shortName(lead.description || lead.scene)}`),
+      h("p", "", "用樹莓派錄影，再由電腦算出每一個點的位置和顏色。你可以直接走進去。"),
+      h("p", "actions", link(`/viewer/?scene=${enc(lead.scene)}&home=1`, "btn primary big", "進入 3D"),
+        link(`#/results/${enc(lead.scene)}`, "quiet", "看重建結果"))) },
+    at?.size ? { name: "尺寸", view: () => world.cloud?.measure(0.22), el: screen("", h("h2", "", "量出空間的大小"),
+      h("dl", "spec", size("長", at.size.length), size("寬", at.size.width), size("高", at.size.height)),
+      h("p", "", "尺寸由現場的標定板換算，還沒有用捲尺核對。")) } : null,
+    places,
+    { name: "場景", el: screen("select", h("h2", "", "選擇場景"),
+      h("div", "lanes", ...scenes.map((s) => lane(s, info.get(s.scene))))) },
+    quiz ? { name: "挑戰", world: "dim", view: () => world.cloud?.overview(0.24), el: screen("wide", challengeBanner(quiz)) } : null,
+    show.scenes.length ? { name: "累計", world: "dim", view: () => world.cloud?.overview(0.24),
+      el: screen("wide", totalsStrip(show.totals)) } : null,
+  ], signal);
+  placeKeys(places, goTo, signal);
 }
 
 function challengeBanner(s) {
   const best = bestScore();
-  return h("section", "block banner panel",
+  return h("div", "banner",
     h("div", "banner-text", h("h2", "", "實拍還是模型？"),
       h("p", "", "看一張圖，猜它是真的照片，還是電腦重建的 3D 畫面。一共 8 題，有幾題不容易分辨。"),
-      h("p", "actions", link("#/play", "btn primary", best === null ? "開始挑戰" : "再挑戰一次"),
+      h("p", "actions", link("#/play", "btn primary big", best === null ? "開始挑戰" : "再挑戰一次"),
         best === null ? null : h("span", "meta", `你的最高分：${best} / ${ROUNDS}`))),
     h("div", "banner-pair", image(shotURL(s.scene, 0, "photo"), ""), image(shotURL(s.scene, s.shots - 1, "model"), "")));
 }
@@ -292,8 +336,8 @@ function storyStep(s, k, scene, nShots) {
     b.append(image(b.dataset.photo, ""), h("span", "meta", `${s.image.title}（點一下放大）`));
     visual = b;
   }
-  return h("li", `story ${visual ? "" : "plain"}`,
-    h("div", "story-text", h("p", "story-number", `步驟 ${k + 1}`), h("h2", "", s.title), h("p", "", TELL[s.step] || s.what),
+  return h("div", `story ${visual ? "" : "single"}`,
+    h("div", "story-text", h("p", "story-number", `步驟 ${k + 1}`),h("h2", "", s.title), h("p", "", TELL[s.step] || s.what),
       s.facts.length ? facts : null, s.seconds !== null ? h("p", "meta", `花了 ${duration(s.seconds)}`) : null),
     visual ? h("div", "story-visual", visual) : null);
 }
@@ -302,18 +346,24 @@ export async function howPage(root, args, signal) {
   const [{ scenes }, { scenes: ready }] = await Promise.all([
     getJSON("/api/next/showcase", signal), getJSON("/api/next/scenes", signal)]);
   if (!scenes.length) {
-    root.replaceChildren(pageHead("3D 是怎麼做出來的", "完成第一個場景後，這裡會用實際的圖說明每一步。"), glossary());
+    flow(root, [
+      { name: "開始", world: "off", el: screen("", pageHead("3D 是怎麼做出來的", "完成第一個場景後，這裡會用實際的圖說明每一步。")) },
+      { name: "小辭典", world: "off", el: screen("wide", glossary()) }], signal);
     return;
   }
   const scene = args[0] || ready.find((r) => scenes.some((s) => s.scene === r.scene))?.scene || scenes[0].scene;
-  const story = await getJSON(`/api/next/story/${enc(scene)}`, signal);
+  const [story] = await Promise.all([getJSON(`/api/next/story/${enc(scene)}`, signal), openScene(scene, signal)]);
   const bars = timeBars(story.steps);
-  const list = h("ol", "stories", ...story.steps.map((s, k) => storyStep(s, k, scene, story.shots)));
-  root.replaceChildren(scenePills("#/how/", scenes, scene),
-    pageHead("3D 是怎麼做出來的", `從一段錄影到可以走進去的空間，一共 ${story.steps.length} 步。下面的圖和數字都來自「${story.title}」。`),
-    list,
-    bars ? section("時間花在哪裡", h("p", "sub", `全部加起來 ${duration(story.total_s)}。`), bars) : "",
-    glossary());
+  const orbit = () => world.cloud?.overview(0.24);
+  flow(root, [
+    { name: "開始", view: orbit, el: screen("", scenePills("#/how/", scenes, scene), pageHead("3D 是怎麼做出來的",
+      `從一段錄影到可以走進去的空間，一共 ${story.steps.length} 步。圖和數字都來自「${shortName(story.title)}」。`)) },
+    ...story.steps.map((s, k) => ({ name: s.title, world: "dim", view: orbit,
+      el: screen("wide", storyStep(s, k, scene, story.shots)) })),
+    bars ? { name: "花費時間", world: "dim", view: orbit, el: screen("wide",
+      section("時間花在哪裡", h("p", "sub", `全部加起來 ${duration(story.total_s)}。`), bars)) } : null,
+    { name: "小辭典", world: "dim", view: orbit, el: screen("wide", glossary()) },
+  ], signal);
 }
 
 function glossary() {

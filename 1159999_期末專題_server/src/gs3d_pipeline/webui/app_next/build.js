@@ -1,7 +1,11 @@
 // 建立重建、排程的操作、版本清單（M10c-1，PLAN.md 第 5.27 節 I）。資料格式見 webui/rebuild.py、schedule.py、versions.py。
+// M11a（2026-12-23，第 5.31 節 K）：建立頁一個步驟一個畫面；排程的內容分成三份，由工作頁放進各段。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
-import { button, duration, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, when } from "./dom.js";
+import { button, duration, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
+  when } from "./dom.js";
+import { flow, screen } from "./flow.js";
+import { openScene, world } from "./world.js";
 
 const enc = encodeURIComponent;
 const CHECK_DELAY_MS = 350;
@@ -116,17 +120,19 @@ function choiceCards(name, items, current, onPick) {
 export async function buildPage(root, args, signal) {
   const { scenes, enabled } = await getJSON("/api/next/rebuild", signal);
   if (!scenes.length) {
-    root.replaceChildren(pageHead("建立重建", "還沒有場景。"));
+    flow(root, [{ name: "場景", world: "off", el: screen("", pageHead("新增重建", "還沒有場景。")) }], signal);
     return;
   }
   const scene = args[0];
   if (!scene) {
-    root.replaceChildren(pageHead("建立重建", "選一個場景，調整想改的地方，再加入排程。"),
-      section("要重建哪一個場景？", h("div", "choices", ...scenes.map((s) =>
-        link(`#/build/${enc(s.scene)}`, "panel choice", h("span", "", h("strong", "", s.title), h("span", "meta", s.scene)))))));
+    flow(root, [{ name: "場景", world: "off", el: screen("wide",
+      pageHead("新增重建", "選一個場景，調整想改的地方，再加入排程。"),
+      h("div", "choices", ...scenes.map((s) => link(`#/build/${enc(s.scene)}`, "panel choice",
+        h("span", "", h("strong", "", s.title), h("span", "meta", s.scene))))),
+      h("p", "actions", link("#/data", "quiet", "查看伺服器上的錄影"))) }], signal);
     return;
   }
-  const form = await getJSON(`/api/next/rebuild/${enc(scene)}`, signal);
+  const [form] = await Promise.all([getJSON(`/api/next/rebuild/${enc(scene)}`, signal), openScene(scene, signal)]);
   const picked = new Set(form.sessions.filter((s) => s.used).map((s) => s.session));
   const changes = new Map();
   const invalid = new Set();
@@ -242,22 +248,28 @@ export async function buildPage(root, args, signal) {
   const start = h("input", "field");
   start.type = "datetime-local";
 
-  root.replaceChildren(
-    scenePills("#/build/", scenes, scene),
-    pageHead(`重建：${form.title}`, "只改想改的地方，其他保持目前的設定。完成後會存成新的版本，不會直接取代現在的。"),
-    section("1. 使用哪些錄影", h("p", "sub", calibration), form.sessions.length ? h("ul", "rows panel", ...sessions)
-      : h("p", "empty", "伺服器上沒有這個場景的原始錄影，會沿用已經挑選好的影像。")),
-    section("2. 品質", choiceCards("quality", [
+  const step = (title, ...children) => ({ name: title, world: "dim", view: () => world.cloud?.overview(0.24),
+    el: screen("wide", ...children) });
+  const goTo = flow(root, [
+    step("錄影", scenePills("#/build/", scenes, scene),
+      pageHead(`重建${shortName(form.title)}`, "只改想改的地方，其他保持目前的設定。完成後會存成新的版本，不會直接取代現在的。"),
+      section("使用哪些錄影", h("p", "sub", calibration), form.sessions.length ? h("ul", "rows panel", ...sessions)
+        : h("p", "empty", "伺服器上沒有這個場景的原始錄影，會沿用已經挑選好的影像。")),
+      h("p", "actions", button("下一步：品質", "btn primary", () => goTo("品質")),
+        button("不調整，直接確認", "btn", () => goTo("確認")))),
+    step("品質", section("品質", choiceCards("quality", [
       ["standard", "標準", "使用這個場景的完整設定。"],
       ["quick", "快速預覽", "訓練步數較少，畫面比較模糊。適合先確認調整有沒有效果。"],
     ], quality, (v) => { quality = v; schedule(); })),
-    section("3. 調整參數（可以略過）", h("p", "sub", "不確定時，保持目前的值就好。改過的會標示出來，可以隨時還原。　",
+    h("p", "actions", button("下一步：參數", "btn primary", () => goTo("參數")), button("略過參數", "btn", () => goTo("確認")))),
+    step("參數", section("調整參數（可以略過）", h("p", "sub", "不確定時，保持目前的值就好。改過的會標示出來，可以隨時還原。　",
       link("#/params", "", "所有參數的說明")), list,
-      h("p", "actions", more)),
-    section("4. 確認", h("div", "panel confirm",
+      h("p", "actions", button("下一步：確認", "btn primary", () => goTo("確認")), more))),
+    step("確認", section("確認", h("div", "panel confirm",
       labelled("名稱", name), labelled("從哪一步開始", from),
       labelled("最早的開始時間（可以不填）", start, "不填時，前面的工作都結束後就會開始。"),
-      summary, enabled ? submit : h("p", "problem", "這個網站是唯讀模式，不能加入排程。"))));
+      summary, enabled ? submit : h("p", "problem", "這個網站是唯讀模式，不能加入排程。")))),
+  ], signal);
   await check();
 }
 
@@ -296,9 +308,13 @@ function stepsText(j) {
   return j.steps.map((s) => (s.status === "waiting" ? s.title : `${s.title}（${STEP_STATE[s.status] || s.status}）`)).join(" → ");
 }
 
-// s = /api/next/queue 的 schedule（唯讀時 null）；send(網址, 內容, 確認文字) 由排程頁提供
+// s = /api/next/queue 的 schedule（唯讀時 null）；send(網址, 內容, 確認文字) 由工作頁提供。
+// 傳回 { running, next, history }，沒有內容時 null
 export function schedulePanels(s, send) {
-  if (!s) return [section("接下來", h("p", "empty", "這個網站是唯讀模式，不能建立或調整排程。"))];
+  if (!s) {
+    return { running: null, history: null,
+      next: section("接下來", h("p", "empty", "這個網站是唯讀模式，不能建立或調整排程。")) };
+  }
   const url = (j, action) => `/api/next/schedule/${enc(j.job)}/${action}`;
   const queued = s.queued.map((j, i) => {
     const detail = [stepsText(j), changesText(j.changes), estimateText(j.estimate),
@@ -332,15 +348,15 @@ export function schedulePanels(s, send) {
     return li;
   });
   const status = s.paused ? "排程已暫停。執行中的工作會繼續，但不會開始下一個。" : s.waiting ? `${s.waiting}。` : "";
-  return [
-    running.length ? section("正在執行的重建", h("ul", "rows panel", ...running)) : null,
-    section("接下來",
-      h("p", "actions flush", link("#/build", "btn primary", "建立重建"),
+  return {
+    running: running.length ? section("正在執行的重建", h("ul", "rows panel", ...running)) : null,
+    next: section("接下來",
+      h("p", "actions flush", link("#/build", "btn primary", "新增重建"),
         act(s.paused ? "繼續排程" : "暫停排程", "pause", () => send("/api/next/schedule/pause", { paused: !s.paused }))),
       status ? h("p", "sub", status) : null,
       queued.length ? h("ul", "rows panel", ...queued) : h("p", "empty", "沒有排隊中的重建。")),
-    history.length ? section("排程的紀錄", h("ul", "rows panel", ...history)) : null,
-  ];
+    history: history.length ? section("排程的紀錄", h("ul", "rows panel", ...history)) : null,
+  };
 }
 
 // ================================================================ 結果頁：版本

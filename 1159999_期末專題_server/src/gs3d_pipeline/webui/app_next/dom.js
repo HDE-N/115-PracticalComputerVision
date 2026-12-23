@@ -55,11 +55,16 @@ export function row(title, detail, tag, state) {
     tag ? h("span", `tag ${state || ""}`, tag) : null);
 }
 
+// 場景的短名稱：說明文字中括號前面的部分；例："教室（B0397 錄影）" → "教室"
+export function shortName(text) {
+  return text.split(/[（(]/)[0].trim() || text;       // 例外：整段都在括號裡
+}
+
 // 場景切換的按鈕列；base 例："#/results/"
 export function scenePills(base, scenes, current) {
   return h("nav", "pills", ...scenes.map((s) => {
-    const a = link(`${base}${encodeURIComponent(s.scene)}`, "pill", s.scene);
-    a.title = s.title;
+    const a = link(`${base}${encodeURIComponent(s.scene)}`, "pill", shortName(s.title));
+    a.title = `${s.title}（${s.scene}）`;
     if (s.scene === current) a.setAttribute("aria-current", "page");
     return a;
   }));
