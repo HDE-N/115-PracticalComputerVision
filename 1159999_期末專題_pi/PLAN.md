@@ -11,6 +11,8 @@
 > P5d（B0397 錄影，第 10.15 節）：使用者同意（2026-12-19：「同意，五項都照建議，開始寫 P5d」）；
 > 程式與單元測試完成，伺服器檢查通過（2026-12-19：ruff 全過、pytest 159 通過）；**2026-12-19 Pi 實機驗收通過**
 > （第 10.15 節實作紀錄：19 段、1120 秒、5605 張、掉幀 0、最高 71.1°C、時鐘 sensor；壓力測試，不傳伺服器；M9c 用之後建模的錄影）。
+> P6（教室重錄前的修正，第 11 節）：使用者同意（2026-12-23：「請開始寫計畫書並修改程式」）；程式與單元測試已寫，
+> **尚未執行**伺服器檢查與 Pi 實機驗收。
 > 第 4 節的 6 項都採用建議值。
 > 來由（2026-12-13 使用者）：
 > 1. Pi 的程式單獨放在 `1159999_期末專題_pi`。
@@ -318,7 +320,7 @@ power:
 | 列表 | `photo/<scene>/<session>`：建立時間、組數、待重拍數、大小、備註第一行、是否已結束（有 `session_summary.json`）、是否開著 |
 | 內容 | 每組：時間差、待重拍原因、兩台縮圖（1/8 尺寸解碼）。點縮圖開大圖（1/2 尺寸） |
 | 下載 | 單一檔案（jpg、json、notes.txt、SHA256SUMS），原檔原樣送出 |
-| 傳到伺服器 | 顯示可直接複製的 rsync 指令。Pi 的使用者名稱取自程式，IP 取自瀏覽器連線的位址，伺服器目的地留 `<伺服器資料夾>` 由使用者替換：`rsync -av --progress piuser@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<scene>/<session>/ <伺服器資料夾>/<scene>/<session>/` |
+| 傳到伺服器 | 顯示可直接複製的 rsync 指令。Pi 的使用者名稱取自程式，IP 取自瀏覽器連線的位址，伺服器目的地留 `<伺服器資料夾>` 由使用者替換：`rsync -av --progress <Pi 帳號>@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<scene>/<session>/ <伺服器資料夾>/<scene>/<session>/` |
 | 備註 | `notes.txt`，上限 10 KB，寫入後 fsync |
 | 刪除 | 整個 session，網頁二次確認，請求要帶上 session 名稱，伺服器端核對後才刪。開著的 session 不能刪。刪除後在訊息區記錄 |
 
@@ -748,7 +750,7 @@ config/rig_history/         每次寫入前的備份
 - 最高溫度 73.0°C（門檻 < 75°C，接近上限）；電壓不足 0 次；時鐘 `v4l2_buffer`；對焦讀回 130 / 145 與標定相同。
 - 與第 3 項不同：每段錄影約 4 分鐘，沒有連續 10 分鐘；第 5 項檔案區的操作沒有回報。
   使用者決定以此通過；**之後找機會連續錄 10 分鐘，確認溫度不超過 75°C**。
-- 傳到伺服器：使用者以 rsync（Pi 的 SSH 埠 <埠號>）傳輸，共 5.7 GB。
+- 傳到伺服器：使用者以 rsync 傳輸，共 5.7 GB。
 
 ### 8.8 需要使用者決定（建議值寫在前面）
 1. **時間戳來源**：
@@ -1564,3 +1566,107 @@ video/<scene>/<session>/
   - 檔案頁：2×2 縮圖、下載的 `quad.mjpeg` 播放、刪除片段、錄影中刪除正在錄的 session 被拒絕、舊 USB 錄影顯示，都正常。
   - 這次錄影只是壓力測試、不能建模，不傳到伺服器（2026-12-19 使用者）。第 6 項第 6 步改由之後實際建模用的錄影代替，
     伺服器能不能讀在 M9c 驗收。
+
+## 11. P6：教室重錄前的修正（2026-12-23 使用者同意，開始實作）
+
+**目標**：修正 2026-12-23 檢查程式時找到、會影響教室重錄（`room_002`）的 4 個問題。不加新頁面、不加設定項目、不改門檻。
+
+### 11.1 影像的明暗範圍存錯
+
+**問題**
+- `create_video_configuration` 沒有指定 `colour_space`。picamera2 對 1280×720 以上的影片預設用 `Rec709`：
+  亮度只有 16–235，色彩用 BT.709 矩陣。
+- `JpegEncoder` 把 YUV420 直接交給 `simplejpeg.encode_jpeg_yuv_planes`，不做轉換；JPEG 的規定是亮度 0–255、BT.601 矩陣。
+- 所以存下來的影像白色偏灰（最多約 235）、黑色不夠黑（最低約 16），顏色也略偏。
+- 依據：
+  - picamera2 `picamera2.py`、`encoders/jpeg_encoder.py`，libcamera `color_space.cpp`（main 分支，2026-12-23 查）；
+  - B0397 的影像中，白色最亮約 235–240（目視），過曝比例（≥ 250）幾乎沒有出現過。
+- Pi 上是 picamera2 0.3.39，沒有逐行對照這一版，所以要在實機確認（第 11.6 節第 3 步）。
+
+**做法**
+- `create_video_configuration` 加上 `colour_space=ColorSpace.Sycc()`（亮度 0–255、BT.601；picamera2 拍照片時的預設值）。
+- 設定後讀回相機實際採用的色彩格式（`camera_configuration()["colour_space"]`）。
+  不是 `sYCC` 時在相機設定區顯示事件，照樣啟動。
+- `session.json` 的 `quad` 加 `colour_space`；相機設定區也顯示。沒有這個欄位 = 修正前拍的（亮度 16–235）。
+
+**影響**
+- 標定：角點位置不受影響，`rig.yaml` 照用。
+- 亮度數值：新值 ≈ (舊值 − 16) × 255 / 219，例：45 → 34、100 → 98、150 → 156。門檻 100–150 幾乎不受影響，不改。
+- 過曝比例（≥ 250）恢復作用，伺服器的過曝檢查也是。門檻不改。
+- 每個設定檔都要重新「自動調整」並儲存。
+- **修正前後的影像不要放在同一個場景**。已經拍好的資料不處理。
+- `tools/` 的評估工具不改（只用來對焦與測 fps）。
+
+### 11.2 SSH 斷線時錄影中止
+
+**問題**：SSH 斷線或關掉終端機時，系統對程式送出 SIGHUP。Python 的預設是直接結束，不會跑收尾：
+最後一段沒有 `segment.json`、整個 session 沒有 `session_summary.json`，現場也不一定會發現錄影停了。
+
+**做法**
+- 啟動時忽略 SIGHUP：程式與錄影繼續，瀏覽器重新整理就能接著操作。
+- Ctrl+C 與 SIGTERM 照舊（先停止錄影、結束 session、關閉相機）。
+- 斷線後要關掉程式：重新登入，用 `pgrep -af pi_rig` 找到行程，再 `kill <PID>`（SIGTERM）。
+- README 與教室重錄檢查表加上：建議在 `tmux` 裡啟動，重新登入後可以接回原本的畫面。沒有 `tmux` 也能用。
+
+### 11.3 太暗或白平衡沒鎖定時，錄影前提醒
+
+**問題**
+- `room`、`outdoor` 設定檔是空的，套用後是增益 1、白平衡自動，錄影中顏色會變。
+- `room_001` 的亮度中位數只有 45，開始錄影時沒有任何提醒。
+
+**做法**：`Rig.record_check()` 列出提醒，**只提醒，不阻止**：
+
+| 項目 | 條件 |
+|---|---|
+| 白平衡 | 沒有鎖定（`AwbEnable` 不是 False） |
+| 亮度 | 目前畫面 4 格亮度的中位數不在 `tuning.brightness_min`–`brightness_max`（100–150，同自動調整） |
+
+- 沒有錄影時，錄影區一直顯示目前的提醒。按「開始錄影」時有提醒就跳出確認，可以照樣開始。
+- 照樣開始時，提醒寫進訊息與 `session_summary.json` 的 `warnings`。
+- 亮度依當時鏡頭對著的畫面計算，所以要對著一般的牆面與地板看，不要對著燈或窗。
+
+### 11.4 錄影附上當時的標定
+
+**問題**：`session.json` 只記標定的時間（`rig_state`），內外參要另外從 Pi 複製 `config/rig.yaml`。
+重新標定後才去拿就會拿錯。使用者要求每個資料集都用自己的內外參。
+
+**做法**
+- 開始錄影時，把當時的 `config/rig.yaml` 原樣複製到 `video/<scene>/<session>/rig.yaml`，`session.json` 的 `rig_file` 記檔名。
+- 沒有 `rig.yaml` 或讀不到時照樣錄影，`rig_file` 是 null，網頁顯示提醒。
+- 標定狀態不是「已標定」時也照樣複製（內容以 `rig_state` 的說明為準）。
+- 伺服器不用改：匯入時多一個檔案，不影響讀取。之後可以直接用這一份當場景的 `rig_file`。
+- 拍照的 session 不改。
+
+### 11.5 模組與測試
+
+| 模組 | 修改 |
+|---|---|
+| `quadcam.py` | `picamera2_backend` 多回傳 `ColorSpace.Sycc()`；設定、讀回色彩格式；`colour_space_name`；`info()` 加 `colour_space` |
+| `photo.py` | `session_fields` 的 `quad` 加 `colour_space`（拍照、標定、錄影共用） |
+| `recorder.py` | `rig_yaml`（bytes）寫成 `rig.yaml`；`session.json` 加 `rig_file` |
+| `app.py` | `record_check`、`record_start` 傳入 `rig.yaml`；`install_signals`（SIGTERM、SIGHUP） |
+| `web/index.html` | 錄影區的提醒與確認；相機設定區顯示色彩格式 |
+
+測試（伺服器，假相機）：
+- 色彩格式有傳給 picamera2、讀回並記在 `session.json`；相機改成別的格式時有事件；
+- 忽略 SIGHUP、SIGTERM 照舊；
+- 提醒：太暗、太亮、白平衡自動、都正常；照樣開始時寫進 `warnings`；錄影中不計算；
+- `rig.yaml` 和原檔的 bytes 相同；沒有 `rig.yaml` 時照樣錄影。
+
+### 11.6 驗收（使用者）
+
+1. 伺服器 `ruff check .` 與 `python -m pytest` 全過。
+2. Pi `git pull` 後啟動，相機設定區顯示「色彩 sYCC」，沒有色彩格式的事件。
+3. 鏡頭對著亮著的燈，過曝比例大於 0（以前是 0）。
+4. 要用的設定檔重新「自動調整」並「儲存到 pi.yaml」。
+5. 白平衡按「自動」，錄影區出現提醒，按「開始錄影」會跳出確認；按取消就不錄。改成固定後提醒消失。
+6. 錄 1 分鐘：fps 約 5、掉幀 0；檔案頁的 session 有 `rig.yaml`，
+   `sha256sum config/rig.yaml <session 資料夾>/rig.yaml` 兩者相同。
+
+SSH 斷線由單元測試驗證，不列入驗收（CLAUDE.md 第 1 節第 10 項）。
+
+### 11.7 這次不做（2026-12-23 檢查時另外提出）
+
+- 網頁沒有密碼：不處理。目前是校內網，外網連不進來（2026-12-23 使用者確認）。
+- `config/pi.yaml`、`rig.yaml` 由程式改寫又在 git 裡，`git pull` 前要先還原。
+- `app.py` 拆分、USB 時期剩下的程式。

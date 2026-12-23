@@ -27,6 +27,7 @@ session 的共用部分（PhotoSession）與相機部分（QuadShot）分開：
      QuadShot（P5b，2026-12-18）
 P5b（2026-12-18）：相機部分拆成 QuadShot 與 UsbShot；拍照改用 B0397。
 P5c（2026-12-18）：標定也改用 B0397（每格數角點）；刪除 UsbShot、pick_synchronized（USB 拍照與標定不再使用）。
+P6（2026-12-23）：session.json 的 quad 加 colour_space（沒有這個欄位 = 修正前拍的，亮度 16–235；PLAN.md 第 11.1 節）。
 """
 
 from __future__ import annotations
@@ -164,7 +165,7 @@ class QuadShot:
         rb = self.quad.readback()
         return {"format_version": QUAD_FORMAT, "camera": MODEL,
                 "quad": {k: info[k] for k in ("size", "tile", "bit_depth", "frame_duration_us", "expected_fps",
-                                              "jpeg_quality")}
+                                              "jpeg_quality", "colour_space")}
                 | {"tiles": {str(k): v for k, v in sorted(self.tiles.items())},
                    "display_rotation": {str(k): v for k, v in sorted(self.rotation.items())}},
                 "cameras": [{"id": rx, "name": f"RX{rx}", "tile": pos, "rect": list(tile_rect(pos, size))}

@@ -527,7 +527,8 @@ Pi 專案 P5b 的格式（`../1159999_期末專題_pi/PLAN.md` 第 10.13 節；P
 <session>/
   session.json            format_version: 2（沒有這個欄位 = USB 相機）、camera: "B0397"、mode: "scene"、scene、session、profile、
                           quad{size [寬, 高], tile [寬, 高], bit_depth, frame_duration_us, expected_fps, jpeg_quality,
-                               tiles{"<RX>": [列, 行]}, display_rotation{"<RX>": 0 | 90 | 180 | 270}}、
+                               tiles{"<RX>": [列, 行]}, display_rotation{"<RX>": 0 | 90 | 180 | 270},
+                               colour_space（Pi P6 起，"sYCC" = 亮度 0–255；沒有這個欄位 = P6 之前，亮度 16–235）}、
                           cameras[{id: 0–3, name: "RX<i>", tile: [列, 行], rect: [x, y, 寬, 高]}]、
                           controls{wanted, readback, mismatch}（4 顆共用）
   session_summary.json、SHA256SUMS、notes.txt：同 USB
@@ -584,7 +585,8 @@ Pi 專案 P5d 的格式（`../1159999_期末專題_pi/PLAN.md` 第 10.15 節；P
   session.json            mode: "video"、format_version: 2、camera: "B0397"、scene、session、profile、segment_s、
                           clock（"sensor" | "monotonic"）、clock_check{frames, ok, reason, lag_ms_median, lag_ms_range}、
                           t0_ns（按下開始的時間）、quad{…, frame_duration_us, expected_fps}、cameras[{id, name, tile, rect}]、
-                          controls（4 顆共用）、rig_state
+                          controls（4 顆共用）、rig_state、rig_file（Pi P6 起："rig.yaml" 或 null）
+  rig.yaml                Pi P6 起：開始錄影時的標定（格式見第 23 節）。只供取用與核對，伺服器仍讀場景的 rig_file
   session_summary.json、notes.txt：同 USB（cameras 的鍵是 "quad"）
   seg_NNNN/
     quad.mjpeg            4 合 1 JPEG 依序相接（Pi 的編碼器輸出，原始 bytes）

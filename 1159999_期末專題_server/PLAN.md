@@ -2195,7 +2195,7 @@ README、CHANGELOG。先改文件再寫程式。
 **現況（2026-12-16 查過）**
 - Pi 網頁（`pi_rig/app.py`）聽 `0.0.0.0:8000`；`GET /api/files` 回傳資料根目錄 `root` 與每個 session 的
   種類（photo / calib / video）、場景、時間、設定檔、片段數、未正常結束的片段數、長度、大小、是否已結束、是否正在錄。
-- 目前傳檔：使用者照 Pi 網頁顯示的指令手動 rsync（SSH 埠 <埠號>，使用者 piuser），table_001 兩段共 5.7 GB。
+- 目前傳檔：使用者照 Pi 網頁顯示的指令手動 rsync，table_001 兩段共 5.7 GB。
 - ingest 要求 `--source` 底下有 `session.json`，且其中的 `scene` 等於 `--scene`：所以**場景名稱要和 Pi 上的場景名稱相同**。
   ingest 會用各片段的 SHA256SUMS 檢查檔案，下載時不用另外驗證。
 - 伺服器有 `~/.ssh/id_ed25519`、rsync、ssh；Pi 是否已接受這把金鑰未知（下載前要設定，見「驗收」第 0 項）。
@@ -2211,7 +2211,7 @@ README、CHANGELOG。先改文件再寫程式。
   - 已經下載過：再執行只補新的或不同的檔案（rsync 不加 `--delete`，只增不刪），用於 Pi 上接續過的 session；
   - 進度：每 10 秒印一行（已傳 / 總量、速度、預估剩餘），寫進工作的 output.log；
   - 結束碼：0 完成、1 錯誤（連不上、金鑰、空間不足…）、130 中斷（下次再執行會從 `.partial_` 接續）。
-- Pi 的連線設定（決定 1）：`host`（Pi 的 IP）、`user`（piuser）、`ssh_port`（22）、`web_port`（8000）、
+- Pi 的連線設定（決定 1）：`host`（Pi 的 IP）、`user`（Pi 帳號）、`ssh_port`（SSH 埠）、`web_port`（8000）、
   `data_root`（`/mnt/ssd/3dgs_capture`，與 `/api/files` 的 `root` 不同時停止）。不存密碼。
 - 程式：`adapters/pi.py`（讀 Pi 網頁、組 rsync 指令、解析 rsync 進度；第 3 層），`cli.py` 加 `pi` 子指令。
 
@@ -2287,7 +2287,7 @@ README、CHANGELOG。先改文件再寫程式。
 7. box_001：(a) 網頁上唯讀（建議；它是 parity 測試的基準，改了 parity 會不過） (b) 可以改
 
 **驗收**（使用者執行；不含手動停止工作）
-0. （只做一次）讓伺服器能免密碼連 Pi：`ssh-copy-id -p 22 piuser@<Pi IP>`，再 `ssh -p 22 -o BatchMode=yes piuser@<Pi IP> true` 不問密碼；
+0. （只做一次）讓伺服器能免密碼連 Pi：`ssh-copy-id -p <SSH 埠> <Pi 帳號>@<Pi IP>`，再 `ssh -p <SSH 埠> -o BatchMode=yes <Pi 帳號>@<Pi IP> true` 不問密碼；
    把 Pi 的 IP 填進決定 1 的位置。
 1. `bash scripts/check.sh` 全部通過。
 2. `gs3d serve`：
@@ -3225,7 +3225,7 @@ cd ~/115-PracticalComputerVision/1159999_期末專題_server && conda activate g
 bash scripts/check.sh 2>&1 | tee workspace/m9a_check.log
 python -m pytest -m parity 2>&1 | tee workspace/m9a_parity.log
 # pipeline.yaml 的 pi.host 沒有設定（2026-12-18 第一次執行時 gs3d pi list 提示），改用 rsync 下載整個 p5b_test 場景
-rsync -av --progress -e "ssh -p 22" piuser@<Pi 的 IP>:/mnt/ssd/3dgs_capture/photo/p5b_test/ workspace/incoming/p5b_test/
+rsync -av --progress -e "ssh -p <SSH 埠>" <Pi 帳號>@<Pi IP>:/mnt/ssd/3dgs_capture/photo/p5b_test/ workspace/incoming/p5b_test/
 S=$(ls workspace/incoming/p5b_test | tail -1)       # session 資料夾名稱
 gs3d run ingest --scene p5b_test --source workspace/incoming/p5b_test/$S 2>&1 | tee workspace/m9a_ingest.log
 gs3d run preprocess --scene p5b_test 2>&1 | tee workspace/m9a_preprocess.log
@@ -4562,6 +4562,108 @@ table_002 1.4–2.3% 對 1.6–2.4%）。下排晚一幀（Pi 第 10.8 節）不
 2. 開啟範圍：(a) 預設關閉，只有 room_001 通過驗收後開啟（建議） (b) 教室範本也一併開啟
 3. 驗收標準：(a) 照 F（建議） (b) 只由使用者看圖決定
 4. 何時開始：(a) 先寫新檔案與測試，其餘等 park 跑完（建議） (b) 全部等 park 跑完
+
+### 5.34 計劃書：連線資訊不進 git（2026-12-23；使用者：「這些內容（比如ip）都千萬不可以push上github」；**待使用者同意**）
+
+規則已寫進倉庫根目錄的 `CLAUDE.md`，兩個專案文件裡的 SSH 埠、帳號、主機名稱已換成佔位符。這一節是還要改程式的部分。
+
+#### A. 現況
+- `configs/pipeline.yaml` 受 git 追蹤，而程式與說明都請使用者把 Pi 的 IP 填進它的 `pi.host`：填了就會跟著 push。目前是 `null`，還沒有發生。
+- 同一段的 `user`、`ssh_port` 是實際值，`tests/unit/test_adapters_pi.py` 也用同樣的值；這兩項已經在 GitHub 的歷史裡。
+
+#### B. 做法
+1. 新的本機檔案 `configs/pi.local.yaml`（`.gitignore` 的 `*.local.*`，不會上傳）放 `host`、`user`、`ssh_port`。
+   只有 `gs3d pi` 與網站的下載功能讀它，**不併入** `load_config`：重建的 `config_used.yaml`、設定的 hash 都不會有連線資訊，
+   換 IP 也不會讓既有的 run 被當成設定不同。
+2. `configs/pipeline.yaml` 的 `pi` 只留 `web_port`、`data_root`、`timeout_s`；schema 刪除三個連線欄位。
+   沒有本機檔案時照舊提示，訊息改成說明要建立哪個檔案、內容怎麼寫。
+3. 測試改用範例值（`192.0.2.x`、`piuser`）；Pi 專案 `config/pi.yaml` 的註解也去掉帳號。
+4. push 前自動檢查：倉庫根目錄的 `scripts/check_secrets.sh`，同一個檔案也能當 git 的 `pre-push` hook。
+   有疑似的內容就擋下並列出內容；使用者自己 push 時也有效。hook 由使用者執行一次指令啟用（見腳本開頭）。
+
+#### C. 檔案與驗收
+- 改：`config/schema.py`、`adapters/pi.py`、`configs/pipeline.yaml`、`webui/app_next/create.js`、`webui/static/app.js`（提示文字）、
+  `test_adapters_pi.py`、README、`docs/webui.md`、`docs/data_contracts.md`。新增：`scripts/check_secrets.sh`、`scripts/hooks/pre-push`。
+- 驗收：`scripts/check.sh` 全過；填好本機檔案後 `gs3d pi list` 列得出錄影、`git status` 看不到這個檔案；
+  在暫存的測試檔放一個假 IP，檢查指令會擋下。
+- 會改到既有的設定與 schema：**等 park 重建跑完才做**。
+
+#### D. 需要使用者決定
+1. 本機設定檔：(a) 照 B（建議） (b) 只用環境變數，每次開終端機都要設定
+2. push 前自動檢查：(a) 加 hook（建議） (b) 只靠 `CLAUDE.md` 的規則，由 Claude 檢查
+3. 已經在 GitHub 歷史裡的 SSH 埠、帳號、主機名稱：(a) 不改寫歷史（建議：沒有 IP、金鑰、密碼，而且是校內網；改寫要 force push，
+   Pi 上的倉庫也要重新下載） (b) 改寫歷史
+
+### 5.35 M12 計劃書：瀏覽錄影、標記不要用的時間段（2026-12-23；使用者：「我希望可以新增影片瀏覽與簡單的剪輯功能（只要能夠讓使用者標注哪些時間段不要使用即可）」；**待使用者同意**）
+
+錄影裡可能有不好的片段（有人入鏡、晃動、相機沒對著場景），程式判斷不出來，要由人看過並標記。
+重建時跳過標記的時間段，**原始錄影完全不動**，標記隨時可以改或取消。
+
+#### A. 現況
+- 網站只能看到每份錄影的抽樣縮圖，不能播放。`quad.mjpeg` 是 4056×3040 的 JPEG 依序相接，每張約 2.5 MB、每秒約 5 張，瀏覽器不能直接播放。
+- preprocess 只依清晰度、畫面有沒有變、張數上限挑影格，沒有地方排除指定的時間。
+- room_001 的 6 段錄影共約 97 分鐘，用 1 倍速看太久，要能快轉。
+
+#### B. 頁面（新網站，「掃描」風格）
+`#/footage/<場景>/<錄影>`，從兩個地方進入：「用錄影建立新場景」的錄影清單、「建立」頁的來源錄影。
+
+- **播放**：4 顆鏡頭一起看（依拍攝時的顯示旋轉轉正）；點其中一格放大看。1、2、4、8 倍速；可以逐張前後移動。
+- **時間軸**：整份錄影一條，顯示目前位置、標記的範圍（色塊加斜線，不只靠顏色）。拖曳移動；可以放大到前後 1 分鐘。
+- **標記**：按「從這裡開始不用」，播到結束處按「到這裡為止」。標記後可以調整頭尾、改原因、刪除、復原上一步。
+- **原因**（選填）：有人入鏡、晃動或模糊、太暗或過曝、沒有對著場景、其他。
+- **清單**：每個標記的起訖時間、長度、原因，按一下跳過去看；下面寫合計不用幾分幾秒、占多少。
+- **鍵盤**：空白鍵播放或暫停、左右鍵前後一張（加 Shift 是 5 秒）、`I` 開始、`O` 結束、`Z` 復原。
+- 每次改動自動儲存，畫面寫「已儲存」；存不進去時保留在畫面上並說明原因。
+- 播放遇到標記的範圍照樣播，畫面加上「不使用」；另有「跳過標記的部分」開關，用來確認剩下的內容。
+
+#### C. 怎麼播放
+每一張由伺服器即時解碼成小圖（1/4 尺寸，4 格約 1014×760）送出，瀏覽器先抓好後面幾張。
+- 不用先轉檔，也不佔硬碟。快轉時跳著取，每秒取的張數不變，所以 8 倍速不會更吃力。
+- 單顆放大時取 1/2 尺寸。解碼用 CPU，不佔訓練的 GPU；實際速度還沒量過，做好後先量，播不順再改成預先轉成小影片。
+
+#### D. 標記存在哪裡
+`configs/video_marks/<場景>/<錄影>.yaml`，每份錄影一個檔案：
+```yaml
+session: "20261219_172048"
+ranges:                        # 秒，從按下開始錄影算起（同 frames.csv 的 t_s）；含頭尾，依時間排序、不重疊
+  - {start_s: 312.4, end_s: 327.0, reason: person}
+```
+- 存檔前檢查：時間在錄影範圍內、開始早於結束；重疊的自動合併。先寫暫存檔再換名稱，不會留下寫一半的檔案。
+- 兩個分頁同時改時，後存的會被擋下並請使用者重新載入，不會蓋掉另一邊。
+- 用別的名稱建立場景（M11b 的硬連結）時，標記一起複製。
+
+#### E. 重建時怎麼用（preprocess）
+- 量測之前就排除標記內的 4 合 1。`frames.csv` 仍列出這些影格，原因寫「人工標記：有人入鏡」等，查得到為什麼沒用。
+- 時間軸圖標出人工排除的範圍；「連續幾秒沒有保留影格」的檢查扣除人工排除的時間，不誤報。
+- 用到的標記存一份在 run 資料夾（`video_marks.json`），`stats.json` 記段數、秒數、張數。之後改標記，不影響已經完成的結果。
+- 張數上限不變，所以排除之後，剩下的時間會分到更多張。
+- 「建立」頁顯示這份錄影標記了幾段；標記和目前結果用的不同時，從 preprocess 開始重跑，並寫出原因。
+- **沒有標記時，結果和現在完全相同**（用 parity 測試確認）。
+- 限制：排除很長一段時，前後兩部分要拍到相同的東西才接得起來。頁面會提醒，不阻止。
+
+#### F. 階段與檔案
+| 階段 | 內容 | 檔案 | 何時 |
+|---|---|---|---|
+| **M12a** | 播放、標記、儲存 | 新增 `webui/footage.py`、`webui/app_next/footage.js` 與測試；改 `webui/preview.py`、`app.js`、`create.js`、`app.css` | park 重建不會讀這些檔案，可以現在做 |
+| **M12b** | preprocess 排除標記；「建立」頁的提示 | 改 `core/video.py`、`steps/preprocess_video*.py`、`webui/rebuild.py`、`intake.py`、`build.js`、`docs/`、測試 | 等 park 跑完 |
+
+M12a 完成到 M12b 完成之間，頁面會寫明「標記已儲存，重建功能還沒有套用」。
+
+#### G. 驗收
+1. 單元測試、ruff、mypy；M12b 另外跑 parity。
+2. 使用者在瀏覽器看 room_001 的一段錄影：播放順暢、4 倍速看得完；標記兩段，重新整理後還在。
+3. M12b：標記 table_002 一段錄影的 20 秒，只重跑 preprocess（`--no-latest`）。`frames.csv` 中那 20 秒全部是「人工標記」，
+   `images/` 沒有那段時間的檔案；刪除標記後再跑一次，保留的影像和原本相同。
+
+#### H. 這次不做
+剪輯後輸出新影片、裁切畫面、照片模式、USB 相機的錄影（table_001）、依清晰度自動建議片段（可以之後加）。
+
+#### I. 需要使用者決定（建議值寫在前面）
+1. 標記存放：(a) `configs/video_marks/`，和場景檔一起進 git，有備份（建議；內容只有時間與固定的原因） (b) `workspace/`，只在本機
+2. 播放：(a) 即時產生小圖（建議；不用等、不佔空間） (b) 先轉成小影片，較順但每段要先等轉檔
+3. 標記範圍：(a) 4 顆鏡頭一起不用（建議；4 顆是同一瞬間，挑影格本來就以整張為單位） (b) 每顆鏡頭分開標記
+4. 原因：(a) 5 個固定選項（建議） (b) 可以自由輸入（會跟著標記檔上傳到 GitHub）
+5. 順序：(a) 現在先做 M12a，park 跑完再做 M12b（建議） (b) 全部等 park 跑完
 
 ## 6. 驗收基準（box_001，原資料夾 2026-12-12 的結果）
 

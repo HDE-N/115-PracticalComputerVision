@@ -4,6 +4,7 @@
 每張影格先呼叫 post_callback（metadata 含 SensorTimestamp，ns），再呼叫 Output.outputframe，
 timestamp = SensorTimestamp / 1000 − 這次啟動第一張的（µs），同 picamera2 Encoder._timestamp。
 控制項立即生效，下一張影格的 metadata 才看得到；曝光依行時間量化（× 0.9976，同實機 10000 → 9976）。
+色彩格式（P6）：camera_configuration() 回傳設定時的值；測試以 adjusted 模擬 libcamera 改成別的格式。
 
 程式來源：① pytest、numpy ② 假 picamera2 的介面依 picamera2 原始碼（Picamera2、JpegEncoder、Output）③ 自行撰寫
 """
@@ -19,6 +20,7 @@ import pytest
 
 from pi_rig.quadcam import (
     QuadCamera,
+    colour_space_name,
     controls_mismatch,
     i2cset_args,
     rotate,
@@ -102,8 +104,22 @@ class FakeEncoder:
         self.num_threads, self.q = num_threads, q
 
 
+class FakeColourSpace:
+    """libcamera.ColorSpace 的替身：str() 的格式同 py_color_space.cpp。"""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"<libcamera.ColorSpace '{self.name}'>"
+
+
+SYCC = FakeColourSpace("sYCC")
+
+
 class FakePicam2:
     fail_starts = 0             # 接下來幾次啟動沒有影格（HAT 逾時）
+    adjusted: ClassVar[FakeColourSpace | None] = None      # configure 後實際採用的色彩格式（None = 同設定的值）
     instances: ClassVar[list[FakePicam2]] = []
 
     def __init__(self) -> None:
@@ -125,6 +141,10 @@ class FakePicam2:
 
     def configure(self, config: dict[str, Any]) -> None:
         self.config = config
+
+    def camera_configuration(self) -> dict[str, Any]:
+        assert self.config is not None
+        return {**self.config, "colour_space": FakePicam2.adjusted or self.config["colour_space"]}
 
     def set_controls(self, controls: dict[str, Any]) -> None:
         self.controls_log.append(dict(controls))
@@ -169,8 +189,8 @@ class FakePicam2:
         return out
 
 
-def _backend() -> tuple[Any, Any, Any]:
-    return FakePicam2, FakeEncoder, FakeOutput
+def _backend() -> tuple[Any, Any, Any, Any]:
+    return FakePicam2, FakeEncoder, FakeOutput, SYCC
 
 
 @pytest.fixture
@@ -181,6 +201,7 @@ def qcfg() -> dict[str, Any]:
     c["quadcam"].update(first_frame_wait_s=0.05)
     c["camera"].update(reconnect_after_s=60.0)
     FakePicam2.fail_starts = 0
+    FakePicam2.adjusted = None
     FakePicam2.instances.clear()
     return c
 
@@ -203,7 +224,7 @@ def test_open_configures_and_starts(qcfg: dict[str, Any]) -> None:
     try:
         cam = q.picam2
         assert runs == [i2cset_args(10)]                                        # 先把 HAT 設成 4 合 1
-        assert cam.config == {"main": {"size": (4056, 3040), "format": "YUV420"},
+        assert cam.config == {"main": {"size": (4056, 3040), "format": "YUV420"}, "colour_space": SYCC,
                               "sensor": {"output_size": (4056, 3040), "bit_depth": 12}, "buffer_count": 4,
                               "controls": {"FrameDurationLimits": (100000, 100000)}}
         assert cam.post_callback is not None and (cam.encoders[0].q, cam.encoders[0].num_threads) == (90, 4)
@@ -212,6 +233,20 @@ def test_open_configures_and_starts(qcfg: dict[str, Any]) -> None:
         i = q.info()
         assert i["running"] and i["start_retries"] == 0 and i["restarts"] == 0 and i["frames"] == 1
         assert i["size"] == [4056, 3040] and i["tile"] == [2028, 1520] and i["error"] is None
+        assert i["colour_space"] == "sYCC" and i["events"] == []
+    finally:
+        q.stop()
+
+
+def test_colour_space_adjusted_by_libcamera(qcfg: dict[str, Any]) -> None:
+    """相機改用別的色彩格式：照樣啟動，記下實際的格式並顯示事件（PLAN.md 第 11.1 節）。"""
+    assert colour_space_name(SYCC) == "sYCC" and colour_space_name(None) == "None"
+    FakePicam2.adjusted = FakeColourSpace("Rec709")
+    q, _ = _open(qcfg)
+    try:
+        i = q.info()
+        assert i["running"] and i["colour_space"] == "Rec709"
+        assert len(i["events"]) == 1 and "色彩格式是 Rec709" in i["events"][0]
     finally:
         q.stop()
 

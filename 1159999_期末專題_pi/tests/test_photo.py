@@ -84,6 +84,7 @@ def test_quad_session_files(cfg: dict[str, Any], fake_quad: FakeQuad, monkeypatc
     assert sj["mode"] == "scene" and sj["scene"] == "box_quad" and sj["profile"] == "object"
     tw, th = QUAD_SENSOR[0] // 2, QUAD_SENSOR[1] // 2
     assert sj["quad"]["size"] == QUAD_SENSOR and sj["quad"]["tile"] == [tw, th]
+    assert sj["quad"]["colour_space"] == "sYCC"             # P6：亮度 0–255（沒有這個欄位 = 修正前拍的）
     assert sj["quad"]["display_rotation"] == {str(k): v for k, v in ROT.items()}
     assert sj["quad"]["tiles"] == {str(k): list(v) for k, v in cfg["quadcam"]["tiles"].items()}
     assert [c["name"] for c in sj["cameras"]] == ["RX0", "RX1", "RX2", "RX3"]

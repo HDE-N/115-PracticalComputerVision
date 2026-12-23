@@ -2,6 +2,7 @@
 
 <storage.root>/video/<scene>/<session>/
   session.json
+  rig.yaml      開始錄影時 config/rig.yaml 的原樣副本（當時的內外參；沒有 rig.yaml 時沒有這個檔）
   seg_0001/{quad.mjpeg, quad.csv, segment.json, SHA256SUMS}
   seg_0002/ …
   notes.txt、session_summary.json
@@ -34,6 +35,7 @@
   ③ 自行撰寫（原資料夾沒有錄影程式）
 P5d（2026-12-19）：改成 B0397（PLAN.md 第 10.15 節）：一個寫入執行緒、quad.mjpeg / quad.csv、感光元件時間的時鐘、
   每張的讀回計數、停止時等在途的影格、相機重新啟動的事件；刪除 USB 的 V4L2 緩衝時鐘與每台一個執行緒的寫法。
+P6（2026-12-23）：session 附上當時的 rig.yaml，session.json 加 rig_file（PLAN.md 第 11.4 節）。
 """
 
 from __future__ import annotations
@@ -68,6 +70,7 @@ SEG_RE = re.compile(r"^seg_(\d{4,})$")
 STREAM = "quad"                          # 片段的檔名主幹（quad.mjpeg、quad.csv）
 STREAM_RE = re.compile(r"^(quad|cam\d+)$")   # 可讀的檔名主幹：B0397 的 quad，或 USB 時代的 cam<i>
 SEGMENT_NAME = "segment.json"
+RIG_NAME = "rig.yaml"                    # session 裡的標定副本
 CSV_COLUMNS = "frame,t_ns,t_read_ns,offset,bytes"
 CLOCK_SENSOR = "sensor"
 CLOCK_MONO = "monotonic"
@@ -422,12 +425,13 @@ class Recorder:
     """一次錄影（一個 session）：start() 建立並開始；stop() 停止；status() 給網頁。
 
     quad：QuadCamera（測試時用假的）。rotation：目前畫面的顯示旋轉（記在 session.json）。
+    rig_yaml：當時 config/rig.yaml 的內容，原樣寫進 session（None = 沒有，不寫）。
     now_ns、free_gb、temp、throttled、stop_wait_s 可替換（測試用）。
     """
 
     def __init__(self, cfg: dict[str, Any], quad: Any, profile: str | None, session_dir: Path, scene: str,
                  clock: str, clock_check: dict[str, Any], *, rotation: Mapping[int, int] | None = None,
-                 rig_text: str = "", note: Callable[[str], None] | None = None,
+                 rig_text: str = "", rig_yaml: bytes | None = None, note: Callable[[str], None] | None = None,
                  now_ns: Callable[[], int] = time.monotonic_ns,
                  free_gb: Callable[[], float | None] | None = None,
                  temp: Callable[[], float | None] = read_temp_c,
@@ -453,6 +457,7 @@ class Recorder:
         self.clock_check = clock_check
         self.rotation = rotation
         self.rig_text = rig_text
+        self.rig_yaml = rig_yaml
         self.stop_wait_s = float(stop_wait_s)
         # 讀回比對的設定值（錄影中相機設定鎖定，不會改變）
         self.wanted = {k: v for k, v in quad.wanted.items() if k in CHECK_KEYS}
@@ -491,7 +496,7 @@ class Recorder:
     # -- 建立
     @classmethod
     def start(cls, cfg: dict[str, Any], quad: Any, profile: str | None, scene: str, **kw: Any) -> Recorder:
-        """檢查 → 決定時鐘 → 建立 session 資料夾與 session.json → 開始接收影格。被拒絕時丟出 CaptureError。"""
+        """檢查 → 決定時鐘 → 建立 session 資料夾、session.json、rig.yaml → 開始接收影格。被拒絕時丟出 CaptureError。"""
         seg_s = float(cfg["record"]["segment_s"])
         if not 0 < seg_s <= MAX_SEGMENT_S:
             raise CaptureError(f"record.segment_s = {seg_s:g} 不合規則（0–{MAX_SEGMENT_S:g} 秒）")
@@ -509,6 +514,8 @@ class Recorder:
         rec = cls(cfg, quad, profile, d, scene, clock, check, **kw)
         rec.t0_ns = rec._now()
         write_json_fsync(d / "session.json", rec._session_info())
+        if rec.rig_yaml is not None:
+            write_bytes_fsync(d / RIG_NAME, rec.rig_yaml)
         fsync_dir(d)
         fsync_dir(d.parent)
         rec._run()
@@ -520,7 +527,8 @@ class Recorder:
         return {"created": self.started, "mode": "video", "scene": self.scene, "profile": self.profile,
                 "session": self.session, **fields, "segment_s": self.seg_s, "t0_ns": self.t0_ns,
                 "clock": self.clock, "clock_check": self.clock_check, "csv_columns": CSV_COLUMNS, "stream": STREAM,
-                "rig_state": self.rig_text, "record": self.cfg["record"], "pi_config": self.cfg,
+                "rig_state": self.rig_text, "rig_file": RIG_NAME if self.rig_yaml is not None else None,
+                "record": self.cfg["record"], "pi_config": self.cfg,
                 "program": f"pi_rig {__version__}"}
 
     def _run(self) -> None:

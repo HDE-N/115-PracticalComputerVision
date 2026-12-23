@@ -55,7 +55,7 @@ bash scripts/check.sh         # ruff lint、mypy、單元測試（含 tests/unit
 - 例（2026-12-19，M9c）：Pi 倉庫與伺服器是同一個 git 倉庫時，Pi 的標定 commit 後直接複製（`cp -n` 不覆蓋已存在的備份）：
   `cp -n ../1159999_期末專題_pi/config/rig.yaml configs/rig_history/rig_20261219.yaml`，
   `cp ../1159999_期末專題_pi/config/rig.yaml configs/rig.yaml`；table_002 的 `rig_file` 指到 `rig_history/rig_20261219.yaml`。
-- 更新方式：從 Pi 取回 `config/rig.yaml`（Pi 的 SSH 埠 <埠號>：`scp -P 22 piuser@<Pi IP>:<Pi 倉庫>/1159999_期末專題_pi/config/rig.yaml <暫存>/`），
+- 更新方式：從 Pi 取回 `config/rig.yaml`（`scp -P <SSH 埠> <Pi 帳號>@<Pi IP>:<Pi 倉庫>/1159999_期末專題_pi/config/rig.yaml <暫存>/`），
   舊檔先存到 `configs/rig_history/rig_<標定日期>.yaml`，再換上新檔。
 - **每個場景用錄影當時的標定**（M9b）：場景檔的 `rig_file` 指定 `configs/` 底下的那一份（省略 = `configs/rig.yaml`）。
   2026-12-22 起 ingest 會比對錄影當時的標定時間，不同就停止；網頁新建場景時自動寫明 `rig_file`。
@@ -93,8 +93,9 @@ gs3d deploy --scene table_001 [--run <export run>] [--dry-run]   # 把 export �
 
 **從 Pi 下載**（`gs3d pi`，網頁的資料頁也用它；M8c）：
 - 第一次使用前（只做一次）：
-  - 在伺服器執行 `ssh-copy-id -p 22 piuser@<Pi IP>`，之後 `ssh -p 22 -o BatchMode=yes piuser@<Pi IP> true` 不會問密碼；
-  - 把 Pi 的 IP 填進 `configs/pipeline.yaml` 的 `pi.host`。
+  - 在伺服器執行 `ssh-copy-id -p <SSH 埠> <Pi 帳號>@<Pi IP>`，之後 `ssh -p <SSH 埠> -o BatchMode=yes <Pi 帳號>@<Pi IP> true` 不會問密碼；
+  - **不要把 Pi 的 IP 填進 `configs/pipeline.yaml`**：這個檔案會上傳到 GitHub。改成讀本機設定檔之前，
+    `pi.host` 保持 `null`，用 Pi 網頁「檔案」顯示的 rsync 指令下載到 `workspace/incoming/<場景>/<session>/`。
 - 列出 Pi 上的 session 要開著 Pi 網頁（`python -m pi_rig`）。
 - 下載到 `workspace/incoming/<場景>/.partial_<session>/`，完成才改名成 `<session>/`；中斷後再執行會接續。
 

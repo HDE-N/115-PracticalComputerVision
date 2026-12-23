@@ -141,9 +141,10 @@ dense:                                 # dense 稠密重建（幾何參考）；
 
 pi:                                    # Pi 拍攝機（M8c：gs3d pi list / fetch、網頁的資料頁）；不存密碼，下載用 ssh 金鑰
   # 第一次使用前在伺服器執行一次：ssh-copy-id -p <ssh_port> <user>@<host>（README「從 Pi 下載」）
-  host: null                           # Pi 的 IP 或主機名稱；null = 尚未設定（gs3d pi 會提示）
-  user: piuser                          # Pi 上執行 pi_rig 的帳號
-  ssh_port: 22                      # Pi 的 SSH 埠（rsync 用）
+  # 這個檔案會上傳到公開的 GitHub：host、user、ssh_port 不要填實際值（倉庫根目錄的 CLAUDE.md；PLAN.md 第 5.34 節）
+  host: null                           # 保持 null；下載改用 Pi 網頁顯示的 rsync 指令
+  user: piuser                         # 範例值
+  ssh_port: 22                         # 範例值
   web_port: 8000                       # Pi 網頁（python -m pi_rig）的埠：讀 /api/files 列出 session
   data_root: /mnt/ssd/3dgs_capture     # Pi 的 storage.root；與 /api/files 回傳的 root 不同時停止
   timeout_s: 5                         # 讀 Pi 網頁的逾時（秒）

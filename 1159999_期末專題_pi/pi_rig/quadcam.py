@@ -2,6 +2,8 @@
 
 - 設定：感光元件模式 = 4 合 1 畫面（4056×3040 12-bit），FrameDurationLimits 固定（100 ms，HAT 減半後實際 5 fps），
   main 串流 YUV420 全解析度，picamera2 JpegEncoder（軟體、多執行緒）編碼；mjpeg 硬體編碼器寬度上限 1920，不能用。
+- 色彩格式：sYCC（亮度 0–255、BT.601，同 JPEG 的規定）。影片設定的預設是 Rec709（亮度 16–235），JpegEncoder 不轉換就存成
+  JPEG，白色會變灰（PLAN.md 第 11.1 節）。設定後讀回相機實際採用的格式，不是 sYCC 時記一個事件。
 - 啟動：i2cset 把 HAT 設成 4 合 1 → 啟動 → first_frame_wait_s 秒沒有影格就停止再啟動，最多 start_tries 次
   （fps 高時 HAT 啟動容易逾時，picamera2 不會自己重新啟動；2026-12-18 實測）。
 - 執行中：監看執行緒每 0.5 秒檢查，超過 camera.reconnect_after_s 沒有影格就重新啟動（次數記在 info）。
@@ -23,10 +25,13 @@ QuadCamera 的 picamera2 由 backend 傳入（測試用假的 picamera2）。
      encoders.JpegEncoder、outputs.Output.outputframe；時間戳算法讀其原始碼 encoders/encoder.py 的 _timestamp，
      main 分支，2026-12-18）、libcamera 控制項（FrameDurationLimits、AeEnable、ExposureTime、AnalogueGain、
      AwbEnable、ColourGains、Sharpness；metadata 的 SensorTimestamp）；i2c-tools 的 i2cset；
-     Arducam CamArray 文件（HAT 模式 0x00 = 4 合 1）；OpenCV rotate
+     Arducam CamArray 文件（HAT 模式 0x00 = 4 合 1）；OpenCV rotate；
+     色彩格式讀 picamera2 的 picamera2.py（create_video_configuration 的 colour_space、camera_configuration）、
+     encoders/jpeg_encoder.py 與 libcamera 的 color_space.cpp、py_color_space.cpp（main 分支，2026-12-23）
   ② start_with_retry、i2cset 的參數同 tools/b0397_lib.py（P4）；Frame、now_iso 來自 pi_rig.cameras；
      fps() 的算法同 pi_rig.cameras.Camera；run_cmd 來自 pi_rig.system
   ③ 自行撰寫：QuadCamera（重新啟動、時間戳與 metadata 對應、wait_controls）、tile_rect、split_tiles、controls_mismatch
+P6（2026-12-23）：指定色彩格式 sYCC，讀回並記在 info()（PLAN.md 第 11.1 節）。
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ HAT_ADDR = 0x24
 HAT_REG = 0x24
 HAT_ALL = 0x00                       # 4 合 1
 MODEL = "B0397"
+COLOUR_SPACE = "sYCC"                # 要求的色彩格式：亮度 0–255、BT.601（JPEG 的規定）
 # 網頁可手動設定的控制項與範圍（曝光上限 = 影格時間，見 QuadCamera.control_range）
 GAIN_RANGE = (1.0, 16.0)
 EXPOSURE_MIN_US = 100
@@ -125,16 +131,23 @@ def start_with_retry(start: Callable[[], None], stop: Callable[[], None], first_
     raise RuntimeError(f"啟動 {tries} 次都沒有影格（Camera frontend timeout？HAT 的 4 個座都有接相機嗎？）")
 
 
-def picamera2_backend() -> tuple[Any, Any, Any]:
-    """(Picamera2, JpegEncoder, Output)；picamera2 只在 Pi 的系統 Python。"""
+def colour_space_name(cs: Any) -> str:
+    """libcamera 的 ColorSpace → 名稱：str() 是 <libcamera.ColorSpace 'sYCC'>，取引號內的部分。"""
+    parts = str(cs).split("'")
+    return parts[1] if len(parts) >= 3 else str(cs)
+
+
+def picamera2_backend() -> tuple[Any, Any, Any, Any]:
+    """(Picamera2, JpegEncoder, Output, 色彩格式 sYCC)；picamera2 與 libcamera 只在 Pi 的系統 Python。"""
     try:
+        from libcamera import ColorSpace
         from picamera2 import Picamera2
         from picamera2.encoders import JpegEncoder
         from picamera2.outputs import Output
     except ImportError as e:
         raise RuntimeError("找不到 picamera2：pi_rig 要用 Pi 的系統 Python 執行"
                            "（conda deactivate 後用 python3）") from e
-    return Picamera2, JpegEncoder, Output
+    return Picamera2, JpegEncoder, Output, ColorSpace.Sycc()
 
 
 def _plain(v: Any) -> Any:
@@ -154,7 +167,7 @@ class QuadCamera:
 
     cam_id = "quad"
 
-    def __init__(self, cfg: dict[str, Any], *, backend: Callable[[], tuple[Any, Any, Any]] = picamera2_backend,
+    def __init__(self, cfg: dict[str, Any], *, backend: Callable[[], tuple[Any, Any, Any, Any]] = picamera2_backend,
                  run: Callable[[list[str]], tuple[int, str]] = run_cmd, watch_every_s: float = 0.5):
         q, c = cfg["quadcam"], cfg["camera"]
         self.q = q
@@ -187,6 +200,7 @@ class QuadCamera:
         self.md_missing = 0                         # 對不到 metadata 的影格數（時間戳對應出問題時會增加）
         self.start_retries = 0                      # 累計的啟動重試次數
         self.restarts = 0                           # 執行中沒有影格而重新啟動的次數
+        self.colour_space: str | None = None        # 相機實際採用的色彩格式（open() 之後）
         self.events: list[str] = []
         self.error: str | None = None
         self.last_frame_mono = 0.0
@@ -195,7 +209,7 @@ class QuadCamera:
     # -------------------------------------------------------- 開啟 / 關閉
     def open(self) -> None:
         """設定 HAT、開啟並設定 picamera2、啟動（重試）、開始監看；失敗時丟出 RuntimeError。"""
-        picam2_cls, self._encoder_cls, output_cls = self._backend()
+        picam2_cls, self._encoder_cls, output_cls, colour = self._backend()
         cam = self
 
         class _Sink(output_cls):   # type: ignore[misc, valid-type]
@@ -210,10 +224,14 @@ class QuadCamera:
         self.picam2 = picam2_cls()
         fd = self.frame_duration_us
         config = self.picam2.create_video_configuration(
-            main={"size": self.size, "format": "YUV420"},
+            main={"size": self.size, "format": "YUV420"}, colour_space=colour,
             sensor={"output_size": self.size, "bit_depth": int(self.q["bit_depth"])},
             buffer_count=int(self.q["buffer_count"]), controls={"FrameDurationLimits": (fd, fd)})
         self.picam2.configure(config)
+        # [引用] picamera2 _update_camera_config：configure 之後 colour_space 是 libcamera 檢查過、實際採用的值
+        self.colour_space = colour_space_name(self.picam2.camera_configuration().get("colour_space"))
+        if self.colour_space != COLOUR_SPACE:
+            self._event(f"色彩格式是 {self.colour_space}，不是 {COLOUR_SPACE}：影像的亮度可能不是 0–255")
         self.picam2.post_callback = self._on_request
         self._start()
         self._watch = threading.Thread(target=self._watch_loop, name="quadcam-watch", daemon=True)
@@ -439,10 +457,11 @@ class QuadCamera:
     def info(self) -> dict[str, Any]:
         return {"model": MODEL, "size": list(self.size), "tile": list(self.tile), "bit_depth": int(self.q["bit_depth"]),
                 "frame_duration_us": self.frame_duration_us, "expected_fps": float(self.q["expected_fps"]),
-                "jpeg_quality": int(self.q["jpeg_quality"]), "fps": self.fps(), "frames": self.frames,
+                "jpeg_quality": int(self.q["jpeg_quality"]), "colour_space": self.colour_space,
+                "fps": self.fps(), "frames": self.frames,
                 "running": self.running, "start_retries": self.start_retries, "restarts": self.restarts,
                 "md_missing": self.md_missing, "error": self.error, "events": self.events[-5:]}
 
 
-__all__ = ["QUAD_RX", "QuadCamera", "controls_mismatch", "i2cset_args", "rotate", "split_tiles",
+__all__ = ["QUAD_RX", "QuadCamera", "colour_space_name", "controls_mismatch", "i2cset_args", "rotate", "split_tiles",
            "start_with_retry", "tile_rect", "tile_size"]

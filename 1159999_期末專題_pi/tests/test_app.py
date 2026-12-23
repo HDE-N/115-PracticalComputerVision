@@ -5,11 +5,13 @@ P5a（2026-12-18）：相機設定、自動調整、儲存、預覽改用假 B03
   （legacy_cams）；沒有 USB 相機時這些 API 回覆尚未改成 B0397。
 P5c（2026-12-18）：標定改用假 B0397（ImageQuad 送出合成的 quad.jpg）；只剩錄影用假 USB 相機。
 P5d（2026-12-19）：錄影改用假 B0397（emit 送出帶感光元件時間的 4 合 1）；刪除假 USB 相機與 legacy 的測試。
+P6（2026-12-23）：錄影前的提醒、錄影附上 rig.yaml、忽略 SIGHUP。
 """
 
 from __future__ import annotations
 
 import json
+import signal
 import time
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,7 @@ import numpy as np
 import pytest
 
 from conftest import QUAD_SENSOR, FakeQuad, ImageQuad
-from pi_rig.app import BusyError, Rig, create_app
+from pi_rig.app import BusyError, Rig, create_app, install_signals
 from pi_rig.cameras import Frame
 from pi_rig.config import load_config, load_yaml, quad_controls
 from synth_calib import QUAD_BASELINE_MM, QUAD_SIZE, QUAD_TILES
@@ -521,6 +523,70 @@ def test_record_monotonic_clock_warns(client: Any, rig: Rig, fake_quad: FakeQuad
     assert client.post("/api/record/stop").get_json()["ok"]
     sj = json.loads((Path(cfg["storage"]["root"]).resolve() / r["path"] / "session.json").read_text(encoding="utf-8"))
     assert sj["clock"] == "monotonic" and "容許 0–1000" in sj["clock_check"]["reason"]
+
+
+def _record_check(client: Any, rig: Rig) -> list[str]:
+    """重新計算亮度後的提醒（統計最多每 1 秒算一次，測試要清掉上次的結果）。"""
+    rig._quad_stats = (0.0, 0.0, None)
+    return client.get("/api/status").get_json()["record_check"]
+
+
+def test_record_check(client: Any, rig: Rig, fake_quad: FakeQuad, cfg: dict[str, Any]) -> None:
+    """錄影前的提醒（PLAN.md 第 11.3 節）：白平衡沒鎖定、太暗、太亮；只提醒，照樣可以錄影並寫進紀錄。"""
+    now = _rec_setup(rig, cfg)                         # object：白平衡鎖定、增益 6 → 測試畫面約 170
+    chk = _record_check(client, rig)
+    assert len(chk) == 1 and "太亮" in chk[0] and "100–150" in chk[0]
+    fake_quad.set_controls({"AnalogueGain": 3.0})      # 約 112
+    assert _record_check(client, rig) == []
+
+    rig.apply_profile("room")                          # 沒有設定值：增益 1、白平衡自動 → 約 37
+    chk = _record_check(client, rig)
+    assert len(chk) == 2 and "白平衡是自動" in chk[0] and "太暗" in chk[1]
+    r = client.post("/api/record/start", json={"scene": "desk_rec"}).get_json()
+    assert r["ok"] and r["active"]
+    assert any("白平衡是自動" in w for w in r["warnings"]) and any("太暗" in w for w in r["warnings"])
+    s = client.get("/api/status").get_json()
+    assert s["record_check"] == [] and any("太暗" in m for m in s["messages"])          # 錄影中不計算
+    now[0] = REC_T0 + 10**9
+    summary = client.post("/api/record/stop").get_json()["summary"]
+    assert any("白平衡是自動" in w for w in summary["warnings"]) and any("太暗" in w for w in summary["warnings"])
+
+
+def test_record_keeps_rig_yaml(client: Any, rig: Rig, pi_yaml: Path, cfg: dict[str, Any]) -> None:
+    """錄影附上當時的 rig.yaml（PLAN.md 第 11.4 節）：bytes 相同；沒有 rig.yaml 時照樣錄影並提醒。"""
+    now = _rec_setup(rig, cfg)
+    root = Path(cfg["storage"]["root"]).resolve()
+    src = pi_yaml.parent / "rig.yaml"
+    r = client.post("/api/record/start", json={"scene": "desk_rec"}).get_json()
+    now[0] = REC_T0 + 10**9
+    assert client.post("/api/record/stop").get_json()["ok"]
+    d = root / r["path"]
+    assert (d / "rig.yaml").read_bytes() == src.read_bytes()
+    assert json.loads((d / "session.json").read_text(encoding="utf-8"))["rig_file"] == "rig.yaml"
+
+    src.unlink()
+    now[0] = REC_T0
+    r = client.post("/api/record/start", json={"scene": "desk_rec2"}).get_json()   # 另一個場景：同一秒內不能重複
+    assert r["ok"] and any("沒有附上標定" in w for w in r["warnings"])
+    now[0] = REC_T0 + 10**9
+    assert client.post("/api/record/stop").get_json()["ok"]
+    d = root / r["path"]
+    assert not (d / "rig.yaml").exists()
+    assert json.loads((d / "session.json").read_text(encoding="utf-8"))["rig_file"] is None
+
+
+def test_install_signals() -> None:
+    """SSH 斷線（SIGHUP）時程式不結束；SIGTERM 照舊轉成 KeyboardInterrupt（PLAN.md 第 11.2 節）。"""
+    old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        install_signals()
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+        signal.raise_signal(signal.SIGHUP)             # 沒有忽略的話，測試程式會在這裡結束
+        with pytest.raises(KeyboardInterrupt):
+            signal.raise_signal(signal.SIGTERM)
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
 
 
 def test_record_rejected_while_photo_open(client: Any, rig: Rig, cfg: dict[str, Any]) -> None:

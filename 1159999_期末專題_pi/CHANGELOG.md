@@ -4,6 +4,15 @@
 
 ## [未發布]
 
+### 修正與新增（P6：教室重錄前的修正，2026-12-23；尚未執行檢查與實機驗收）
+- **影像的明暗範圍**（`pi_rig/quadcam.py`）：設定 picamera2 時指定 `ColorSpace.Sycc()`。以前沒有指定，picamera2 對大於 720p 的錄影設定
+  選 Rec709（亮度 16–235），JPEG 卻以 0–255 解讀，所以黑色偏灰、過曝比例永遠是 0。門檻不變。
+  - 啟動後讀回實際的色彩格式：網頁相機設定區與 `session.json` 的 `quad.colour_space` 都有；不是 sYCC 時列為事件。
+- **SSH 斷線**（`pi_rig/app.py`）：忽略 SIGHUP，程式與錄影繼續；啟動訊息印出行程編號（結束用 `kill <PID>`）。
+- **錄影前的提醒**：白平衡是自動，或亮度不在 100–150 時，錄影區提醒、按「開始錄影」要再確認；照樣錄時寫進 session 的警告。
+- **錄影附上標定**（`pi_rig/recorder.py`）：開始錄影時把 `config/rig.yaml` 原樣存成 session 的 `rig.yaml`，`session.json` 加 `rig_file`。
+- 測試：以上各項（假相機）。測試與文件中的帳號、主機名稱、IP 改成佔位符或範例位址（資安規則見倉庫根目錄的 CLAUDE.md）。
+
 ### 驗收（P5d，2026-12-19 Pi 實機）
 - 連續錄影 19 段、1120 秒、5605 張：每段 fps 5.0、掉幀 0、片段間隔 200 ms、最高溫度 71.1°C、電壓不足 0 次；
   時鐘用感光元件時間（延遲中位數 358.9 ms）；讀回不同、metadata 對不到、相機重新啟動都是 0。
@@ -229,7 +238,7 @@
 - 驗收紀錄（2026-12-13）：
   - 伺服器：pytest 45 通過；ruff 3 個 PTH 錯誤，已修正（`Path.exists`、`Path.replace`、`Path.stat`）。
   - Pi：SSD 確認，`storage.root` 維持 `/mnt/ssd/3dgs_capture`（CLAUDE.md 第 3 節）。
-  - Pi：拍攝端換成 Raspberry Pi 4 Model B（8 GB，`<主機名稱>`）。第一次啟動時 cam0 的 by-path 不存在，
+  - Pi：拍攝端換成 Raspberry Pi 4 Model B（8 GB）。第一次啟動時 cam0 的 by-path 不存在，
     已將 `pi.yaml` 的兩台相機路徑改成 Pi 4 的 USB 孔 1.3、1.4，並更新 CLAUDE.md 第 2 節的硬體事實。
   - ruff 重跑全過；pytest 45 通過。
   - Pi 4 實機：

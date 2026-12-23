@@ -43,7 +43,7 @@ camera:
   reconnect_after_s: 2.0               # 超過此秒數沒有新影格就重新啟動相機
 
 storage:                               # 資料存放位置（SSD），見 CLAUDE.md 第 3 節
-  root: /mnt/ssd/3dgs_capture          # 2026-12-13 在 Pi 上確認（ext4、fstab 自動掛載、piuser 可寫入）
+  root: /mnt/ssd/3dgs_capture          # 2026-12-13 在 Pi 上確認（ext4、fstab 自動掛載、一般使用者可寫入）
   allow_sd_card: false                 # true：允許 root 在 SD 卡的根檔案系統上（只供測試）
   min_free_gb: 5                       # 剩餘空間低於此值時拒絕開始拍攝 / 錄影
 

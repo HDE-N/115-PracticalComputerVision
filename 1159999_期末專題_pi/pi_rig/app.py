@@ -30,6 +30,8 @@ P5c（2026-12-18）：標定改用 B0397（3 對外參、3 個實測間距、rig
 P5d（2026-12-19）：錄影改用 B0397（Recorder 接 QuadCamera，session.json 記目前的顯示旋轉）；錄影中不算 4 格統計、
   預覽 record.preview_fps（2）；/files/frame 遇到 B0397 的片段回傳 4 格合成；刪除 USB 相機的程式
   （legacy_cams、read_controls、狀態的 legacy / not_yet / cameras、NOT_YET）。
+P6（2026-12-23，PLAN.md 第 11 節）：忽略 SIGHUP（SSH 斷線時程式與錄影繼續）；錄影前提醒亮度與白平衡（record_check，
+  不阻止）；錄影附上當時的 rig.yaml。
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import getpass
 import importlib.util
 import json
 import logging
+import os
 import signal
 import threading
 import time
@@ -68,7 +71,7 @@ from pi_rig.recorder import CLOCK_MONO, STOPPED, Recorder
 from pi_rig.storage import check_storage, safe_path, write_json_fsync
 from pi_rig.stream import MIMETYPE, StreamHub, compose_quad
 from pi_rig.system import ProcessMeter, system_status
-from pi_rig.tuning import QuadTuner, TuneParams, tile_metrics
+from pi_rig.tuning import QuadTuner, TuneParams, combine_tiles, tile_metrics
 
 log = logging.getLogger("pi_rig")
 
@@ -614,6 +617,26 @@ class Rig:
         return rel
 
     # ---------------------------------------------------------------- 錄影（P3；P5d 起 B0397）
+    def record_check(self) -> list[str]:
+        """開始錄影前的提醒（PLAN.md 第 11.3 節）：白平衡沒有鎖定、目前畫面的亮度不在自動調整的範圍。只提醒，不阻止。"""
+        out = []
+        if self.quad.wanted.get("AwbEnable") is not False:
+            out.append("白平衡是自動，錄影中顏色會變；請按「自動調整」，或在白平衡按「固定目前的值」")
+        t = self.cfg["tuning"]
+        lo, hi = float(t["brightness_min"]), float(t["brightness_max"])
+        b, _ = combine_tiles(self.quad_stats())
+        if b is not None and not lo <= b <= hi:
+            hint = "太暗，請加燈或提高增益" if b < lo else "太亮，請調暗照明或降低增益"
+            out.append(f"目前畫面的亮度 {b:.0f}（建議 {lo:g}–{hi:g}）：{hint}")
+        return out
+
+    def _rig_yaml(self) -> bytes | None:
+        """config/rig.yaml 的內容（錄影時原樣存進 session）；沒有或讀不到時 None。"""
+        try:
+            return self.calib_paths()["rig"].read_bytes()
+        except OSError:
+            return None
+
     def record_start(self, scene: str) -> dict[str, Any]:
         self.begin("開始錄影")
         try:
@@ -621,14 +644,21 @@ class Rig:
                 p = self.photo
                 raise BusyError(f"{KIND_TEXT[p.kind]} session {p.rel} 開著，請先結束才能錄影")
             rig = self.rig_state()
+            rig_yaml = self._rig_yaml()
+            reminders = self.record_check()          # 要在開始錄影之前：錄影中不計算亮度
             rec = Recorder.start(self.cfg, self.quad, self.profile, scene, rotation=dict(self.rotation),
-                                 rig_text=rig["text"], note=self.note, **self.recorder_kw)
+                                 rig_text=rig["text"], rig_yaml=rig_yaml, note=self.note, **self.recorder_kw)
             self.recorder = rec
         finally:
             self.end()
         self.note(f"開始錄影 {rec.rel}（設定檔 {self.profile}，每段 {rec.seg_s:g} 秒，時鐘 {rec.clock}）")
         if rig["state"] != "ok":
             self.note(f"注意：目前設定檔的標定 {rig['text']}（照樣錄影）")
+        if rig_yaml is None:
+            reminders.append("讀不到 config/rig.yaml，這次錄影沒有附上標定")
+        for w in reminders:
+            rec.warnings.append(f"{time.strftime('%H:%M:%S')} {w}")
+            self.note(f"注意：{w}（照樣錄影）")
         if rec.clock == CLOCK_MONO:
             rec.warnings.append(f"{time.strftime('%H:%M:%S')} 感光元件時間不可用（{rec.clock_check['reason']}），"
                                 "改用收到影格的時間")
@@ -709,6 +739,7 @@ class Rig:
             "photo": self.photo.info() if self.photo is not None and self.photo.kind == PHOTO_DIR else None,
             "calib": self.calib_status(), "rig": self.rig_state(),
             "record": self.recorder.status() if self.recorder is not None else None,
+            "record_check": [] if self.recording else self.record_check(),
         }
 
 
@@ -970,6 +1001,15 @@ def create_app(rig: Rig) -> Any:
 
 
 # ---------------------------------------------------------------- 啟動
+def install_signals() -> None:
+    """SIGTERM 等同 Ctrl+C（main 的 finally 會停止錄影、關閉相機）；忽略 SIGHUP：SSH 斷線時程式與錄影繼續。"""
+    def on_term(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python3 -m pi_rig", description="拍攝端網頁（B0397）：串流、相機設定、自動調整")
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="pi.yaml 路徑（預設 config/pi.yaml）")
@@ -994,10 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
     st = check_storage(cfg["storage"])
     print(("OK " if st.ok else "!! ") + st.message + ("" if st.ok else "（串流與自動調整仍可使用）"))
 
-    def _on_term(*_: Any) -> None:
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, _on_term)
-
+    install_signals()
     rig: Rig | None = None
     quad: QuadCamera | None = None
     try:
@@ -1016,7 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
         web = cfg["web"]
         host, port = args.host or web["host"], int(args.port or web["port"])
         logging.getLogger("werkzeug").setLevel(logging.WARNING)   # 不印每個請求（串流與輪詢很頻繁）
-        print(f"網頁：http://<Pi 的 IP>:{port}（查 IP：hostname -I），Ctrl+C 結束")
+        print(f"網頁：http://<Pi 的 IP>:{port}（查 IP：hostname -I），Ctrl+C 結束；"
+              f"SSH 斷線時程式會繼續執行，結束用 kill {os.getpid()}")
         create_app(rig).run(host=host, port=port, threaded=True, use_reloader=False)
     except KeyboardInterrupt:
         pass

@@ -8,6 +8,7 @@
   每組 4 格角點 + 3 對誤差；角點圖是切出的一格（依顯示旋轉轉正）。
   P5d（2026-12-19）：錄影改用 B0397（啟用）：quad 一列的統計（含讀回不同、對不到 metadata、重新啟動）；
   fps 的顏色依相機（B0397 4.5、USB 24）；錄影中不算 4 格統計；片段縮圖是 4 格合成。刪除 USB 的「尚未改寫」提示。
+  P6（2026-12-23）：錄影區顯示亮度與白平衡的提醒，開始錄影前確認（不阻止）；相機設定區顯示色彩格式（PLAN.md 第 11 節）。
   程式來源：③ 自行撰寫（原生 JavaScript，不用前端框架；版面參考原資料夾 S1/cam_web.html；
            拍照的提示音、標定結果的表格與排除按鈕參考原資料夾 S5/capture_rig.py 的網頁）
 -->
@@ -117,6 +118,7 @@
         <button id="btnRecStart">開始錄影</button>
         <button id="btnRecStop" class="danger">停止錄影</button>
       </div>
+      <ul id="recCheck" class="warn"></ul>
       <p class="muted">B0397 的 4 合 1 JPEG 原樣存成 quad.mjpeg（約 5 fps、每分鐘約 570 MB）；每段最多 1 分鐘，時間到自動換下一段，直到按停止。
         錄影中不能拍照、標定、改相機設定，預覽降到 2 fps、不算 4 格的亮度與清晰度。
         下排比上排晚約一幀：慢慢移動或走走停停、繞桌子 3 圈以上、場景不能動；錄影前後用「拍照」各拍幾組標定板。</p>
@@ -287,6 +289,7 @@ function renderQuad(q, locked) {
   for (const id of ["expR", "expN"]) { $(id).min = e0; $(id).max = e1; }
   const w = q.wanted || {}, rb = q.readback || {};
   $("quadInfo").innerHTML = `${q.model} ${q.size[0]}×${q.size[1]}（每格 ${q.tile[0]}×${q.tile[1]}）${q.bit_depth}-bit・` +
+    `<span class="${q.colour_space === "sYCC" ? "" : "warn"}">色彩 ${esc(q.colour_space)}</span>・` +
     `<span class="${q.fps && q.fps < q.expected_fps * 0.9 ? "warn" : ""}">${fmt(q.fps)} fps</span>（預期 ${q.expected_fps}）・` +
     `影格 ${q.frames}・啟動重試 ${q.start_retries}・` +
     `<span class="${q.restarts ? "warn" : ""}">執行中重新啟動 ${q.restarts}</span>` +
@@ -478,6 +481,7 @@ function renderRecord(r, s) {
   const other = !!s.photo || !!s.calib.session;
   $("btnRecStart").disabled = active || other || !!s.busy;
   $("btnRecStop").disabled = !active || r.state !== "recording";
+  $("recCheck").innerHTML = s.record_check.map((x) => `<li>${esc(x)}</li>`).join("");   // 錄影中是空的
   if (!r) {
     $("recInfo").textContent = other ? "拍照或標定 session 開著" : "沒有在錄影";
     for (const id of ["recCams", "recSegs", "recWarn"]) $(id).innerHTML = "";
@@ -512,6 +516,8 @@ function renderRecord(r, s) {
 $("btnRecStart").onclick = async () => {
   const scene = $("recScene").value.trim();
   if (!scene) { alert("請輸入場景名稱"); return; }
+  const chk = lastStatus ? lastStatus.record_check : [];
+  if (chk.length && !confirm(`開始錄影前請確認：\n・${chk.join("\n・")}\n\n仍要開始錄影？`)) return;
   const j = await post("/api/record/start", {scene});
   if (j.ok) { $("recScene").blur(); loadFiles(); }
 };

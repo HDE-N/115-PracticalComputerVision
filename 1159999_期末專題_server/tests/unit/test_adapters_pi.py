@@ -35,7 +35,7 @@ from gs3d_pipeline.runtime.paths import ProjectPaths
 
 ROOT = "/mnt/ssd/3dgs_capture"
 SESSION = "20261216_090000"
-LINK = PI.PiLink("10.0.0.2", "piuser", 22, 8000, ROOT, 5.0)
+LINK = PI.PiLink("10.0.0.2", "piuser", 22, 8000, ROOT, 5.0)         # 範例值，同 configs/pipeline.yaml
 GB = 1_000_000_000
 
 
@@ -163,7 +163,7 @@ def test_fetch_new_then_resync(project: ProjectPaths) -> None:
     assert r.dest == final and not r.resync and r.bytes_remote == 1000
     assert rs.cmds[0][-1] == PI.partial_dir(project, SCENE, SESSION).as_posix() + "/"
     assert (final / "seg_0001.bin").is_file() and not PI.partial_dir(project, SCENE, SESSION).exists()
-    assert out[1].startswith("指令：rsync -a") and "'ssh -p 22" in out[1]
+    assert out[1].startswith("指令：rsync -a") and "'ssh -p 22 " in out[1]
     assert "已傳 1,000（100%）" in out[-2] and out[-1].startswith("完成：")
     r = do_fetch(project, rs, out=out)                                              # 已下載過：補到原資料夾
     assert r.resync and rs.cmds[1][-1] == final.as_posix() + "/" and (final / "seg_0002.bin").is_file()

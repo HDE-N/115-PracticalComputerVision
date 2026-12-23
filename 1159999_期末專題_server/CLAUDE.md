@@ -29,6 +29,9 @@
 8. **外部工具的參數名稱**（COLMAP、gsplat、ffmpeg）要先用 `-h` 或官方文件確認，不要猜。
 9. **盡可能使用 GPU**。只有該步驟在 GPU 上失敗時才改用 CPU，並記錄在該 run 的 stats.json。
 10. 不使用 sudo。給使用者的指令都不能含 sudo。
+11. **資安**：IP、SSH 埠、帳號、主機名稱、金鑰、個人資料都不可以寫進受 git 追蹤的檔案或 commit 訊息。
+    寫法、commit 與 push 前的檢查見倉庫根目錄的 [CLAUDE.md](../CLAUDE.md)（2026-12-23 使用者要求）。
+    - `configs/pipeline.yaml` 受 git 追蹤：**`pi.host` 保持 `null`**，不要請使用者把 IP 填進去。
 
 ## 2. 環境事實（伺服器）
 

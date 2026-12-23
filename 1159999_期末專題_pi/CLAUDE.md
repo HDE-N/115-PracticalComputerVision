@@ -25,12 +25,15 @@
 8. **外部工具的參數名稱**（v4l2-ctl、vcgencmd 等）要先用 `-h` / `--help` 或官方文件確認，不要猜。
 9. **功能盡量簡約**（2026-12-13 使用者要求）：只做 PLAN.md 列出的功能；不加使用者沒要求的選項、頁面或相依套件。
 10. **手動中斷不列入驗收**（2026-12-13 使用者決定）：不要求使用者按 Ctrl+C 測試；中斷處理由單元測試驗證。
+11. **資安**：IP、SSH 埠、帳號、主機名稱、金鑰、個人資料都不可以寫進受 git 追蹤的檔案或 commit 訊息。
+    寫法、commit 與 push 前的檢查見倉庫根目錄的 [CLAUDE.md](../CLAUDE.md)（2026-12-23 使用者要求）。
+    使用者貼回的 Pi 終端機輸出，寫進文件前要先換成佔位符。
 
 ## 2. 拍攝端的硬體與環境事實（原資料夾 2026-11-28～12-03 實測；以此為準，有變更時更新本節）
 
 | 項目 | 事實 |
 |------|------|
-| 主機 | **2026-12-13 起：Raspberry Pi 4 Model B Rev 1.5（8 GB），主機名稱 `<主機名稱>`**（使用者確認）。原資料夾實測時用的是 Pi 5（2 GB，`<主機名稱>`），本表其他列若是 Pi 5 時的紀錄會註明。作業系統版本待確認 |
+| 主機 | **2026-12-13 起：Raspberry Pi 4 Model B Rev 1.5（8 GB）**（使用者確認）。原資料夾實測時用的是 Pi 5（2 GB），本表其他列若是 Pi 5 時的紀錄會註明。作業系統版本待確認 |
 | Python | **P5a 起 pi_rig 用系統 Python 3.13**（picamera2 只在系統 Python）；Flask、OpenCV、PyYAML 以 `apt` 安裝（python3-flask、python3-opencv、python3-yaml；2026-12-18 使用者在 Pi 上查：Flask 3.1.1、OpenCV 4.10.0、PyYAML 6.0.2）。P4 之前用 conda 環境 `rig`（OpenCV 5.x、numpy、PyYAML、Flask；沒有 scipy），只剩 USB 相機時使用 |
 | 相機 | 通用 USB 相機（USB ID `5843:e603`，「WebCamera」），預設 2 台，USB 2.0 |
 | 格式 | MJPG 2048×1536 / 1920×1080 / 1280×720 皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG 2048×1536，保存原始 JPEG bytes** |
@@ -43,7 +46,7 @@
 | 原始檔 | JPEG 在 EOI（FFD9）之後補 0 到 4 KB 對齊，屬正常，**不可裁掉**（會改變 SHA-256） |
 | 供電 | Pi 5 時：行動電源 Aukey PB-Y37（5V 3A）、`config.txt` 加 `usb_max_current_enable=1`（Pi 5 專用設定）。Pi 4 的供電待確認；都以 `vcgencmd get_throttled` 檢查電壓不足 |
 | 操作 | 筆電在旁，以 SSH + 瀏覽器（`http://<Pi IP>:8000`）操作 |
-| 系統（2026-12-17 確認） | Debian 13（trixie）、核心 6.18、libcamera 0.8、rpicam-apps 1.15、python3-picamera2 0.3.39、i2c-tools（**picamera2 只在系統 Python**，conda 環境 rig 裡沒有）；piuser 在 i2c 群組 |
+| 系統（2026-12-17 確認） | Debian 13（trixie）、核心 6.18、libcamera 0.8、rpicam-apps 1.15、python3-picamera2 0.3.39、i2c-tools（**picamera2 只在系統 Python**，conda 環境 rig 裡沒有）；執行程式的帳號在 i2c 群組 |
 | B0397 四鏡頭相機（2026-12-17 起評估，PLAN.md 第 9 節） | 4 顆 IMX477 + Camarray HAT，接 Pi 4 的 CAMERA 座；HAT 用 Type-C 另外供電。`camera_auto_detect=1` 就偵測到 imx477（i2c-10），不用改 config.txt、不需要 Arducam 驅動。**HAT 的 4 個座都要接相機**才會輸出影像。HAT 模式用 `i2cset -y 10 0x24 0x24 <值>`（0x00 四合一）。四合一畫面 2×2，每格 = 感光元件模式的 1/4。**fps 高時啟動容易逾時**（8 fps 時沒有；picamera2 不會自己重新啟動，程式要自己重試）。**接排線前一定要斷電** |
 
 ## 3. 儲存（SSD）
@@ -52,7 +55,7 @@
 - `/dev/sda1`：ext4，標籤 `ssd3dgs`，UUID `58765e7d-…cb57`，1.8 TB（已用約 1 GB），掛載於 `/mnt/ssd`（`rw,noatime`）。
 - `/etc/fstab` 以 UUID 開機自動掛載，選項含 `nofail`。SSD 沒接上時照樣開機，此時 `/mnt/ssd` 只是 SD 卡上的空資料夾。
   程式的儲存檢查會把這種情況擋下：根目錄不存在，或和 `/` 是同一個裝置。
-- `/mnt/ssd/3dgs_capture`：擁有者 `piuser`，權限 `drwxrwxr-x`，一般使用者可寫入，不需要 sudo。
+- `/mnt/ssd/3dgs_capture`：擁有者是執行程式的帳號，權限 `drwxrwxr-x`，一般使用者可寫入，不需要 sudo。
   裡面已有原資料夾 S5 的資料，本專案在同一根目錄下另建子資料夾（`tuning/` 等），不動既有資料。
   同層的 `/mnt/ssd/burnin_videos` 不屬於本專案。
 - SD 卡（`mmcblk0p2`，根檔案系統）剩餘約 45 GB，只供測試（`storage.allow_sd_card`）。
@@ -98,6 +101,11 @@ grep -v '^#' /etc/fstab       # 開機是否自動掛載（只讀，不改）
 - **錄影片段最多 1 分鐘**（2026-12-13 使用者要求）：時間到自動存檔並開始下一段，直到使用者按停止；兩台在同一個時間點切換片段。
   - **B0397（P5d 起，2026-12-19 使用者同意）**：4 合 1 JPEG 寫入 `quad.mjpeg`，時間戳用感光元件時間（和 monotonic 同一個時鐘，
     收到比曝光晚約 0.35 秒）；錄影中預覽 2 fps、不算 4 格統計；每張讀回不同只計數與警告。PLAN.md 第 10.15 節。
+- **教室重錄前的修正**（P6，2026-12-23 使用者同意；PLAN.md 第 11 節）：
+  - 相機設定一定要指定 `ColorSpace.Sycc()`：沒有指定時 picamera2 對大畫面用 Rec709（亮度 16–235），JPEG 會整體偏灰。
+    P6 前後的影像不能混在同一個場景（`session.json` 的 `quad.colour_space`；沒有這個欄位 = P6 之前）。
+  - 忽略 SIGHUP：SSH 斷線時錄影繼續。錄影前對亮度、白平衡只提醒，不阻止。
+  - 錄影 session 附上當時的 `rig.yaml`（每個資料集有自己的內外參）。
 - **檔案格式要和伺服器一致**：照片 / 標定的「組」格式沿用原資料夾 S5（伺服器 ingest 已支援）；錄影格式見 PLAN.md，
   伺服器 ingest 依此實作（`../1159999_期末專題_server/PLAN.md` M6）。
 - **重新標定**：標定結果不好時，可以刪除這次標定的照片與結果，重新開始（網頁上二次確認）。

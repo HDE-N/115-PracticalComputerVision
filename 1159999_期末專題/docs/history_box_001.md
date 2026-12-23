@@ -63,7 +63,7 @@ CLAUDE.md 只保留目前狀態；各步驟的細節另見各階段的 `S*/READM
 - 文件：Task.md、CLAUDE.md、PATH.md、README.md、`.gitignore`
 
 伺服器環境安裝進度（PATH.md B 部分，2026-11-28）：
-- B0–B5 完成：Miniconda 位於 `/home/user/miniconda3`；`gs3d` 環境 Python 3.12.16、conda GCC 13、CUDA Toolkit 12.8（nvcc 實測可編譯 sm_120 並執行）、
+- B0–B5 完成：Miniconda 位於 `~/miniconda3`；`gs3d` 環境 Python 3.12.16、conda GCC 13、CUDA Toolkit 12.8（nvcc 實測可編譯 sm_120 並執行）、
   PyTorch 2.11.0+cu128（含 sm_120）、gsplat v1.5.3（commit 937e299，GPU rasterization 測試通過，numpy 被範例套件固定為 1.26.4，不要升級）；
   `colmap` 環境 COLMAP **4.2.1**（conda-forge，with CUDA，CUDA 12.9 執行環境），rig_configurator 可用，GPU SIFT 參數名稱為 `--FeatureExtraction.use_gpu`。
 - gsplat simple_trainer 參數為連字號格式（`--data-dir` 等），pipeline.yaml 已改。COLMAP 是 4.x，S8 實作時要以 `colmap <指令> -h` 確認參數名稱（例如 Mapper 的 rig 相關選項）。

@@ -42,7 +42,7 @@
 ### 拍攝端
 | 項目 | 事實 |
 |------|------|
-| 樹莓派 | Raspberry Pi 5 Model B Rev 1.1（2 GB），原廠散熱器 + 風扇，Raspberry Pi OS 64-bit（**Debian 13 trixie**，aarch64，有 conda base 環境），主機名稱 `<主機名稱>`（只是名字，沒有跑 Immich） |
+| 樹莓派 | Raspberry Pi 5 Model B Rev 1.1（2 GB），原廠散熱器 + 風扇，Raspberry Pi OS 64-bit（**Debian 13 trixie**，aarch64，有 conda base 環境） |
 | 相機 | 與 1151125 同一批通用 USB 相機（USB ID `5843:e603`，名稱「WebCamera」，內建麥克風），共 4 台，**預設用 2 台**；USB 2.0 裝置 |
 | 相機格式 | MJPG：2048×1536、1920×1080、1280×720…皆 30 fps；YUYV 最高 1280×720 @ 10 fps。**採用 MJPG，直接保存原始 JPEG bytes** |
 | Rig 配置 | **左右並排**：cam1 在 cam0 右側約 341 mm（S3 標定 340.2 mm）。S3 標定時 cam1 相對 cam0 轉約 11.5°（主要是左右內轉，另有約 3.5° 滾轉）；**但 box_001 拍攝時實際只有約 1°**（S8 測試，2026-12-03，見第 10 節），標定後相機可能被轉動，使用者不確定。**rig.yaml 的外參目前不可信，重新標定 S3 外參之前不要開 rig 約束**。Task.md S2-1 的「上下排列」是原本的規劃，**以本列為準** |
@@ -55,7 +55,7 @@
 ### 運算端
 | 機器 | 規格 | 角色 |
 |------|------|------|
-| Linux 伺服器 | AMD Ryzen 9 9950X、RAM 64 GB、**NVIDIA RTX PRO 5000 Blackwell 48 GB**（compute capability 12.0 / `sm_120`）、驅動 595.99；**乾淨的 Ubuntu 26.04，只裝了 GPU 驅動，使用者沒有 sudo 權限**；家目錄分割區 916 GB（2026-12-03 `df -h ~` 可用約 **829 GB**）；主機名稱 `<主機名稱>`；本倉庫位於 `~/115-PracticalComputerVision` | 主運算：COLMAP、3DGS 訓練、評估、匯出；**2026-12-03 起 Claude Code 直接在此執行** |
+| Linux 伺服器 | AMD Ryzen 9 9950X、RAM 64 GB、**NVIDIA RTX PRO 5000 Blackwell 48 GB**（compute capability 12.0 / `sm_120`）、驅動 595.99；**乾淨的 Ubuntu 26.04，只裝了 GPU 驅動，使用者沒有 sudo 權限**；家目錄分割區 916 GB（2026-12-03 `df -h ~` 可用約 **829 GB**）；本倉庫位於 `~/115-PracticalComputerVision` | 主運算：COLMAP、3DGS 訓練、評估、匯出；**2026-12-03 起 Claude Code 直接在此執行** |
 | Windows 桌機 | i7-13700、RAM 64 GB、RTX 4060 Ti 16 GB、硬碟約 1 TB（原本的開發機） | 網頁檢視、SuperSplat、資料備份 |
 
 注意：
@@ -297,7 +297,7 @@ box_001 各步驟的完整過程（每次執行、診斷與使用者決定）見
   P2 / P3 開始前要先問 REFACTOR_PLAN §6 的待決事項。
 
 伺服器環境安裝進度（PATH.md B 部分，2026-11-28）：
-- B0–B5 完成：Miniconda 位於 `/home/user/miniconda3`；`gs3d` 環境 Python 3.12.16、conda GCC 13、CUDA Toolkit 12.8（nvcc 實測可編譯 sm_120 並執行）、
+- B0–B5 完成：Miniconda 位於 `~/miniconda3`；`gs3d` 環境 Python 3.12.16、conda GCC 13、CUDA Toolkit 12.8（nvcc 實測可編譯 sm_120 並執行）、
   PyTorch 2.11.0+cu128（含 sm_120）、gsplat v1.5.3（commit 937e299，GPU rasterization 測試通過，numpy 被範例套件固定為 1.26.4，不要升級）；
   `colmap` 環境 COLMAP **4.2.1**（conda-forge，with CUDA，CUDA 12.9 執行環境），rig_configurator 可用，GPU SIFT 參數名稱為 `--FeatureExtraction.use_gpu`。
 - gsplat simple_trainer 參數為連字號格式（`--data-dir` 等），pipeline.yaml 已改。COLMAP 是 4.x，S8 實作時要以 `colmap <指令> -h` 確認參數名稱（例如 Mapper 的 rig 相關選項）。

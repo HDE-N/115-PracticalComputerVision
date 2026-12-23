@@ -109,7 +109,8 @@ ssh -L 8090:localhost:8090 <帳號>@<伺服器>
 
 **從 Pi 下載**（`gs3d pi fetch`，也可以在終端機執行）：
 - 用 rsync 透過 ssh（金鑰，不問密碼）。第一次使用前在伺服器執行一次：
-  `ssh-copy-id -p 22 piuser@<Pi IP>`，並把 Pi 的 IP 填進 `configs/pipeline.yaml` 的 `pi.host`。
+  `ssh-copy-id -p <SSH 埠> <Pi 帳號>@<Pi IP>`。
+- **不要把 Pi 的 IP 填進 `configs/pipeline.yaml`**（會上傳到 GitHub）。改成讀本機設定檔之前，用 Pi 網頁顯示的 rsync 指令下載。
 - 先下載到 `incoming/<場景>/.partial_<session>/`，完成才改名成 `<session>/`；中斷後再下載會接續（M8c 決定 4）。
 - 已經下載過的 session 再下載：只補新的或不同的檔案，不刪檔。
 - 下載有自己的佇列：一次一個，和 GPU 工作同時進行（M8c 決定 3）；要下載的 session 正被排隊或執行中的工作使用時等待。
@@ -188,7 +189,7 @@ M10c-1 起可以從網站排程（`--read-only` 時維持只能看）：
   - 檢查用 CPU 抽最多 240 張，結果存 `workspace/cache/intake/`。「注意」仍可以繼續；「不能用」只有伺服器缺少拍攝當時的標定、
     或影像都讀不到。亮度與清晰度只列數字。
   - 錄影已經屬於別的場景時要取新名稱：在 `workspace/incoming/<新名稱>/` 建立硬連結，不佔空間，原本的錄影不變。
-  - 樹莓派上的錄影可以直接下載（一次一份，紀錄在 `workspace/fetch/`）；要先在 `configs/pipeline.yaml` 設定 `pi.host`。
+  - 樹莓派上的錄影可以直接下載（一次一份，紀錄在 `workspace/fetch/`）；需要 `pi.host`，目前先不設定（見「從 Pi 下載」）。
   - 還沒建立的內容存在瀏覽器。第一次重建完成後，到「我的場景」按「使用這個版本」，才會出現在「探索」。
 - **建立**：選場景、錄影與品質，調整參數後「加入排程」。只重跑受影響的步驟，前面沿用目前版本的結果。
   品質標準、路徑、執行檔不能從網頁改。

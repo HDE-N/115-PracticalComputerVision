@@ -14,6 +14,7 @@
 | P5b | 改用 B0397：拍照（`quad.jpg`、讀回檢查）、檔案頁的 4 格縮圖（PLAN.md 第 10.13 節） | 驗收通過（2026-12-18 Pi 實機） |
 | P5c | B0397 的 4 顆標定（3 對外參、3 個基線、4 顆的 rig.yaml；PLAN.md 第 10.14 節） | 驗收通過（2026-12-19 Pi 實機：內參 RMS 0.22–0.30 px、外參 0.89–0.99 px、基線誤差 0.02–0.28%） |
 | P5d | B0397 的錄影（`quad.mjpeg`）；刪除 USB 相機的程式（PLAN.md 第 10.15 節） | 驗收通過（2026-12-19 Pi 實機：19 段 1120 秒，每段 fps 5.0、掉幀 0、最高 71.1°C、電壓不足 0；時鐘 sensor） |
+| P6 | 教室重錄前的修正：影像的明暗範圍、SSH 斷線不中止、錄影前提醒、錄影附上標定（PLAN.md 第 11 節） | 程式與單元測試已寫，尚未執行檢查與 Pi 實機驗收 |
 
 P5d 起程式只支援 B0397，USB 相機的程式只留在 git 歷史（P5d 之前的 commit）。
 檔案區照常可以瀏覽、下載、刪除以前的資料（USB 時的照片、標定、錄影照舊顯示；USB 時的 session 不能接續）。
@@ -40,6 +41,11 @@ python3 -m pi_rig --profile object --port 8000
 
 筆電瀏覽器開 `http://<Pi 的 IP>:8000`（查 IP：`hostname -I`），Ctrl+C 結束。
 
+**SSH 斷線時程式與錄影會繼續**（P6），瀏覽器重新整理就能接著操作。
+- 建議在 `tmux` 裡啟動（`tmux new -A -s pi`），重新登入後用同一個指令接回畫面。沒有 `tmux` 也能用。
+- 沒用 `tmux` 而斷線後要關掉程式：重新登入，`pgrep -af pi_rig` 找到行程，再 `kill <PID>`。
+  程式會先停止錄影、寫完檔案、關閉相機。不要用 `kill -9`。
+
 - **同一時間只有一個分頁能看串流**：重新整理或在另一個分頁開啟時，新的接手，舊的停止（不會留下未釋放的連線）。
 - **相機同一時間只能被一支程式開啟**：不要和 `tools/b0397_preview.py`、`tools/b0397_bench.py`、`rpicam-*` 同時執行。
 - HAT 的 4 個座都要接相機；啟動時偶爾會逾時（Camera frontend has timed out），程式會自動重新啟動相機（最多 3 次）。
@@ -58,6 +64,10 @@ python3 -m pi_rig --profile object --port 8000
 - **對焦是手動轉鏡頭**：表格顯示每格的清晰度（中央一半區域，越大越清楚）與最高值，轉到接近最高值時停住；
   換一顆前按「清除最高值」。清晰度和畫面內容有關，不同格的數值不能直接比較。
   - 程式讀不到鏡頭的位置：**標定後鏡頭不能再轉**（建議用膠帶固定），轉了就要重新標定。
+
+- 相機設定區的「色彩」要顯示 **sYCC**（影像的亮度是 0–255）；顯示別的會標成警告色，並在事件列出。
+  - P6 之前拍的影像只用到 16–235：黑色偏灰、過曝的比例永遠是 0。換算：新的亮度約為（舊 − 16）× 255 / 219。
+  - **P6 前後拍的影像不要放在同一個場景**；P6 之後第一次使用時，要用的設定檔請重新「自動調整」並「儲存」。
 
 ### 自動調整（增益與白平衡）
 
@@ -102,6 +112,9 @@ B0397 的 4 合 1 JPEG（編碼器輸出，不解碼、不重新壓縮）依序�
    - B0397 沒有影格；
    - 拍照或標定 session 開著。
    標定狀態不是「已標定」時只警告。
+   以下情況會在錄影區提醒，按「開始錄影」時再確認一次，仍可以錄（P6）：
+   - 白平衡是自動（錄影中顏色會變）；
+   - 目前畫面的亮度不在 100–150（`tuning.brightness_min`、`brightness_max`）。
 2. 錄影中：
    - 相機設定鎖定，也不能拍照、標定、自動調整；
    - 預覽降到 2 fps（`record.preview_fps`），也不計算 4 格的亮度與清晰度（減少 CPU 與溫度）；
@@ -127,7 +140,9 @@ B0397 的 4 合 1 JPEG（編碼器輸出，不解碼、不重新壓縮）依序�
 
 ```
 session.json      mode: video、format_version: 2、camera: B0397、quad（格的位置、顯示旋轉）、cameras[].rect（切格位置）、
-                  設定檔、曝光 / 增益 / 白平衡的設定與讀回、時鐘（sensor 或 monotonic）與檢查結果
+                  設定檔、曝光 / 增益 / 白平衡的設定與讀回、時鐘（sensor 或 monotonic）與檢查結果；
+                  P6 起多 quad.colour_space（sYCC）與 rig_file
+rig.yaml          開始錄影時的 config/rig.yaml（原樣複製，P6 起；沒有標定檔時沒有這個檔案）
 seg_0001/
   quad.mjpeg      4 合 1 JPEG 依序相接（可用 VLC 或 ffplay -f mjpeg 播放）
   quad.csv        frame,t_ns,t_read_ns,offset,bytes
@@ -160,7 +175,7 @@ notes.txt、session_summary.json
 - **刪除**：整個 session，要二次確認；開著或正在錄影的 session 不能刪。錄影也可以刪單一片段（二次確認，輸入片段名稱）。
 - **傳到伺服器**：網頁顯示 rsync 指令，把 `<伺服器資料夾>` 換成伺服器上的位置後，在伺服器執行，例：
   ```bash
-  rsync -av --progress piuser@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<場景>/<session>/ <伺服器資料夾>/<場景>/<session>/
+  rsync -av --progress <Pi 帳號>@<Pi IP>:/mnt/ssd/3dgs_capture/photo/<場景>/<session>/ <伺服器資料夾>/<場景>/<session>/
   gs3d run ingest --scene <場景> --source <伺服器資料夾>/<場景>/<session>
   ```
 

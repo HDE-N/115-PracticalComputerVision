@@ -28,7 +28,15 @@ import pytest
 
 from pi_rig.cameras import Frame
 from pi_rig.config import DEFAULT_CONFIG, QUAD_RX, load_config
-from pi_rig.quadcam import EXPOSURE_MIN_US, GAIN_RANGE, READBACK_KEYS, controls_mismatch, tile_rect, tile_size
+from pi_rig.quadcam import (
+    COLOUR_SPACE,
+    EXPOSURE_MIN_US,
+    GAIN_RANGE,
+    READBACK_KEYS,
+    controls_mismatch,
+    tile_rect,
+    tile_size,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 QUAD_SENSOR = [512, 384]          # 測試用的小畫面（每格 256×192）
@@ -162,9 +170,9 @@ class FakeQuad:
 
     def info(self) -> dict[str, Any]:
         return {"model": "B0397", "size": list(self.size), "tile": list(self.tile), "bit_depth": 12,
-                "frame_duration_us": self.frame_duration_us, "expected_fps": 5.0, "jpeg_quality": 90, "fps": 5.0,
-                "frames": self.frames, "running": not self.stopped, "start_retries": 0, "restarts": self.restarts,
-                "md_missing": 0, "error": None, "events": []}
+                "frame_duration_us": self.frame_duration_us, "expected_fps": 5.0, "jpeg_quality": 90,
+                "colour_space": COLOUR_SPACE, "fps": 5.0, "frames": self.frames, "running": not self.stopped,
+                "start_retries": 0, "restarts": self.restarts, "md_missing": 0, "error": None, "events": []}
 
     def stop(self) -> None:
         self.stopped = True

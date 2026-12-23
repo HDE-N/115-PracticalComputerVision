@@ -60,3 +60,16 @@ env/
 .vscode/
 .idea/
 .claude/
+
+# ---- 5. 資安：金鑰、憑證、含有 IP 或帳號的本機設定（2026-12-23 使用者要求；規則見 CLAUDE.md）
+# 沒有列在白名單的副檔名（.pem、.key、id_ed25519…）本來就不上傳；這裡擋的是白名單裡的 .yaml、.json、.py 等
+.env*
+*.local.*
+*secret*
+*credential*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+# 檢查腳本本身要上傳（名稱符合上面的 *secret*）
+!/scripts/check_secrets.sh
