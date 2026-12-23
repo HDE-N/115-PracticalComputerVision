@@ -5,7 +5,7 @@
 //   ① GaussianSplats3D 0.4.7：Viewer（camera、useBuiltInControls: false、rootElement、antialiased）、addSplatScene；
 //      three.js 0.160.0：PerspectiveCamera、examples/jsm/controls/OrbitControls.js
 //   ② 本專題既有：舊檢視器 web/index.html（M7e）的相機、走動、環繞、「複製這個位置」；export 的網頁設定 json
-//   ③ 自行撰寫（2026-12-20）：介面流程、傳送、飛行視角、開場、探索紀錄
+//   ③ 自行撰寫（2026-12-20）：介面流程、傳送、飛行視角、開場、探索紀錄；M11a（2026-12-23）：新外觀、離標定板的距離
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -13,7 +13,8 @@ import * as GaussianSplats3D from "@mkkellogg/gaussian-splats-3d";
 import { fillIcons } from "./icons.js";
 import { Input } from "./input.js";
 import { BigMap, MiniMap, WorldMap } from "./map.js";
-import { $, bindDialog, button, DEFAULTS, el, infoLine, keyset, line, loadSettings, saveSettings, slider, toast, toggle } from "./ui.js";
+import { $, bindDialog, button, DEFAULTS, effectsOn, el, infoLine, keyset, line, loadSettings, saveSettings, setEffects, slider,
+         toast, toggle } from "./ui.js";
 import { clamp, Explored, FlyWorld, lookFrom, objectPlaces, PITCH_MAX, roomPlaces, WalkWorld } from "./world.js";
 
 window.__moduleLoaded = true;
@@ -32,13 +33,18 @@ class Friendly extends Error {                           // 可以直接給使�
 // ---------------------------------------------------------------- 載入畫面
 function loading(text, ratio) {
   $("l-text").textContent = text;
-  if (ratio !== undefined) $("l-bar").firstElementChild.style.width = `${Math.round(100 * ratio)}%`;
+  if (ratio === undefined) return;
+  const pct = Math.round(100 * ratio);
+  $("l-bar").firstElementChild.style.width = `${pct}%`;
+  $("l-pct").firstElementChild.textContent = String(pct);
 }
 
 function fail(e) {
   console.error(e);
   const friendly = e instanceof Friendly;
   $("load").classList.remove("done");
+  $("load").classList.add("failed");
+  $("l-pct").hidden = true;
   $("l-title").textContent = friendly ? e.message : "場景載入失敗";
   $("l-text").textContent = friendly ? e.text : "重新整理頁面再試一次。還是不行的話，請把下面的詳細訊息交給管理者。";
   $("l-bar").hidden = true;
@@ -97,6 +103,8 @@ async function topView(blob, opts) {
 // ---------------------------------------------------------------- 開始
 async function start() {
   fillIcons();
+  const applyEffects = () => document.documentElement.classList.toggle("fx", effectsOn());
+  applyEffects();
   const query = new URLSearchParams(location.search);
   const fallback = document.querySelector('meta[name="default-scene"]')?.content || "";
   const scene = (query.get("scene") || fallback).replace(/[^A-Za-z0-9_-]/g, "");
@@ -112,9 +120,10 @@ async function start() {
     throw new Friendly(`找不到場景「${scene}」`, "這個場景可能還沒重建完成，或名稱有誤。", String(e.message || e));
   }
   const name = cfg.description || cfg.scene || scene;
+  const short = name.split(/[（(]/)[0].trim() || name;     // 大標題只用括號前面的部分；完整名稱在「關於這個場景」
   document.title = name;
-  $("l-title").textContent = name;
-  $("title").textContent = name;
+  $("l-title").textContent = short;
+  $("title").textContent = short;
   const room = cfg.type === "room";
   const W = cfg.walk || {};
   const floorY = room ? (W.floor_y ?? 0) : 0;
@@ -202,7 +211,7 @@ async function start() {
   applyCamera();
 
   // ---- 地圖
-  const worldMap = new WorldMap(ext, places, explored);
+  const worldMap = new WorldMap(ext, places, explored, room ? 1 : 0.1);
   worldMap.showFog = settings.fog;
   if (top) worldMap.setImage(top.width, top.height, top.rgba);
   else worldMap.setGridBase(walk?.grid || null);
@@ -402,6 +411,10 @@ async function start() {
       line("顯示操作提示", "畫面下方的按鍵說明", toggle(settings.keys, set("keys", () => { moved = 0; showKeys(); }))),
       line("開場動畫", "第一次進入場景時播放", toggle(settings.intro, set("intro"))),
     );
+    if (!REDUCED) {                                      // 和網站右上角的「特效」是同一個設定
+      box.append(line("特效", "特殊造型的滑鼠游標；網站的特效也會一起改變",
+                      toggle(effectsOn(), (v) => { setEffects(v); applyEffects(); })));
+    }
     const row = el("div", "line");
     row.append(el("span", "", "探索紀錄"), button("清除", (e) => {
       explored.reset();
@@ -420,6 +433,8 @@ async function start() {
     r3.append(el("span", "", "所有設定"), button("恢復預設值", () => {
       Object.assign(settings, DEFAULTS);
       saveSettings(settings);
+      setEffects(true);
+      applyEffects();
       moved = 0;
       applyFog();
       showKeys();
@@ -467,6 +482,8 @@ async function start() {
     $("p-pct").textContent = `${pct}%`;
     $("p-bar").style.width = `${pct}%`;
     $("p-places").textContent = `${places.filter((p) => explored.places.has(p.name)).length} / ${places.length}`;
+    const m = me(), far = Math.hypot(m.x, m.z);                                // 座標原點就是標定板；水平距離
+    $("p-dist").textContent = room ? `${far.toFixed(1)} m` : `${Math.round(100 * far)} cm`;
   }
 
   const dir = new THREE.Vector3();

@@ -35,6 +35,18 @@ export function saveSettings(s) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* 無痕模式：只在這次有效 */ }
 }
 
+// ---------------------------------------------------------------- 特效（和網站 app_next/effects.js 用同一個紀錄）
+const FX_KEY = "gs3d.effects";
+
+export function effectsOn() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  try { return localStorage.getItem(FX_KEY) !== "off"; } catch { return true; }
+}
+
+export function setEffects(on) {
+  try { localStorage.setItem(FX_KEY, on ? "on" : "off"); } catch { /* 無痕模式：不儲存 */ }
+}
+
 // ---------------------------------------------------------------- 一行一項
 export function line(label, note, control) {
   const d = el("label", "line");

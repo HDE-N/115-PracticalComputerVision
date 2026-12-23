@@ -51,6 +51,7 @@
       <div class="row"><span>探索度</span><span class="num" id="p-pct">0%</span></div>
       <div class="bar"><i id="p-bar"></i></div>
       <div class="row places-row"><span>到過的地點</span><span class="num" id="p-places">0 / 0</span></div>
+      <div class="row places-row"><span>離標定板</span><span class="num" id="p-dist"></span></div>
     </div>
     <div class="seg glass" role="group" aria-label="觀看方式">
       <button id="m-move" type="button" aria-pressed="true">走動</button>
@@ -99,6 +100,7 @@
 </dialog>
 
 <div id="load">
+  <div id="l-pct" aria-hidden="true"><span>0</span><small>%</small></div>
   <h1 id="l-title">載入中</h1>
   <p id="l-text">正在準備 3D 場景</p>
   <div class="bar" id="l-bar"><i></i></div>
@@ -113,6 +115,8 @@
     document.getElementById("l-text").textContent =
       "這台電腦可能連不到 cdn.jsdelivr.net，或瀏覽器版本太舊。請確認網路，更新瀏覽器後再試一次。";
     document.getElementById("l-bar").hidden = true;
+    document.getElementById("l-pct").hidden = true;
+    document.getElementById("load").classList.add("failed");
   }, 20000);
 </script>
 <script type="module" src="js/main.js"></script>

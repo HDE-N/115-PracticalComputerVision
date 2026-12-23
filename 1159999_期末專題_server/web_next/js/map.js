@@ -7,7 +7,8 @@
 //   ③ 自行撰寫（2026-12-20）
 
 const PIN_R = 12;                // 圖釘半徑（CSS px）
-const PLAYER = "#ff7a2f";
+const PLAYER = "#ff8c42";       // 目前位置、去過的地點（同 viewer.css 的 --player）
+const NEW = "#5cdbff";          // 沒去過的地點（同 --accent）
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -25,8 +26,10 @@ function fit(cv) {
 }
 
 export class WorldMap {
-  constructor(ext, places, explored) {
+  /** ring：離標定板的距離圈，每圈幾公尺。 */
+  constructor(ext, places, explored, ring) {
     this.ext = ext;
+    this.ring = ring;
     this.places = places;
     this.explored = explored;
     this.base = null;
@@ -84,7 +87,7 @@ export class WorldMap {
     if (!w || !h) return;
     const ctx = cv.getContext("2d"), e = this.ext;
     ctx.setTransform(d, 0, 0, d, 0, 0);
-    ctx.fillStyle = "#0c0c0d";
+    ctx.fillStyle = "#0b1017";
     ctx.fillRect(0, 0, w, h);
     ctx.save();
     ctx.translate(w / 2, h / 2);
@@ -99,6 +102,26 @@ export class WorldMap {
     }
     ctx.restore();
 
+    // 離標定板（座標原點）的距離圈；大地圖在每圈上方標出距離
+    const [ox, oy] = this.toScreen(v, w, h, 0, 0);
+    const n = Math.min(12, Math.ceil(Math.hypot(Math.max(-e[0], e[2]), Math.max(-e[1], e[3])) / this.ring));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(92, 219, 255, 0.34)";
+    for (let i = 1; i <= n; i++) {
+      ctx.beginPath();
+      ctx.arc(ox, oy, i * this.ring * v.scale, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+    if (labels) {
+      ctx.font = "600 13px system-ui, sans-serif";
+      ctx.fillStyle = "rgba(92, 219, 255, 0.9)";
+      for (let i = 1; i <= n; i++) {
+        ctx.fillText(this.ring < 1 ? `${Math.round(100 * i * this.ring)} cm` : `${i * this.ring} m`, ox, oy - i * this.ring * v.scale - 9);
+      }
+    }
+
     // 目前位置：方向的光錐 + 圓點
     const [px, py] = this.toScreen(v, w, h, me.x, me.z);
     const a = v.rot - me.yaw;                            // 前方在畫面上的方向（0 = 朝上，順時針為正）
@@ -107,8 +130,8 @@ export class WorldMap {
     ctx.rotate(a);
     const L = 46, half = 0.5;
     const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, L);
-    grad.addColorStop(0, "rgba(255, 122, 47, 0.7)");
-    grad.addColorStop(1, "rgba(255, 122, 47, 0)");
+    grad.addColorStop(0, "rgba(255, 140, 66, 0.7)");
+    grad.addColorStop(1, "rgba(255, 140, 66, 0)");
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(0, 0);
@@ -118,15 +141,13 @@ export class WorldMap {
     ctx.restore();
 
     // 地點圖釘
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
     this.places.forEach((p, i) => {
       const [x, y] = this.toScreen(v, w, h, p.at[0], p.at[2]);
       if (x < -20 || y < -20 || x > w + 20 || y > h + 20) return;
       const seen = this.explored.places.has(p.name), r = labels ? PIN_R : PIN_R - 2;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, 2 * Math.PI);
-      ctx.fillStyle = seen ? PLAYER : "#f5f5f7";
+      ctx.fillStyle = seen ? PLAYER : NEW;
       ctx.fill();
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
