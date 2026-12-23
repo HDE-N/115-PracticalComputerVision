@@ -15,7 +15,7 @@ workspace/schedule/
   ② 本專題既有模組：webui/jobs（read_job、launch_wrapper、external_busy、狀態檔的格式）、
      webui/overview（running_scripts）、webui/rebuild（計劃與預估時間）、webui/rebuild_run（執行）、
      runtime/io（write_json_atomic）
-  ③ 自行撰寫（M10c-1，2026-12-22）
+  ③ 自行撰寫（M10c-1，2026-12-22）；M11c（2026-12-23）：重新排入時可以帶建議的設定
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from gs3d_pipeline.webui.jobrun import JOB_FILE
 from gs3d_pipeline.webui.overview import running_scripts
 from gs3d_pipeline.webui.phrases import step_text
 from gs3d_pipeline.webui.readers import read_json_safe
-from gs3d_pipeline.webui.rebuild import RebuildError, estimate
+from gs3d_pipeline.webui.rebuild import RebuildError, change_plan, estimate
 from gs3d_pipeline.webui.rebuild_run import VERSION_FILE
 
 log = logging.getLogger("gs3d.webui")
@@ -233,8 +233,9 @@ class Scheduler:
             else:
                 raise RebuildError("這個工作已經結束")
 
-    def retry(self, name: str) -> dict[str, Any]:
-        """把沒有完成的工作重新排到最後：已經完成的步驟直接沿用，從沒完成的那一步接著跑。"""
+    def retry(self, name: str, changes: Any = None) -> dict[str, Any]:
+        """把沒有完成的工作重新排到最後：已經完成的步驟直接沿用，從沒完成的那一步接著跑。
+        changes：{參數: 值}，失敗說明建議的設定（M11c）。"""
         with self._lock:
             job = self.read(self._job_dir(name))
             if job["state"] not in ("failed", "error", "interrupted", "lost", "cancelled"):
@@ -255,7 +256,7 @@ class Scheduler:
                             ingest=[] if "ingest" in done else plan["ingest"],
                             reasons=[{"step": rest[0], "title": step_text(rest[0]).title,
                                       "text": "接著上次沒有完成的地方"}])
-            return self.add(plan)
+            return self.add(change_plan(self.paths, plan, changes) if changes else plan)
 
     # ---------------------------------------------------------------- 執行
     def tick(self) -> None:

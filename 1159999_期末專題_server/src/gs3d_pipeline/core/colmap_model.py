@@ -10,7 +10,8 @@ gsplat 依賴的 pycolmap（SceneManager）讀 TXT 的程式在 Python 3 下無�
   ② 移植自原資料夾 common/core/colmap_txt.py（2026-12-12）：Camera / Image / Point3D / Model、read_model、write_model、
      write_model_bin、model_stats，數值格式不變
      num_registered_images（M2）移植自原資料夾 S8/sfm.py 的 num_registered
-  ③ 自行撰寫：read_model_bin（本專案新增，TXT ↔ BIN 往返測試與讀 COLMAP 原始輸出用）
+  ③ 自行撰寫：read_model_bin（本專案新增，TXT ↔ BIN 往返測試與讀 COLMAP 原始輸出用）；
+     iter_images_bin、read_cameras_bin、read_points_xyz_bin（M11c，2026-12-23：images.bin 可達數百 MB，逐張讀）
 """
 
 from __future__ import annotations
@@ -230,19 +231,55 @@ class _Reader:
         return self.pos == len(self.data)
 
 
-def read_model_bin(folder: Path) -> Model:
-    """讀 COLMAP 二進位模型（格式同 write_model_bin；COLMAP 3.x / 4.x 的 mapper、image_undistorter 輸出也可讀）。"""
-    folder = Path(folder)
-    r = _Reader((folder / "cameras.bin").read_bytes())
+def read_cameras_bin(path: Path) -> dict[int, Camera]:
+    """只讀 cameras.bin。"""
+    r = _Reader(Path(path).read_bytes())
     cameras: dict[int, Camera] = {}
     for _ in range(r.unpack("<Q")[0]):
         cid, mid, w, h = r.unpack("<iiQQ")
         if mid not in CAMERA_MODEL_NAMES:
-            raise ValueError(f"{folder / 'cameras.bin'}：不支援的相機模型編號 {mid}")
+            raise ValueError(f"{path}：不支援的相機模型編號 {mid}")
         name = CAMERA_MODEL_NAMES[mid]
         cameras[cid] = Camera(cid, name, int(w), int(h), r.array("<f8", CAMERA_MODEL_NUM_PARAMS[name]))
     if not r.done():
-        raise ValueError(f"{folder / 'cameras.bin'}：檔案長度與內容不符")
+        raise ValueError(f"{path}：檔案長度與內容不符")
+    return cameras
+
+
+def iter_images_bin(path: Path) -> Iterator[Image]:
+    """逐張讀 images.bin，不把整個檔案放進記憶體；只留下有對應三維點的二維點。"""
+    with open(path, "rb") as f:
+        (n,) = struct.unpack("<Q", f.read(8))
+        for _ in range(n):
+            iid, *pose, cam = struct.unpack("<I7dI", f.read(64))
+            name = bytearray()
+            while (c := f.read(1)) not in (b"\x00", b""):
+                name += c
+            (n2,) = struct.unpack("<Q", f.read(8))
+            rec = np.frombuffer(f.read(_POINT2D_DTYPE.itemsize * n2), _POINT2D_DTYPE)
+            rec = rec[rec["id"] >= 0]
+            yield Image(iid, np.array(pose[:4]), np.array(pose[4:]), cam, name.decode("utf-8"),
+                        np.stack([rec["x"], rec["y"]], 1), rec["id"].astype(np.int64))
+
+
+def read_points_xyz_bin(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """只讀 points3D.bin 的（編號 (N,), 座標 (N, 3)），略過顏色、誤差與軌跡。"""
+    data = Path(path).read_bytes()
+    (n,) = struct.unpack_from("<Q", data, 0)
+    ids, xyz = np.zeros(n, np.int64), np.zeros((n, 3))
+    pos = 8
+    for i in range(n):
+        ids[i], *xyz[i], n_track = struct.unpack_from("<Q3d11xQ", data, pos)     # 11x：rgb 3 bytes、誤差 8 bytes
+        pos += 51 + 8 * n_track
+    if pos != len(data):
+        raise ValueError(f"{path}：檔案長度與內容不符")
+    return ids, xyz
+
+
+def read_model_bin(folder: Path) -> Model:
+    """讀 COLMAP 二進位模型（格式同 write_model_bin；COLMAP 3.x / 4.x 的 mapper、image_undistorter 輸出也可讀）。"""
+    folder = Path(folder)
+    cameras = read_cameras_bin(folder / "cameras.bin")
 
     r = _Reader((folder / "images.bin").read_bytes())
     images: dict[int, Image] = {}

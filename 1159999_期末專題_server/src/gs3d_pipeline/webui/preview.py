@@ -28,7 +28,12 @@
   POST /api/next/check   在背景檢查一份錄影（M11b）
   POST /api/next/fetch   從 Pi 下載一份錄影（M11b）
   POST /api/next/scenes  由錄影建立場景檔（M11b）
-  /api/next/results      有結果的場景；/api/next/results/<場景>：重點、每一步、每次訓練的比較（M10b）
+  /api/next/training/<場景>/<run>              訓練曲線（M11c，webui/progress.py）
+  /api/next/failure/<場景>/<步驟>/<run>、/api/next/failure/<工作>   失敗的說明（M11c，webui/failures.py）
+  /api/next/compare/<場景>/<A>/<B>             兩個版本與共同的測試照片（M11c）
+  /pair/<場景>/<A>/<B>/<第幾張>/photo.jpg、a.jpg、b.jpg   同一張測試照片的實拍與兩個版本（M11c）
+  /api/next/quality/<場景>/<run>               品質地圖；POST：開始計算（M11c-2，webui/quality_map.py）
+  /api/next/results     有結果的場景；/api/next/results/<場景>：重點、每一步、每次訓練的比較（M10b）
   /api/next/showcase     首頁：各場景的數字與累計（M10e，webui/showcase.py）
   /api/next/story/<場景> 原理頁：每一步的圖、數字、耗時（M10e）
   /shot/<場景>/<第幾張>/photo.jpg、model.jpg   同一個角度的實拍與模型（M10e）
@@ -44,10 +49,11 @@
      Python 標準函式庫 argparse、datetime、importlib.util、re
   ② 本專題既有模組：webui/app（web_dir_of、host_name、check_host、LOCAL_HOSTS、CSRF_HEADER）、
      runtime/run（read_latest）、runtime/layout（step_dir）、webui/overview、webui/param_help（M10b）、
-     webui/rebuild、schedule、versions（M10c-1）、webui/intake、fetching（M11b）
+     webui/rebuild、schedule、versions（M10c-1）、webui/intake、fetching（M11b）、
+     webui/progress、failures、quality_map（M11c）
   ③ 自行撰寫（M10a，2026-12-20）；M10b（同日）：排程、結果、資料、參數說明的路由；
      M10c-1（2026-12-22）：建立重建、排程、版本的路由；M11a（2026-12-23）：伺服器時區的標頭；
-     M11b（同日）：從錄影建立場景的路由
+     M11b（同日）：從錄影建立場景的路由；M11c（同日）：訓練曲線、失敗說明、版本比較、品質地圖的路由
 """
 
 from __future__ import annotations
@@ -65,18 +71,22 @@ from typing import TYPE_CHECKING, Any
 
 from gs3d_pipeline.config.loader import list_scenes
 from gs3d_pipeline.runtime.errors import Gs3dError, InputError
-from gs3d_pipeline.runtime.layout import step_dir
+from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, step_dir
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import read_latest
+from gs3d_pipeline.webui import failures as FL
 from gs3d_pipeline.webui import fetching as FT
 from gs3d_pipeline.webui import intake as IN
 from gs3d_pipeline.webui import overview as OV
 from gs3d_pipeline.webui import param_help as PH
+from gs3d_pipeline.webui import progress as PG
+from gs3d_pipeline.webui import quality_map as QM
 from gs3d_pipeline.webui import rebuild as RB
 from gs3d_pipeline.webui import showcase as SH
 from gs3d_pipeline.webui import versions as VS
 from gs3d_pipeline.webui.app import CSRF_HEADER, LOCAL_HOSTS, check_host, host_name, web_dir_of
 from gs3d_pipeline.webui.jobs import JobError, check_scene
+from gs3d_pipeline.webui.phrases import step_text
 from gs3d_pipeline.webui.readers import FILE_SUFFIXES, NotFound, json_safe, read_json_safe
 from gs3d_pipeline.webui.schedule import Scheduler
 
@@ -185,8 +195,12 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
 
     @app.get("/api/next/queue")
     def queue() -> ResponseReturnValue:
-        schedule = scheduler.view() if scheduler is not None else None
-        return jsonify(json_safe({**OV.queue_view(paths), "schedule": schedule}))
+        now = datetime.now()
+        q = OV.queue_view(paths, now)
+        PG.add_finish(paths, q, scheduler.jobs() if scheduler is not None and q["running"] else [], now)
+        q["system"] = PG.hide_other_users(q["system"])
+        q["pipeline"] = [step_text(s).title for s in PIPELINE_ORDER]
+        return jsonify(json_safe({**q, "schedule": scheduler.view() if scheduler is not None else None}))
 
     @app.get("/api/next/results")
     def result_scenes() -> ResponseReturnValue:
@@ -282,6 +296,54 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
     def version_file(scene: str, run: str, name: str) -> ResponseReturnValue:
         return send_from_directory(viewer, name)
 
+    # ---------------------------------------------------------------- 看懂訓練與結果（M11c）
+    @app.get("/api/next/training/<scene>/<run>")
+    def training(scene: str, run: str) -> ResponseReturnValue:
+        return jsonify(json_safe(PG.training_view(paths, known_scene(scene), run)))
+
+    @app.get("/api/next/failure/<scene>/<step>/<run>")
+    def failure(scene: str, step: str, run: str) -> ResponseReturnValue:
+        return jsonify(json_safe({**FL.explain_run(paths, known_scene(scene), step, run),
+                                  "enabled": scheduler is not None}))
+
+    @app.get("/api/next/failure/<job>")
+    def job_failure(job: str) -> ResponseReturnValue:
+        found = [j for j in scheduler.jobs() if j["job"] == job] if scheduler is not None else []
+        if not found:
+            raise NotFound(f"沒有這個工作：{job}")
+        return jsonify(json_safe({**FL.explain_job(paths, found[0]), "enabled": True}))
+
+    def version_pair(scene: str, a: str, b: str) -> tuple[tuple[SH.Shot, SH.Shot], ...]:
+        jobs = scheduler.jobs() if scheduler is not None else []
+        chains = []
+        for run in (a, b):
+            VS.export_dir(paths, known_scene(scene), run)
+            chains.append(VS.version_chain(paths, scene, run, VS.recorded_runs(jobs, scene, run)))
+        return SH.pair_shots(paths, scene, chains[0], chains[1])
+
+    @app.get("/api/next/compare/<scene>/<a>/<b>")
+    def compare(scene: str, a: str, b: str) -> ResponseReturnValue:
+        jobs = scheduler.jobs() if scheduler is not None else []
+        rows = {v["run"]: v for v in VS.list_versions(paths, assets, known_scene(scene), jobs)}
+        if a not in rows or b not in rows:
+            raise NotFound("沒有這個版本，或它沒有完成匯出")
+        return jsonify(json_safe({"scene": scene, "title": OV.scene_titles(paths).get(scene, scene),
+                                  "a": rows[a], "b": rows[b], "shots": len(version_pair(scene, a, b))}))
+
+    @app.get("/pair/<scene>/<a>/<b>/<int:index>/<kind>.jpg")
+    def pair(scene: str, a: str, b: str, index: int, kind: str) -> ResponseReturnValue:
+        out = Response(SH.pair_jpeg(version_pair(scene, a, b), index, kind), mimetype="image/jpeg")
+        out.cache_control.max_age = 3600                 # 版本不會再改變
+        return out
+
+    maps = QM.MapRunner(paths)
+
+    @app.get("/api/next/quality/<scene>/<run>")
+    def quality(scene: str, run: str) -> ResponseReturnValue:
+        VS.export_dir(paths, known_scene(scene), run)
+        return jsonify(json_safe({**QM.map_view(paths, scene, run), "job": maps.state(scene, run),
+                                  "enabled": scheduler is not None}))
+
     # ---------------------------------------------------------------- 從錄影建立場景（M11b）
     checker, fetcher = IN.Checker(paths), FT.Fetcher(paths)
 
@@ -333,7 +395,7 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
         elif action == "stop":
             sched.stop_job(job)
         elif action == "retry":
-            return jsonify({"job": sched.retry(job)["job"]})
+            return jsonify({"job": sched.retry(job, body().get("changes"))["job"]})
         else:
             raise NotFound(f"沒有這個動作：{action}")
         return jsonify({"job": job})
@@ -342,6 +404,11 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
     def adopt(scene: str, run: str) -> ResponseReturnValue:
         check_scene(paths, scene)
         return jsonify(json_safe(VS.adopt_version(paths, assets, scene, run, sched.jobs())))
+
+    @app.post("/api/next/quality/<scene>/<run>")
+    def make_quality(scene: str, run: str) -> ResponseReturnValue:
+        maps.start(known_scene(scene), run)
+        return jsonify({"ok": True})
 
     @app.post("/api/next/check")
     def check_recording() -> ResponseReturnValue:

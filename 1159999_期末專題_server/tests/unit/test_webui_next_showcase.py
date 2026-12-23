@@ -172,6 +172,27 @@ def test_story_and_totals(trained: ProjectPaths) -> None:
     assert show["scenes"][0]["points"] == 489918 and show["totals"]["compute_s"] == 3 * 3600
 
 
+def test_pairs_match_by_photo_not_by_number(trained: ProjectPaths) -> None:
+    """M11c：兩個版本的張數不同時，同一張照片的編號不同；依原始檔名配對。"""
+    b = "run_20261217_100000"
+    train = step_dir(trained.runs_dir, "train", SCENE) / b
+    _json(train / "stats.json", {"test_every": 1,
+                                 "dataset_dir": (train / "dataset").relative_to(trained.workspace).as_posix()})
+    write_images_bin(train / "dataset" / "sparse" / "0" / "images.bin", {
+        "000000__cam0__000000100.jpg": UP, "000001__cam1__000000300.jpg": DOWN, "000002__cam0__000000999.jpg": UP})
+    (train / "gsplat" / "renders").mkdir(parents=True)
+    for i in range(3):
+        imwrite(train / "gsplat" / "renders" / f"val_step29999_{i:04d}.png", pair()[::-1].copy())
+    got = SH.pair_shots(trained, SCENE, {"train": A, "align": A}, {"train": b, "align": A})
+    assert [(Path(x.png).name[-8:-4], Path(y.png).name[-8:-4]) for x, y in got] == [("0001", "0000"), ("0000", "0001")]
+    assert _colors(SH.pair_jpeg(got, 0, "photo")) == ("紅", "藍")
+    assert _colors(SH.pair_jpeg(got, 0, "a")) == ("綠", "黑") and _colors(SH.pair_jpeg(got, 0, "b")) == ("黑", "綠")
+    assert SH.pair_shots(trained, SCENE, {"train": A, "align": A}, {}) == ()
+    for index, kind in ((2, "a"), (0, "model")):
+        with pytest.raises(NotFound):
+            SH.pair_jpeg(got, index, kind)
+
+
 def test_empty_workspace(project: ProjectPaths) -> None:
     assert SH.shots(project, SCENE) == ()
     assert set(SH.showcase_view(project)["totals"].values()) == {0}

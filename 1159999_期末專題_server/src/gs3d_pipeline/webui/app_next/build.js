@@ -1,6 +1,7 @@
 // 建立重建、排程的操作、版本清單（M10c-1，PLAN.md 第 5.27 節 I）。資料格式見 webui/rebuild.py、schedule.py、versions.py。
 // M11a（2026-12-23，第 5.31 節 K）：建立頁一個步驟一個畫面；排程的內容分成三份，由工作頁放進各段。
 // M11b（2026-12-23，第 5.31 節 N）：建立新場景的入口（create.js）；第一次重建先勾好錄影、列出參考時間。
+// M11c（2026-12-23，第 5.31 節 O）：排程紀錄連到失敗說明、版本清單連到版本比較。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
 import { createLink } from "./create.js";
@@ -353,6 +354,7 @@ export function schedulePanels(s, send) {
     const li = row(jobTitle(j), detail, j.state_text, HISTORY_STATE[j.state]);
     if (j.export_run) li.append(link(`#/results/${enc(j.scene)}`, "btn small", "看結果"));
     if (j.can_retry) {
+      if (j.state !== "cancelled") li.append(link(`#/problem/${enc(j.job)}`, "btn small", "發生什麼事"));
       li.append(act("重新排入", `${j.job}-retry`, () => send(url(j, "retry"), {}), `重新排入「${jobTitle(j)}」`));
     }
     return li;
@@ -375,12 +377,17 @@ export function versionsPanel(scene, { versions, enabled }, reload) {
   const message = h("p", "problem", "");
   message.hidden = true;
   message.setAttribute("role", "status");
+  const base = versions.find((v) => v.current) || versions[0];          // 和目前使用的比；還沒選定時和最新的比
   const rows = versions.map((v) => {
     const detail = [when(v.created), v.n_images ? `${v.n_images} 張影像` : "", v.steps ? `訓練 ${v.steps / 1e4} 萬步` : "",
       v.psnr ? `還原度 ${number(v.psnr, 1)} dB` : "", v.n_gaussians ? `${(v.n_gaussians / 1e4).toFixed(0)} 萬個點` : "",
       v.size_mb ? `${v.size_mb} MB` : "", changesText(v.changes)].filter(Boolean).join(" · ");
     const li = row(v.name || "重建", detail, v.current ? "目前使用" : "", "ok");
     li.append(link(`/version/${enc(scene)}/${enc(v.run)}/?scene=${enc(scene)}&home=1`, "btn small", "進去看"));
+    if (v !== base) {
+      li.append(link(`#/compare/${enc(scene)}/${enc(v.run)}/${enc(base.run)}`, "btn small",
+        base.current ? "和目前的比較" : "和最新的比較"));
+    }
     if (!v.current && enabled) {
       const b = button("使用這個版本", "btn small", async () => {
         if (!confirm(`要使用 ${when(v.created)} 的版本嗎？「探索」會顯示它；其他版本會留著，之後可以再換。`)) return;

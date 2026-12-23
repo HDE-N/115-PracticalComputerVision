@@ -1,0 +1,44 @@
+# 場景：park_002（戶外，B0397 四鏡頭相機的錄影，2026-12-21，2 段：20261221_124214、20261221_125300，共約 16 分鐘）
+# 由 _template_room.yaml 複製（2026-12-23，PLAN.md 第 5.32 節）。執行：bash scripts/rebuild_park.sh run
+
+name: park_002
+type: room                    # 戶外也用 room：outdoor 的自動裁切框和物品相同（只到 1 公尺高），會切掉樹與周圍
+profile: object               # Pi 錄影時的設定檔（session.json 的 profile）
+rig_file: rig_history/rig_20261219.yaml   # session.json 記錄的標定：2026-12-19T16:07:19.713
+description: 公園（B0397 錄影，第 2 份）
+
+align:
+  mode: charuco               # 需要錄影中拍到標定板；沒有拍到時 align 會停止
+  origin: board_center
+
+crop: auto
+
+measured:
+  object_dims_mm: null
+  room_dims_m: null           # 戶外沒有房間尺寸；evaluate 列出的「房間」長寬高沒有意義
+
+train_preset: bilagrid_aa
+
+params_override:
+  preprocess:
+    video:
+      max_per_cam: 500        # 4 台共約 2,000 張（同 table_002）
+  sfm:
+    use_rig: false            # 錄影不用 rig（同 table_002、room_001）
+  crop_auto:
+    room_xz_percentile: [2, 98]   # 預設 0.5–99.5：戶外遠處的點會讓框過大
+    room_y_min_m: -1.0        # 預設 −0.05：地面可能有高低差，標定板也可能不在地面上
+  train:                      # 錄影場景（同範本）
+    max_minutes_warn_only: true
+    psnr_min: 25.0
+    steps_per_image: 200
+    max_steps_scaler: 20
+
+viewer:
+  camera_up: [0, 1, 0]
+  position: [0.0, 1.5, 1.0]
+  look_at: [0.0, 1.2, -2.0]
+  eye_height_m: 1.5
+  walk_speed_mps: 1.2
+  fov_deg: 60
+  tour: []                    # 看過結果後再加導覽點

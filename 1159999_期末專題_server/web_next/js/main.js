@@ -5,7 +5,9 @@
 //   ① GaussianSplats3D 0.4.7：Viewer（camera、useBuiltInControls: false、rootElement、antialiased）、addSplatScene；
 //      three.js 0.160.0：PerspectiveCamera、examples/jsm/controls/OrbitControls.js
 //   ② 本專題既有：舊檢視器 web/index.html（M7e）的相機、走動、環繞、「複製這個位置」；export 的網頁設定 json
-//   ③ 自行撰寫（2026-12-20）：介面流程、傳送、飛行視角、開場、探索紀錄；M11a（2026-12-23）：新外觀、離標定板的距離
+//   ③ 自行撰寫（2026-12-20）：介面流程、傳送、飛行視角、開場、探索紀錄；M11a（2026-12-23）：新外觀、離標定板的距離；
+//      M11c（同日）：?pair=1 = 放在版本比較頁裡，隱藏介面，和另一個版本同步相機；
+//      ?look=x,z = 從品質地圖過來，直接看向那一格
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -208,7 +210,38 @@ async function start() {
     camera.rotation.set(pitch, yaw, 0, "YXZ");
   }
   setPose(places[0].at, places[0].look);
+  // ?look=x,z（M11c 品質地圖）：站在目標靠標定板的那一側，看向它
+  const target = (query.get("look") || "").split(",").map((s) => (s.trim() ? Number(s) : NaN));
+  const aimed = target.length === 2 && target.every(Number.isFinite);
+  if (aimed) {
+    const [x, z] = target, d = Math.hypot(x, z), back = room ? 1.5 : 0.35;
+    const [ux, uz] = d > 0.01 ? [x / d, z / d] : [0, -1];
+    setPose([x - ux * back, room ? eyeY : 0.3, z - uz * back], [x, room ? floorY + 0.4 : 0, z]);
+  }
   applyCamera();
+
+  // ---- 版本比較（M11c）：自己移動時把位置告訴外面的頁面，由它轉給另一個檢視器
+  const linked = query.get("pair") === "1" && window.parent !== window;
+  const poseNow = () => [pos.x, pos.y, pos.z, yaw, pitch];
+  let told = String(poseNow());                          // 最後一次送出或收到的位置；相同時不送，才不會來回傳
+  const tell = (type) => window.parent.postMessage({ type, pose: poseNow() }, location.origin);
+  function tellPose() {
+    const p = String(poseNow());
+    if (p === told) return;
+    told = p;
+    tell("gs3d-pose");
+  }
+  if (linked) {
+    document.body.classList.add("bare");
+    addEventListener("message", (e) => {
+      const p = e.data?.pose;
+      if (e.origin !== location.origin || e.source !== window.parent || e.data?.type !== "gs3d-pose") return;
+      if (!Array.isArray(p) || p.length !== 5 || !p.every(Number.isFinite)) return;
+      [pos.x, pos.y, pos.z, yaw, pitch] = p;
+      vel.x = vel.y = vel.z = 0;
+      told = String(poseNow());
+    });
+  }
 
   // ---- 地圖
   const worldMap = new WorldMap(ext, places, explored, room ? 1 : 0.1);
@@ -341,6 +374,7 @@ async function start() {
     const map = $("bigmap").open;
     if (dialogOpen() && !map) return;
     if (num) { goPlace(Number(num[1]) - 1); return; }
+    if (linked && code !== "KeyR") return;               // 比較時只留移動與傳送：環繞、地圖、介面不會同步
     if (code === "KeyM") { if (map) $("bigmap").close(); else openMap(); return; }
     if (map) return;
     if (e.key === "?") openDialog("d-help");
@@ -539,9 +573,10 @@ async function start() {
       if (intro) playIntro(dt);
       else if (!busy && !dialogOpen()) step(dt);
       applyCamera();
+      if (linked) tellPose();
     }
     tMark += dt; tSave += dt;
-    if (tMark > 0.15 && !intro && !busy) { tMark = 0; mark(); }
+    if (tMark > 0.15 && !intro && !busy) { tMark = 0; mark(linked); }          // 比較時不跳出「到達」的訊息
     if (tSave > 5) { tSave = 0; explored.save(); }
     if (!document.body.classList.contains("bare")) mini.draw(me());
     if ($("bigmap").open) big.draw(me());
@@ -579,13 +614,14 @@ async function start() {
   showTouch();
   showKeys();
   $("hud").hidden = false;
-  if (fresh && settings.intro && !REDUCED) { intro = makeIntro(); playIntro(0); }
+  if (fresh && settings.intro && !REDUCED && !linked && !aimed) { intro = makeIntro(); playIntro(0); }
   applyCamera();
   viewer.start();
   requestAnimationFrame((t) => { last = t; frame(t); });
   loading("完成", 1);
   await sleep(150);
   $("load").classList.add("done");
+  if (linked) tell("gs3d-ready");
 }
 
 // ---------------------------------------------------------------- 說明、關於

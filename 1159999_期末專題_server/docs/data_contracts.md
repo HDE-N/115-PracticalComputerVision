@@ -425,6 +425,13 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
   `scene` 改成新名稱，多一個 `copied_from`（`<原場景>/<session>`）。照片的 `SHA256SUMS` 也只換 `session.json` 那一行。
 - 新網站的下載紀錄在 `workspace/fetch/job_*/`，格式同第 17 節；錄影的檢查結果在 `workspace/cache/intake/`（可以刪除，會重新檢查）。
 
+**`workspace/cache/quality/<場景>/<export run>.json`**（M11c，`webui/quality_map.py`；可以刪除，重新執行就會產生）：
+- `runs`：用了哪些 run；`grid`：`cell_m`、`origin_xz`、`nx`、`nz`、`floor_y`（公尺，S9 座標）。
+- `cells[]`：`i`（z 方向）、`j`（x 方向）、`points`、`size_mm`、`density`（每平方公尺）、`board_m`、`photos`、`distance_m`、
+  `span_deg`、`error`、`detail`、`samples`；沒有資料時 null。
+- `rings[]`：依離標定板的距離；`validation`：等級相關（`links`）與依點的大小分四等份（`quarters`）。
+- 檔案裡沒有等級：網頁讀取時才由 `map_view()` 分（界線在 `GRADES`）。同一個資料夾的 `<export run>.log` 是從網站計算時的輸出。
+
 **`gs3d pi list --json`**：
 ```json
 {

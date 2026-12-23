@@ -12,7 +12,8 @@
   ② 本專題既有模組：webui/param_help（說明與型別）、webui/jobs（場景、--set、incoming 的檢查）、
      webui/overview（result_chain）、config/loader（load_config）、pipeline/datasets（ingested_sessions）、
      adapters/gsplat（auto_steps_scaler、preset_scaler）
-  ③ 自行撰寫（M10c-1，2026-12-22）；M11b（2026-12-23）：reference_time（第一次重建的參考時間）
+  ③ 自行撰寫（M10c-1，2026-12-22）；M11b（2026-12-23）：reference_time（第一次重建的參考時間）；
+     M11c（同日）：change_plan（重新排入時調整設定）、step_seconds
 """
 
 from __future__ import annotations
@@ -325,6 +326,23 @@ def make_plan(paths: ProjectPaths, body: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def change_plan(paths: ProjectPaths, plan: Mapping[str, Any], raw: Any) -> dict[str, Any]:
+    """沒有完成的計劃加上調整（重新排入時用建議的設定，M11c）。要重跑的步驟必須還沒完成，否則前面沿用的結果會不一致。"""
+    scene = str(plan["scene"])
+    added = read_changes(editable_params(paths, load_config(paths, scene, list(plan["sets"]))), raw)
+    for c in added:
+        if _index(c["rerun"]) < _index(plan["steps"][0]):
+            raise RebuildError(f"調整「{c['name']}」要從「{step_text(c['rerun']).title}」重跑，請改用「新增重建」")
+    keys = {c["key"] for c in added}
+    sets = [s for s in plan["sets"] if s.split("=", 1)[0] not in keys]
+    sets += [f"{c['key']}={_yaml_value(c['after'])}" for c in added]
+    before = {c["key"]: c["before"] for c in plan["changes"]}                  # 同一個參數改兩次：保留最初的值
+    changes = [c for c in plan["changes"] if c["key"] not in keys]
+    changes += [{"key": c["key"], "name": c["name"], "before": before.get(c["key"], c["before"]), "after": c["after"]}
+                for c in added]
+    return {**plan, "sets": JB.check_sets(paths, scene, sets), "changes": changes}
+
+
 # ================================================================ 預估時間
 def _past_seconds(paths: ProjectPaths, scene: str, step: str, names: Sequence[str]) -> tuple[float, Path] | None:
     """這一步過去的耗時與 run：先看目前版本，沒有時看最近一次完成的。"""
@@ -375,24 +393,27 @@ def reference_time(paths: ProjectPaths, scene: str, kind: str) -> dict[str, Any]
     return best[1] if best else None
 
 
+def step_seconds(paths: ProjectPaths, scene: str, steps: Sequence[str], cfg: LoadedConfig) -> dict[str, float | None]:
+    """每一步預計的秒數，依過去的耗時；訓練依步數換算。沒有紀錄的步驟為 None。"""
+    chain = OV.result_chain(paths, scene)
+    out: dict[str, float | None] = {}
+    for s in steps:
+        past = _past_seconds(paths, scene, s, chain.get(s, []))
+        ratio = _train_ratio(past[1], cfg) if past is not None and s == "train" else 1.0
+        out[s] = None if past is None or ratio is None else past[0] * ratio
+    return out
+
+
 def estimate(paths: ProjectPaths, plan: Mapping[str, Any]) -> dict[str, Any]:
     """{seconds, unknown, rough}：seconds 只加有紀錄的步驟；unknown 是沒有紀錄的步驟名稱；
     rough = 影像會重新挑選，張數可能不同，時間只能當參考。
     全部都沒有紀錄（第一次重建）時多一個 reference：同類型場景實際花的時間，不推估（M11b）。"""
     scene, steps = str(plan["scene"]), list(plan["steps"])
-    cfg, chain = load_config(paths, scene, list(plan["sets"])), OV.result_chain(paths, scene)
-    total, unknown = 0.0, []
-    for s in steps:
-        past = _past_seconds(paths, scene, s, chain.get(s, []))
-        ratio: float | None = 1.0
-        if past is not None and s == "train":
-            ratio = _train_ratio(past[1], cfg)
-        if past is None or ratio is None:
-            unknown.append(step_text(s).title)
-        else:
-            total += past[0] * ratio
-    out: dict[str, Any] = {"seconds": total if len(unknown) < len(steps) else None, "unknown": unknown,
-                           "rough": "preprocess" in steps}
+    cfg = load_config(paths, scene, list(plan["sets"]))
+    each = step_seconds(paths, scene, steps, cfg)
+    unknown = [step_text(s).title for s, v in each.items() if v is None]
+    out: dict[str, Any] = {"seconds": sum(v or 0.0 for v in each.values()) if len(unknown) < len(steps) else None,
+                           "unknown": unknown, "rough": "preprocess" in steps}
     if out["seconds"] is None and cfg.model.scene is not None:
         out["reference"] = reference_time(paths, scene, cfg.model.scene.type)
     return out

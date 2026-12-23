@@ -11,7 +11,7 @@
      - [引用] images.bin 的欄位順序：COLMAP 文件「Output Format / Binary File Format」
      - [引用] 測試影像的編號：gsplat simple_trainer.py 的 Dataset（每 test_every 張取 1 張）與 Runner.eval（檔名）
   ② 本專題既有模組：core/images（imread）、webui/overview（result_chain、results_view、scene_titles）
-  ③ 自行撰寫（M10e，2026-12-22）
+  ③ 自行撰寫（M10e，2026-12-22）；M11c（2026-12-23）：pair_shots（兩個版本的同一張測試照片）
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ JPEG_QUALITY = 86
 # 俯視太多時，腳下那一點會在畫面裡，它下面的東西看起來是顛倒的；所以先用較平視的，張數不夠才依序放寬
 UPRIGHT_LEVELS = (0.8, 0.7, 0.5, 0.35)
 RENDER_RE = re.compile(r"^val_step(\d+)_(\d+)\.png$")   # [引用] gsplat simple_trainer.py Runner.eval 的檔名
+ORDER_RE = re.compile(r"^\d{6}__")                       # core/holdout.py 的 holdout_name 加的序號
 KINDS = {"photo": 0, "model": 1}
 # 每一步要放的圖（檔名開頭，先寫的優先）；沒有列的步驟不放圖
 STORY_IMAGES: dict[str, tuple[str, ...]] = {
@@ -100,31 +101,54 @@ def train_dataset(paths: ProjectPaths, train: Path, align: Path) -> Path:
     return own if own is not None and (own / "sparse" / "0" / "images.bin").is_file() else align / "dataset"
 
 
-@lru_cache(maxsize=32)
-def _shots(train_dir: str, dataset_dir: str) -> tuple[Shot, ...]:
-    train = Path(train_dir)
+@dataclass(frozen=True)
+class View:
+    """一張測試影像：name = 影像名稱、level = 平視的程度、size = 對照圖的檔案大小。"""
+
+    name: str
+    level: float
+    size: int
+    shot: Shot
+
+
+def val_renders(train: Path, names: Iterable[str]) -> list[tuple[str, Path]]:
+    """（測試影像的名稱, 對照圖），依編號；names 是 dataset 全部的影像。有多次評估時只用最後一次。"""
     pngs: dict[int, dict[int, Path]] = {}                        # 步數 → 編號 → 檔案
     for p in (train / "gsplat" / "renders").glob("val_step*.png"):
         if m := RENDER_RE.match(p.name):
             pngs.setdefault(int(m.group(1)), {})[int(m.group(2))] = p
+    tests = _test_names(names, _dict(read_json_safe(train / "stats.json")).get("test_every"))
+    last = pngs[max(pngs)] if pngs else {}
+    return [(tests[i], p) for i, p in sorted(last.items()) if i < len(tests)]
+
+
+def _views(train_dir: str, dataset_dir: str) -> tuple[View, ...]:
     model = Path(dataset_dir) / "sparse" / "0" / "images.bin"
-    if not pngs or not model.is_file():
+    if not model.is_file() or not any((Path(train_dir) / "gsplat" / "renders").glob("val_step*.png")):
         return ()
     ups = read_up_vectors(model)
-    names = _test_names(ups, _dict(read_json_safe(train / "stats.json")).get("test_every"))
-    views: list[tuple[float, str, int, Shot]] = []               # 平視的程度、時間、檔案大小、視角
-    for i, p in sorted(pngs[max(pngs)].items()):                 # 有多次評估時只用最後一次
-        if i < len(names) and names[i] in ups:
-            ux, uy = ups[names[i]]
-            shot = Shot(str(p), math.degrees(math.atan2(ux, -uy)))
-            views.append((math.hypot(ux, uy), _time_key(names[i]), p.stat().st_size, shot))
-    found: list[tuple[str, int, Shot]] = []
+    out = []
+    for name, p in val_renders(Path(train_dir), ups):
+        ux, uy = ups[name]
+        shot = Shot(str(p), math.degrees(math.atan2(ux, -uy)))
+        out.append(View(name, math.hypot(ux, uy), p.stat().st_size, shot))
+    return tuple(out)
+
+
+def pick_views(views: Sequence[View]) -> list[View]:
+    """依拍攝時間平均挑最多 SHOTS_MAX 張：先用較平視的，每一段時間取檔案最大（內容最多）的一張。"""
+    found: list[View] = []
     for level in UPRIGHT_LEVELS:
-        found = sorted(((t, size, shot) for up, t, size, shot in views if up >= level), key=lambda x: x[0])
+        found = sorted((v for v in views if v.level >= level), key=lambda v: _time_key(v.name))
         if len(found) >= SHOTS_MAX:
             break
     groups = [g for g in np.array_split(np.arange(len(found)), min(SHOTS_MAX, max(len(found), 1))) if len(g)]
-    return tuple(max((found[int(k)] for k in g), key=lambda x: x[1])[2] for g in groups)
+    return [max((found[int(k)] for k in g), key=lambda v: v.size) for g in groups]
+
+
+@lru_cache(maxsize=32)
+def _shots(train_dir: str, dataset_dir: str) -> tuple[Shot, ...]:
+    return tuple(v.shot for v in pick_views(_views(train_dir, dataset_dir)))
 
 
 def shots(paths: ProjectPaths, scene: str) -> tuple[Shot, ...]:
@@ -135,6 +159,36 @@ def shots(paths: ProjectPaths, scene: str) -> tuple[Shot, ...]:
     train = step_dir(paths.runs_dir, "train", scene) / chain["train"][0]
     align = step_dir(paths.runs_dir, "align", scene) / chain["align"][0]
     return _shots(str(train), str(train_dataset(paths, train, align)))
+
+
+@lru_cache(maxsize=16)
+def _pairs(a: tuple[str, str], b: tuple[str, str]) -> tuple[tuple[Shot, Shot], ...]:
+    first, second = ({ORDER_RE.sub("", v.name): v for v in _views(*side)} for side in (a, b))
+    return tuple((v.shot, second[ORDER_RE.sub("", v.name)].shot)
+                 for v in pick_views([v for k, v in first.items() if k in second]))
+
+
+def pair_shots(paths: ProjectPaths, scene: str, a: Mapping[str, str], b: Mapping[str, str],
+               ) -> tuple[tuple[Shot, Shot], ...]:
+    """兩個版本都沒有拿來訓練的同一張照片（M11c）。a、b：versions.version_chain 的結果。
+
+    依原始檔名配對：錄影的整段留出會在前面加序號，兩個版本的張數不同時序號也不同。
+    """
+    sides = []
+    for c in (a, b):
+        if not c.get("train") or not c.get("align"):
+            return ()
+        train = step_dir(paths.runs_dir, "train", scene) / c["train"]
+        align = step_dir(paths.runs_dir, "align", scene) / c["align"].split(",")[0]
+        sides.append((str(train), str(train_dataset(paths, train, align))))
+    return _pairs(sides[0], sides[1])
+
+
+def pair_jpeg(pairs: Sequence[tuple[Shot, Shot]], index: int, kind: str) -> bytes:
+    """kind：photo（實拍）、a、b（兩個版本的模型畫面）。"""
+    if kind not in ("photo", "a", "b") or not 0 <= index < len(pairs):
+        raise NotFound("沒有這張影像")
+    return _jpegs(pairs[index][kind == "b"])[kind != "photo"]
 
 
 def upright(img: np.ndarray, angle: float) -> np.ndarray:

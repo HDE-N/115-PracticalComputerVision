@@ -60,7 +60,7 @@ function stillImage(scene) {
   document.body.prepend(img);
 }
 
-// 把背景換成某個場景。傳回 { scene, isRoom, size（公尺）, tour }；這個場景沒有網頁模型時 null
+// 把背景換成某個場景。傳回 { scene, isRoom, size（公尺）, tour, corners（地板四角 [x, z] 或 null）}；這個場景沒有網頁模型時 null
 export async function openScene(scene, signal) {
   let cfg = null;
   let corners = null;
@@ -81,7 +81,7 @@ export async function openScene(scene, signal) {
   signal.throwIfAborted();
   const isRoom = cfg.type === "room" && Boolean(cfg.room);
   const size = isRoom ? { length: cfg.room.length_m, width: cfg.room.width_m, height: cfg.room.height_m } : null;
-  world.place = { scene, isRoom, size, tour: isRoom ? cfg.tour || [] : [] };
+  world.place = { scene, isRoom, size, tour: isRoom ? cfg.tour || [] : [], corners };
   const key = `${scene}/${cfg.export_run}`;
   if (key === loaded) return world.place;
   const firstTime = loaded === "";

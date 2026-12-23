@@ -131,7 +131,7 @@ src/gs3d_pipeline 套件：core / config / runtime / adapters / steps（含實�
 tests/            unit / gpu / parity 測試
 web/              網頁檢視器（M3）
 docs/             architecture.md、data_contracts.md、migration.md、pipeline.md、api.md、steps/
-scripts/check.sh  靜態檢查與測試
+scripts/          check.sh 靜態檢查與測試、rebuild_park.sh 依序重建 park_001 與 park_002
 workspace/        （不上傳）data/raw、runs/、pipelines/
 ```
 
@@ -140,6 +140,8 @@ workspace/        （不上傳）data/raw、runs/、pipelines/
 場景名稱要和 Pi 上錄影時的場景名稱相同（ingest 會比對 session.json）。
 
 ## 教室場景（M7，PLAN.md 第 5.12 節）
+
+**到現場錄影時，用 [docs/room_capture.md](docs/room_capture.md) 的路線與檢查表**（依 room_001 的經驗，2026-12-23）。
 
 教室是由內往外拍，和桌上物體（由外往內拍）不同。拍攝要點寫在 `configs/scenes/_template_room.yaml` 的 `capture_plan`。重點如下：
 - **教室內無人**，桌椅不移動；陽光直射時拉上窗簾。
@@ -159,7 +161,13 @@ workspace/        （不上傳）data/raw、runs/、pipelines/
    diff <(sed -n '/^  object:/,/^  [a-z]*:$/p' configs/rig.yaml) <(sed -n '/^  object:/,/^  [a-z]*:$/p' <暫存>/rig.yaml)
    ```
    沒有輸出，或只多出一行 `  room:`（下一個設定檔的開頭）是正常的；object 的數值不同時先不要換，回報給 Claude。
-3. 舊檔存到 `configs/rig_history/rig_20261214.yaml`（目前這份的標定日期），再換上新檔，執行 `gs3d config check --all`。
+3. 先確認目前這份已有備份，再換上新檔。**不要覆蓋 `rig_history/` 裡已有的檔案**，舊場景還在用：
+   ```bash
+   cmp configs/rig.yaml configs/rig_history/rig_20261219.yaml          # 沒有輸出 = 已有備份（2026-12-19 的標定）
+   cp -n <暫存>/rig.yaml configs/rig_history/rig_<新的標定日期>.yaml      # 新場景的 rig_file 指到這份
+   cp <暫存>/rig.yaml configs/rig.yaml
+   gs3d config check --all
+   ```
 
 教室專用的處理分階段加入：M7b 裁切框、M7c 訓練設定組、M7d 房間尺寸與平面圖、M7e 網頁走動（部署已在 M8d 完成）。
 - M7b 起，`type: room` 的 `crop: auto` 是教室的做法（全部稀疏點的百分位外擴 0.1 m，包含牆、天花板）：
@@ -190,5 +198,6 @@ workspace/        （不上傳）data/raw、runs/、pipelines/
 - [docs/pipeline.md](docs/pipeline.md)：`gs3d pipeline`（流程執行、接續、採用）
 - [docs/api.md](docs/api.md)：前端要讀的檔案、HTTP 介面
 - [docs/webui.md](docs/webui.md)：網頁介面 `gs3d serve`
+- [docs/room_capture.md](docs/room_capture.md)：教室錄影的路線與現場檢查表
 - [docs/deploy.md](docs/deploy.md)：部署到 GitHub Pages `gs3d deploy`
 - [CHANGELOG.md](CHANGELOG.md)、[NOTICE.md](NOTICE.md)（第三方套件與方法）

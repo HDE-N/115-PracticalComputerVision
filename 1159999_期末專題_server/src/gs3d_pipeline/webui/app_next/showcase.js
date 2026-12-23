@@ -1,5 +1,6 @@
 // 首頁、挑戰、原理，以及「實拍 / 模型」比較（M10e，PLAN.md 第 5.27 節 J）。資料格式見 webui/showcase.py。
 // M11a（2026-12-23，第 5.31 節 K）：首頁與原理改成一段一個畫面，背景是場景的點雲。
+// M11c（2026-12-23，第 5.31 節 O）：compareImages、gallery 由版本比較頁（compare.js）共用。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
 import { button, duration, fileURL, getJSON, h, link, pageHead, scenePills, section, shortName } from "./dom.js";
@@ -25,45 +26,59 @@ function wan(n) {
 }
 
 // ================================================================ 比較
-// 左邊實拍、右邊模型，拖曳分界。用透明的 range 蓋滿整張圖：滑鼠、觸控、鍵盤（左右鍵）都能操作
-export function compare(scene, i, lazy = true) {
-  const model = image(shotURL(scene, i, "model"), "3D 模型的畫面", "", lazy);
-  const photo = image(shotURL(scene, i, "photo"), "同一個角度的實拍照片", "over", lazy);
+// 兩張同樣大小的圖，拖曳分界。用透明的 range 蓋滿整張圖：滑鼠、觸控、鍵盤（左右鍵）都能操作。
+// left、right：[網址, 名稱]
+export function compareImages(left, right, lazy = true) {
+  const under = image(right[0], right[1], "", lazy);
+  const over = image(left[0], left[1], "over", lazy);
   const range = h("input", "");
   range.type = "range";
   range.min = "0";
   range.max = "100";
   range.step = "1";
   range.value = "50";
-  range.setAttribute("aria-label", "實拍與模型的分界，往右是實拍較多");
-  const box = h("div", "compare", model, photo, h("span", "divider"), h("span", "label left", "實拍"),
-    h("span", "label right", "3D 模型"), range);
+  range.setAttribute("aria-label", `「${left[1]}」與「${right[1]}」的分界，往右時左邊的較多`);
+  const box = h("div", "compare", under, over, h("span", "divider"), h("span", "label left", left[1]),
+    h("span", "label right", right[1]), range);
   const put = () => {
     box.style.setProperty("--cut", `${range.value}%`);
-    range.setAttribute("aria-valuetext", `實拍 ${range.value}%`);
+    range.setAttribute("aria-valuetext", `${left[1]} ${range.value}%`);
   };
   range.addEventListener("input", put);
   put();
   return box;
 }
 
-// 結果頁：大圖 + 其他角度的縮圖
-export function compareGallery(scene, n) {
-  if (!n) return null;
-  const stage = h("div", "", compare(scene, 0));
+// 左邊實拍、右邊模型
+export function compare(scene, i, lazy = true) {
+  return compareImages([shotURL(scene, i, "photo"), "實拍"], [shotURL(scene, i, "model"), "3D 模型"], lazy);
+}
+
+// 大圖 + 其他角度的縮圖。big(第幾張, 是否延後載入) 傳回大圖；thumb(第幾張) 傳回縮圖的網址
+export function gallery(n, big, thumb) {
+  let at = 0;
+  const stage = h("div", "", big(0, true));
+  const show = (i) => {
+    at = i;
+    stage.replaceChildren(big(i, false));
+    thumbs.forEach((x, k) => x.setAttribute("aria-pressed", String(k === i)));
+  };
   const thumbs = Array.from({ length: n }, (_, i) => {
-    const b = button("", "view", () => {
-      stage.replaceChildren(compare(scene, i, false));
-      for (const x of thumbs) x.setAttribute("aria-pressed", String(x === b));
-    });
+    const b = button("", "view", () => show(i));
     b.setAttribute("aria-label", `第 ${i + 1} 個角度`);
     b.setAttribute("aria-pressed", String(i === 0));
-    b.append(image(shotURL(scene, i, "model"), ""));
+    b.append(image(thumb(i), ""));
     return b;
   });
+  return { el: h("div", "gallery", stage, n > 1 ? h("div", "views", ...thumbs) : null), redraw: () => show(at) };
+}
+
+// 結果頁
+export function compareGallery(scene, n) {
+  if (!n) return null;
   return section("實拍和模型比一比",
     h("p", "sub", "拖曳中間的線來比較。這些角度沒有拿來訓練，所以能看出模型真正學到多少。"),
-    h("div", "gallery", stage, n > 1 ? h("div", "views", ...thumbs) : null));
+    gallery(n, (i, lazy) => compare(scene, i, lazy), (i) => shotURL(scene, i, "model")).el);
 }
 
 // ================================================================ 每一步花多少時間（單一數列的長條圖，數值直接標在旁邊）

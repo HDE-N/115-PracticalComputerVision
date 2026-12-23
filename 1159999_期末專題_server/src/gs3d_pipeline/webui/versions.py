@@ -9,7 +9,7 @@
   ① Python 標準函式庫 pathlib
   ② 本專題既有模組：runtime/run（adopt_run、list_runs、run_status）、steps/export（check_site、site_files）、
      pipeline/record（PipelineLock）、runtime/io（link_or_copy、write_json_atomic）、webui/schedule（工作的名稱與調整）
-  ③ 自行撰寫（M10c-1，2026-12-22）
+  ③ 自行撰寫（M10c-1，2026-12-22；M11c，2026-12-23：recorded_runs，版本比較頁也用）
 """
 
 from __future__ import annotations
@@ -71,6 +71,15 @@ def version_chain(paths: ProjectPaths, scene: str, run: str, known: Mapping[str,
     return chain
 
 
+def recorded_runs(jobs: Iterable[Mapping[str, Any]], scene: str, run: str) -> dict[str, str] | None:
+    """排程紀錄裡，匯出成這個版本的工作每一步用的 run；不是從網頁排程的時候 None。"""
+    for j in jobs:
+        runs = _dict(_dict(j.get("version")).get("runs"))
+        if j.get("scene") == scene and runs.get("export") == run:
+            return runs
+    return None
+
+
 def list_versions(paths: ProjectPaths, assets: Path, scene: str, jobs: Iterable[Mapping[str, Any]] = (),
                   ) -> list[dict[str, Any]]:
     """新的在前。jobs：webui/schedule.py 的 Scheduler.jobs()，用來標示版本的名稱與調整的參數。"""
@@ -106,8 +115,7 @@ def adopt_version(paths: ProjectPaths, assets: Path, scene: str, run: str,
     ok, detail = check_site(site, scene, site / "assets" / f"{scene}.splat")
     if not ok:
         raise RebuildError(f"這個版本的網頁檔案不完整：{detail}")
-    known = next((_dict(_dict(j.get("version")).get("runs")) for j in jobs
-                  if _dict(_dict(j.get("version")).get("runs")).get("export") == run and j.get("scene") == scene), None)
+    known = recorded_runs(jobs, scene, run)
     chain = {s: v.split(",")[-1] for s, v in version_chain(paths, scene, run, known).items()}
     for step, name in chain.items():
         sdir = step_dir(paths.runs_dir, step, scene) / name

@@ -3,13 +3,16 @@
 // 資料格式見 webui/preview.py、webui/overview.py、webui/param_help.py。
 // M10c-1（2026-12-22）：排程頁可以操作、結果頁列出版本（內容在 build.js）；共用的小元件移到 dom.js。
 // M11a（2026-12-23，第 5.31 節 K）：工作、場景、資料改成一段一個畫面；場景頁加上地板清晰度與地點。
+// M11c（同日，第 5.31 節 O）：工作頁加上步驟進度、完成時刻、訓練曲線、通知（內容在 work.js）；場景頁加上品質地圖（quality.js）。
 // 程式來源：③ 自行撰寫（2026-12-20）
 
 import { schedulePanels, versionsPanel } from "./build.js";
 import { button, bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
   shotTime, when } from "./dom.js";
 import { flow, screen } from "./flow.js";
+import { qualityItem } from "./quality.js";
 import { compareGallery, placeKeys, placesItem, timeBars } from "./showcase.js";
+import { curveButton, curvePanel, finishText, gpuNote, notifyButton, stepStrip } from "./work.js";
 import { openScene, world } from "./world.js";
 
 const POLL_MS = 5000;
@@ -24,14 +27,17 @@ function bar(fraction, label) {
   return p;
 }
 
-function runningCard(r, titles) {
+function runningCard(r, titles, pipeline) {
+  const finish = finishText(r);
   const percent = r.progress === null ? null : `${(r.progress * 100).toFixed(r.progress < 0.1 ? 1 : 0)}%`;
   return h("article", "panel job",
     h("p", "meta", titles[r.scene] || r.scene, r.index ? ` · 第 ${r.index} 步，共 ${r.n_steps} 步` : ""),
     h("div", "job-title", h("h3", "", r.doing), percent ? h("span", "percent", percent) : null),
     r.progress === null ? null : bar(r.progress, r.doing),
     h("p", "", r.message || (r.stage ? `目前：${r.stage}` : "準備中")),
-    h("p", "meta", `已執行 ${duration(r.elapsed_s)}`, r.note ? ` · ${r.note}` : ""));
+    finish ? h("p", "", h("strong", "", finish)) : null,
+    h("p", "meta", `已執行 ${duration(r.elapsed_s)}`, r.note ? ` · ${r.note}` : ""),
+    stepStrip(pipeline, r.index));
 }
 
 const STATUS_STATE = { passed: "ok", failed: "warn", error: "fail", interrupted: "warn" };
@@ -54,18 +60,23 @@ function queueContent(q, send) {
     row(s.title, [s.last, s.when ? `（${when(s.when)}）` : ""].join(""), s.waiting ? "等待中" : "執行中", s.waiting ? "" : "ok"));
   const queued = q.queued.map((j) =>
     row(`${j.title}：${t(j.scene)}`, `${when(j.created)} 加入`, j.state === "running" ? "執行中" : "排隊中", j.state === "running" ? "ok" : ""));
-  const recent = q.recent.map((r) =>
-    row(`${r.title}：${t(r.scene)}`, `${when(r.created)} 開始，花了 ${duration(r.seconds)}`, r.status_text, STATUS_STATE[r.status]));
+  const recent = q.recent.map((r) => {
+    const li = row(`${r.title}：${t(r.scene)}`, `${when(r.created)} 開始，花了 ${duration(r.seconds)}`, r.status_text, STATUS_STATE[r.status]);
+    if (r.status === "error" || r.status === "interrupted") {
+      li.append(link(`#/problem/${enc(r.scene)}/${enc(r.step)}/${enc(r.run)}`, "btn small", "發生什麼事"));
+    }
+    return li;
+  });
   const plan = schedulePanels(q.schedule, send);
   const busy = q.running.length > 0;
   return {
     now: [h("h1", "", busy ? "正在訓練與計算" : "目前沒有工作"),
-      ...(busy ? q.running.map((r) => runningCard(r, q.titles)) : [h("p", "empty", "伺服器空閒，可以開始新的重建。")]),
+      ...(busy ? q.running.map((r) => runningCard(r, q.titles, q.pipeline)) : [h("p", "empty", "伺服器空閒，可以開始新的重建。")]),
       plan.running, scripts.length ? section("從終端機啟動的工作", h("ul", "rows panel", ...scripts)) : null],
     next: [plan.next, queued.length ? section("舊網站送出的工作", h("ul", "rows panel", ...queued)) : null],
     past: [section("最近完成的步驟", recent.length ? h("ul", "rows panel", ...recent) : h("p", "empty", "還沒有完成的步驟。")),
       plan.history],
-    machine: [section("伺服器", systemList(q.system))],
+    machine: [section("伺服器", systemList(q.system), gpuNote(q.system))],
   };
 }
 
@@ -77,12 +88,14 @@ export async function queuePage(root, args, signal) {
   const problem = h("p", "problem", "");
   problem.hidden = true;
   problem.setAttribute("role", "alert");
+  const curves = curvePanel(signal);               // 不在 bodies 裡：每 5 秒的更新不會重畫曲線
   let turn = 0;                                    // 較早送出、較晚回來的內容不覆蓋新的
   const refresh = async () => {
     const mine = turn += 1;
     const q = await getJSON("/api/next/queue", signal);
     if (mine !== turn) return;
     world.busy = q.running.length > 0;
+    curves.show(q.running.find((r) => r.step === "train") || null);
     const content = queueContent(q, send);
     const key = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     // 只換各段裡的內容，不影響捲動位置；重畫後把鍵盤焦點放回同一個按鈕
@@ -103,8 +116,9 @@ export async function queuePage(root, args, signal) {
     await refresh().catch(() => {});               // 連不上時由下一次自動更新說明
   };
   await refresh();
-  flow(root, [["進行中", bodies.now], ["接下來", bodies.next], ["紀錄", bodies.past], ["伺服器", bodies.machine]]
-    .map(([name, body]) => ({ name, world: "off", el: screen("wide", body) })), signal);
+  flow(root, [["進行中", bodies.now, curves.el, notifyButton()], ["接下來", bodies.next],
+    ["紀錄", bodies.past], ["伺服器", bodies.machine]]
+    .map(([name, ...body]) => ({ name, world: "off", el: screen("wide", ...body) })), signal);
   root.append(h("div", "toasts", stale, problem));   // 固定在畫面下方：捲到哪一段都看得到
   const tick = async () => {
     try {
@@ -242,6 +256,7 @@ export async function resultsPage(root, args, signal) {
   // 換版本後整頁重新讀取，背景的點雲也跟著換
   const versions = versionsPanel(scene, v, () => window.dispatchEvent(new Event("hashchange")));
   const places = placesItem(place);
+  const training = r.trainings.find((t) => t.current);
   const name = shortName(r.title);
   const orbit = () => world.cloud?.overview(0.24);
   const dim = (title, el) => (el ? { name: title, world: "dim", view: orbit, el: screen("wide", el) } : null);
@@ -255,6 +270,7 @@ export async function resultsPage(root, args, signal) {
       r.highlights.length ? h("div", "stats", ...r.highlights.map(highlight)) : null) },
     dim("比較", gallery),
     detailItem(place),
+    qualityItem(scene, v.versions.find((x) => x.current)?.run, place?.corners, signal),
     places,
     dim("版本", versions),
     dim("花費時間", bars ? section("時間花在哪裡", bars) : null),
@@ -263,7 +279,7 @@ export async function resultsPage(root, args, signal) {
       ...r.steps.map(stepDetails)) : null),
     dim("訓練紀錄", r.trainings.length ? section("每次訓練的比較",
       h("p", "sub", "箭頭向上代表越高越好，向下代表越低越好。每次用來檢查的影像可能不同，差距很小時不代表真的有差別。"),
-      trainingTable(r.trainings)) : null),
+      trainingTable(r.trainings), training ? curveButton(scene, training.run) : null) : null),
   ], signal);
   placeKeys(places, goTo, signal);
 }

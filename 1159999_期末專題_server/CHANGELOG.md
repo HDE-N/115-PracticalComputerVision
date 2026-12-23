@@ -4,6 +4,38 @@
 
 ## [未發布]
 
+### 新增（教室重錄的路線與檢查表，2026-12-23）
+- `docs/room_capture.md`、`docs/images/room_capture_route.svg`；PLAN.md 第 5.26 節補上兩個短測試的結果。只有文件，沒有改程式。
+- README「教室場景」更換標定的步驟已過期（照做會覆蓋 table_001 使用的 `rig_20261214.yaml`），改成先確認備份、用新日期存檔。
+
+### 新增（把地板壓平的計算模組，2026-12-23；測試通過，還沒有接到 cleanup）
+- 計劃 PLAN.md 第 5.33 節。`core/floor.py`：地板平面擬合與判定、代表位置（GPU）、沿視線壓平、俯視深度。
+- 測試 `tests/unit/test_core_floor.py`、`tests/gpu/test_gpu_floor.py`。
+- 目前沒有任何步驟使用它，所有場景的輸出不變。接上 cleanup 與新參數等 park 的重建跑完。
+
+### 修正（room_001 地板的洞，2026-12-23）
+- `configs/scenes/room_001.yaml`：`crop_auto.room_y_min_m` −0.7 → −1.5，保留被重建在實際地板下方的地板（PLAN.md 第 5.26 節）。
+  參數預設值、教室範本與其他場景不變。
+- 同檔的導覽點改從「沙發區」開始（原本是「入口」，那裡的地板偏低、看得出凹陷）；順序不變，數字鍵跟著改。
+- 同檔的 `measured.room_dims_m` 填入使用者提供的 10.95 × 8.74 × 3.00 m（只比較，不當門檻）。
+
+### 新增（park_001、park_002 的場景檔與重建腳本，2026-12-23；待執行）
+- 計劃 PLAN.md 第 5.32 節。`configs/scenes/park_001.yaml`、`park_002.yaml`、`scripts/rebuild_park.sh`（check / run / status）。
+- 程式、門檻與參數預設值都沒有改。
+
+### 新增（M11c-2：品質地圖頁面，2026-12-23；待驗收）
+- 計劃 PLAN.md 第 5.31 節 O（使用者：「同意，照建議分級」）。「我的場景」新增「品質地圖」：俯視圖、每一格的數字與建議、到 3D 看那一格。
+- 依點的大小分四級；原訂的「和實拍的差異」驗證沒有通過，不用來分級。物品場景只顯示相對大小，不分級。
+- 可以從網站開始計算（`quality_map.MapRunner`，另一個程序、只用 CPU）。檢視器新增網址參數 `look=x,z`。
+
+### 新增（M11c-1：看懂訓練與結果，2026-12-23；待驗收）
+- 計劃 PLAN.md 第 5.31 節 O。工作頁：訓練曲線、8 個步驟的進度、預計完成的時刻、別人使用顯示卡的提醒、完成時的瀏覽器通知。
+- 失敗說明 `#/problem/…`（`webui/failures.py`）：發生什麼事、有沒有可用的模型、建議的設定，可以直接重新排入。
+- 版本比較 `#/compare/<場景>/<A>/<B>`：3D 左右滑動、相機同步（檢視器的 `pair=1`）；同一張測試照片的比較。
+- `webui/quality_map.py`：品質地圖的計算與驗證。分級與頁面等驗證後再做（M11c-2）。
+- 新網站不再把其他使用者的程式名稱送到網頁。
+- `core/colmap_model`：新增逐張讀取的 `iter_images_bin`、`read_cameras_bin`、`read_points_xyz_bin`；`read_model_bin` 的結果不變。
+
 ### 新增（M11b：從錄影建立場景，2026-12-23；使用者看過：「網站正常」；實際重建與 Pi 下載待驗）
 - 計劃 PLAN.md 第 5.31 節 N。新頁面 `#/new`：選錄影、自動檢查、描述、建立，之後接到原有的建立頁與排程。
 - `webui/intake.py`（檢查、建立場景）、`webui/fetching.py`（從 Pi 下載）、`app_next/create.js`。
