@@ -350,7 +350,7 @@ def data_view(paths: ProjectPaths) -> dict[str, Any]:
     groups: dict[str, dict[str, Any]] = {}
     for s in local_sessions(paths):              # 新的在前
         g = groups.setdefault(s["scene"], {"scene": s["scene"], "title": titles.get(s["scene"], s["scene"]),
-                                           "bytes": 0, "sessions": []})
+                                           "has_config": s["has_scene_config"], "bytes": 0, "sessions": []})
         g["bytes"] += s["bytes"] or 0
         g["sessions"].append({
             **{k: s[k] for k in ("session", "mode", "created", "cameras", "duration_s", "segments", "groups", "bytes",

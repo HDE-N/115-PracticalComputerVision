@@ -16,7 +16,8 @@
   ② 本專題既有模組：config/loader（load_config、parse_yaml_text、list_scenes、scene_path）、
      adapters/pi（場景名稱規則，同 Pi）、runtime/run（執行中的 run）、pipeline/record（執行中的流程）、webui/jobs
      core/rig（標定時間；2026-12-22）
-  ③ 自行撰寫（M8c，2026-12-16；刪除：第 5.17 節，同日）；2026-12-22：calibration_file（第 5.28 節）
+  ③ 自行撰寫（M8c，2026-12-16；刪除：第 5.17 節，同日）；2026-12-22：calibration_file（第 5.28 節）；
+     M11b（2026-12-23）：find_calibration、new_scene 的 overrides
 """
 
 from __future__ import annotations
@@ -344,6 +345,13 @@ def _keep_in_history(paths: ProjectPaths, rig: Path) -> Path:
     return dst
 
 
+def find_calibration(paths: ProjectPaths, when: str) -> Path | None:
+    """標定時間是 when 的那一份 rig.yaml（目前的或 rig_history/ 裡的）；伺服器上沒有時 None。"""
+    current, history = paths.config_dir / "rig.yaml", paths.config_dir / RIG_HISTORY
+    files = [current, *(sorted(history.glob("*.yaml")) if history.is_dir() else [])]
+    return next((p for p in files if p.is_file() and when in _calibrations(p)), None)
+
+
 def calibration_file(paths: ProjectPaths, scene: str) -> str | None:
     """新場景的 rig_file（configs/ 底下的相對路徑）；伺服器上沒有任何標定時 None。
 
@@ -363,9 +371,7 @@ def calibration_file(paths: ProjectPaths, scene: str) -> str | None:
         found = current if current.is_file() and _calibrations(current) else None
     else:
         want = next(iter(shot))
-        history = paths.config_dir / RIG_HISTORY
-        files = [current, *(sorted(history.glob("*.yaml")) if history.is_dir() else [])]
-        found = next((p for p in files if p.is_file() and want in _calibrations(p)), None)
+        found = find_calibration(paths, want)
         if found is None:
             raise SceneFileError(f"錄影是用 {want} 的標定拍的，但伺服器上沒有這一份："
                                  f"請先把 Pi 的 rig.yaml 放進 configs/{RIG_HISTORY}/")
@@ -376,8 +382,24 @@ def calibration_file(paths: ProjectPaths, scene: str) -> str | None:
     return found.relative_to(paths.config_dir).as_posix()
 
 
-def new_scene(paths: ProjectPaths, body: Mapping[str, Any], today: str | None = None) -> dict[str, Any]:
-    """POST /api/scene-new：由範本建立 configs/scenes/<name>.yaml；rig_file 寫明標定檔（calibration_file）。"""
+def _add_overrides(text: str, extra: Mapping[str, Any]) -> str:
+    """把 extra（例：{"preprocess": {"video": {"max_per_cam": 500}}}）加在範本 params_override 的最前面。"""
+    lines = text.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.startswith("params_override:")]
+    old = parse_yaml_text(text, "範本").get("params_override")
+    if len(at) != 1 or not isinstance(old, Mapping) or set(old) & set(extra):
+        raise SceneFileError("範本格式不符：params_override 不能加入設定（請改用文字編輯）")
+    new = yaml.safe_dump(dict(extra), allow_unicode=True, sort_keys=False).splitlines()
+    lines[at[0] + 1:at[0] + 1] = ["  # 由網頁依錄影的相機與標定板的高度帶入", *(f"  {ln}" for ln in new)]
+    return "\n".join(lines)
+
+
+def new_scene(paths: ProjectPaths, body: Mapping[str, Any], today: str | None = None,
+              overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """POST /api/scene-new：由範本建立 configs/scenes/<name>.yaml；rig_file 寫明標定檔（calibration_file）。
+
+    overrides（M11b）：另外加進 params_override 的設定，由 webui/intake.py 決定，不是使用者送來的內容。
+    """
     tpl = body.get("template")
     if tpl not in TEMPLATES:
         raise SceneFileError(f"範本要是 {'、'.join(TEMPLATES)}")
@@ -394,6 +416,8 @@ def new_scene(paths: ProjectPaths, body: Mapping[str, Any], today: str | None = 
     path = scene_path(paths, scene)
     if path.exists():
         raise SceneFileError(f"場景 {scene} 已經存在")
+    if overrides:
+        text = _add_overrides(text, overrides)
     rig = calibration_file(paths, scene)
     if rig is not None:
         text = _set_scalar(text, "rig_file", rig)

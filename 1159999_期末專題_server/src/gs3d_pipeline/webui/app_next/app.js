@@ -1,10 +1,11 @@
 // 新網站（M10a 首頁、M10b 多頁；M11a 換成「掃描」風格）：依網址的 # 顯示各頁。
-// 頁面內容在 showcase.js、pages.js、build.js，資料來自 webui/preview.py 的 /api/next/…。
+// 頁面內容在 showcase.js、pages.js、create.js、build.js，資料來自 webui/preview.py 的 /api/next/…。
 // 每一頁是 async (root, args, signal) 函式；離開頁面時 signal 取消未完成的讀取與定時更新。
 // menu：這一頁屬於上方選單的哪一項；plain：不分段、照一般方式捲動的頁面。
 // 程式來源：③ 自行撰寫（2026-12-20；M11a：2026-12-23）
 
 import { buildPage } from "./build.js";
+import { createPage } from "./create.js";
 import { h } from "./dom.js";
 import { effectsOn, setEffects } from "./effects.js";
 import { dataPage, paramsPage, queuePage, resultsPage } from "./pages.js";
@@ -16,6 +17,7 @@ const PAGES = {
   play: { title: "實拍還是模型？", render: playPage, menu: "explore", plain: true },
   how: { title: "3D 是怎麼做出來的", render: howPage, menu: "results" },
   build: { title: "新增重建", render: buildPage },
+  new: { title: "用錄影建立新場景", render: createPage, menu: "build" },
   queue: { title: "工作", render: queuePage },
   results: { title: "我的場景", render: resultsPage },
   data: { title: "資料", render: dataPage, menu: "build" },

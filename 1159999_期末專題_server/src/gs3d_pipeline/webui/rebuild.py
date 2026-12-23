@@ -12,7 +12,7 @@
   ② 本專題既有模組：webui/param_help（說明與型別）、webui/jobs（場景、--set、incoming 的檢查）、
      webui/overview（result_chain）、config/loader（load_config）、pipeline/datasets（ingested_sessions）、
      adapters/gsplat（auto_steps_scaler、preset_scaler）
-  ③ 自行撰寫（M10c-1，2026-12-22）
+  ③ 自行撰寫（M10c-1，2026-12-22）；M11b（2026-12-23）：reference_time（第一次重建的參考時間）
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from gs3d_pipeline.config.loader import LoadedConfig, list_scenes, load_config
 from gs3d_pipeline.core.rig import profile_calibration, session_calibration
 from gs3d_pipeline.pipeline.catalog import get_path
 from gs3d_pipeline.pipeline.datasets import SUMMARY_NAME, ingested_sessions
+from gs3d_pipeline.runtime.errors import ConfigError
 from gs3d_pipeline.runtime.layout import PIPELINE_ORDER, STEPS_BY_NAME, step_dir
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import list_runs
@@ -351,9 +352,33 @@ def _train_ratio(run_dir: Path, cfg: LoadedConfig) -> float | None:
     return tc.max_steps * scaler / float(old)
 
 
+def reference_time(paths: ProjectPaths, scene: str, kind: str) -> dict[str, Any] | None:
+    """同類型、每一步都有紀錄的另一個場景（最近匯出的）實際花的時間：{title, seconds, n_images}（M11b）。"""
+    best: tuple[str, dict[str, Any]] | None = None
+    for other in list_scenes(paths):
+        if other == scene:
+            continue
+        try:
+            sc = load_config(paths, other).model.scene
+        except ConfigError:                                        # 別的場景檔有錯，不影響這個場景
+            continue
+        chain = OV.result_chain(paths, other)
+        if sc is None or sc.type != kind or any(s not in chain for s in PIPELINE_ORDER):
+            continue
+        past = [_past_seconds(paths, other, s, chain[s]) for s in PIPELINE_ORDER]
+        secs = [p[0] for p in past if p is not None]
+        exported = chain["export"][0]
+        if len(secs) == len(past) and (best is None or exported > best[0]):
+            train = step_dir(paths.runs_dir, "train", other) / chain["train"][0]
+            best = exported, {"title": OV.scene_titles(paths).get(other, other), "seconds": sum(secs),
+                              "n_images": _dict(read_json_safe(train / "stats.json")).get("n_images")}
+    return best[1] if best else None
+
+
 def estimate(paths: ProjectPaths, plan: Mapping[str, Any]) -> dict[str, Any]:
     """{seconds, unknown, rough}：seconds 只加有紀錄的步驟；unknown 是沒有紀錄的步驟名稱；
-    rough = 影像會重新挑選，張數可能不同，時間只能當參考。"""
+    rough = 影像會重新挑選，張數可能不同，時間只能當參考。
+    全部都沒有紀錄（第一次重建）時多一個 reference：同類型場景實際花的時間，不推估（M11b）。"""
     scene, steps = str(plan["scene"]), list(plan["steps"])
     cfg, chain = load_config(paths, scene, list(plan["sets"])), OV.result_chain(paths, scene)
     total, unknown = 0.0, []
@@ -366,7 +391,11 @@ def estimate(paths: ProjectPaths, plan: Mapping[str, Any]) -> dict[str, Any]:
             unknown.append(step_text(s).title)
         else:
             total += past[0] * ratio
-    return {"seconds": total if len(unknown) < len(steps) else None, "unknown": unknown, "rough": "preprocess" in steps}
+    out: dict[str, Any] = {"seconds": total if len(unknown) < len(steps) else None, "unknown": unknown,
+                           "rough": "preprocess" in steps}
+    if out["seconds"] is None and cfg.model.scene is not None:
+        out["reference"] = reference_time(paths, scene, cfg.model.scene.type)
+    return out
 
 
 def plan_view(paths: ProjectPaths, plan: Mapping[str, Any]) -> dict[str, Any]:

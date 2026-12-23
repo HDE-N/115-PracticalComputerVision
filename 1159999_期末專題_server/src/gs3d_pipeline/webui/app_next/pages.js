@@ -6,7 +6,7 @@
 // 程式來源：③ 自行撰寫（2026-12-20）
 
 import { schedulePanels, versionsPanel } from "./build.js";
-import { bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
+import { button, bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
   shotTime, when } from "./dom.js";
 import { flow, screen } from "./flow.js";
 import { compareGallery, placeKeys, placesItem, timeBars } from "./showcase.js";
@@ -233,7 +233,11 @@ export async function resultsPage(root, args, signal) {
     getJSON(`/api/next/versions/${enc(scene)}`, signal), openScene(scene, signal)]);
   const bars = timeBars(r.steps);
   const hasModel = models.some((m) => m.scene === scene);
-  const total = r.total_s === null ? "" : `整個重建花了 ${duration(r.total_s)}。`;
+  // 第一次重建完成、還沒選定版本時，每一步都沒有「目前採用的結果」（M11b）
+  const undecided = !hasModel && v.versions.length > 0;
+  const lead = undecided ? "重建好了，還沒有選定要使用的版本。先進去看看，滿意再到「版本」按「使用這個版本」。"
+    : `${r.total_s === null ? "" : `整個重建花了 ${duration(r.total_s)}。`}${
+      r.missing.length ? `還沒有完成：${r.missing.join("、")}。` : ""}`;
   const gallery = compareGallery(scene, r.shots);
   // 換版本後整頁重新讀取，背景的點雲也跟著換
   const versions = versionsPanel(scene, v, () => window.dispatchEvent(new Event("hashchange")));
@@ -244,8 +248,9 @@ export async function resultsPage(root, args, signal) {
   const goTo = flow(root, [
     { name: "概況", view: orbit, el: screen("title", scenePills("#/results/", scenes, scene),
       h("h1", name.length > 6 ? "long" : "", name),
-      h("p", "", `${total}${r.missing.length ? `還沒有完成：${r.missing.join("、")}。` : ""}`),
+      h("p", "", lead),
       h("p", "actions", hasModel ? link(`/viewer/?scene=${enc(scene)}&home=1`, "btn primary big", "進入 3D") : null,
+        undecided ? button("看版本", "btn primary big", () => goTo("版本")) : null,
         link(`#/build/${enc(scene)}`, "btn", "調整參數重建"), link(`#/how/${enc(scene)}`, "btn", "看製作過程")),
       r.highlights.length ? h("div", "stats", ...r.highlights.map(highlight)) : null) },
     dim("比較", gallery),
@@ -253,8 +258,9 @@ export async function resultsPage(root, args, signal) {
     places,
     dim("版本", versions),
     dim("花費時間", bars ? section("時間花在哪裡", bars) : null),
-    dim("每一步", section("每一步的結果", h("p", "sub", "「未達標」代表低於本專題設定的標準，模型通常仍然可以觀看；點開可以看原因。"),
-      ...r.steps.map(stepDetails))),
+    dim("每一步", r.steps.length ? section("每一步的結果",
+      h("p", "sub", "「未達標」代表低於本專題設定的標準，模型通常仍然可以觀看；點開可以看原因。"),
+      ...r.steps.map(stepDetails)) : null),
     dim("訓練紀錄", r.trainings.length ? section("每次訓練的比較",
       h("p", "sub", "箭頭向上代表越高越好，向下代表越低越好。每次用來檢查的影像可能不同，差距很小時不代表真的有差別。"),
       trainingTable(r.trainings)) : null),
@@ -287,8 +293,9 @@ export async function dataPage(root, args, signal) {
       : "伺服器上還沒有資料。從樹莓派下載後會出現在這裡。")) },
     ...scenes.map((g) => ({ name: shortName(g.title), world: "off", el: screen("wide", section(g.title,
       h("p", "sub", `${g.scene} · ${g.sessions.length} 份 · 共 ${bytes(g.bytes)}　`,
-        link(`#/results/${enc(g.scene)}`, "", "查看重建結果"), "　",
-        link(`#/build/${enc(g.scene)}`, "", "用這些資料重建")),
+        g.has_config ? link(`#/results/${enc(g.scene)}`, "", "查看重建結果") : null, "　",
+        g.has_config ? link(`#/build/${enc(g.scene)}`, "", "用這些資料重建") : null, "　",
+        link(`#/new/${enc(g.scene)}`, "", "建立新場景")),
       h("ul", "rows panel", ...g.sessions.map(sessionRow)))) })),
   ], signal);
 }

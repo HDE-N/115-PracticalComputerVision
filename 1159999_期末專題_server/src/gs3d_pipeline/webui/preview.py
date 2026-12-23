@@ -23,6 +23,11 @@
   POST /api/next/schedule/pause           暫停、繼續整個排程
   POST /api/next/schedule/<工作>/<動作>   up、down、stop、retry
   POST /api/next/versions/<場景>/<run>/adopt   使用這個版本
+  /api/next/recordings   伺服器上的錄影、檢查結果、下載進度（M11b，webui/intake.py、fetching.py）
+  /api/next/pi           Pi 上的錄影（M11b；連不上時最多等 pi.timeout_s 秒）
+  POST /api/next/check   在背景檢查一份錄影（M11b）
+  POST /api/next/fetch   從 Pi 下載一份錄影（M11b）
+  POST /api/next/scenes  由錄影建立場景檔（M11b）
   /api/next/results      有結果的場景；/api/next/results/<場景>：重點、每一步、每次訓練的比較（M10b）
   /api/next/showcase     首頁：各場景的數字與累計（M10e，webui/showcase.py）
   /api/next/story/<場景> 原理頁：每一步的圖、數字、耗時（M10e）
@@ -39,9 +44,10 @@
      Python 標準函式庫 argparse、datetime、importlib.util、re
   ② 本專題既有模組：webui/app（web_dir_of、host_name、check_host、LOCAL_HOSTS、CSRF_HEADER）、
      runtime/run（read_latest）、runtime/layout（step_dir）、webui/overview、webui/param_help（M10b）、
-     webui/rebuild、schedule、versions（M10c-1）
+     webui/rebuild、schedule、versions（M10c-1）、webui/intake、fetching（M11b）
   ③ 自行撰寫（M10a，2026-12-20）；M10b（同日）：排程、結果、資料、參數說明的路由；
-     M10c-1（2026-12-22）：建立重建、排程、版本的路由；M11a（2026-12-23）：伺服器時區的標頭
+     M10c-1（2026-12-22）：建立重建、排程、版本的路由；M11a（2026-12-23）：伺服器時區的標頭；
+     M11b（同日）：從錄影建立場景的路由
 """
 
 from __future__ import annotations
@@ -62,6 +68,8 @@ from gs3d_pipeline.runtime.errors import Gs3dError, InputError
 from gs3d_pipeline.runtime.layout import step_dir
 from gs3d_pipeline.runtime.paths import ProjectPaths
 from gs3d_pipeline.runtime.run import read_latest
+from gs3d_pipeline.webui import fetching as FT
+from gs3d_pipeline.webui import intake as IN
 from gs3d_pipeline.webui import overview as OV
 from gs3d_pipeline.webui import param_help as PH
 from gs3d_pipeline.webui import rebuild as RB
@@ -274,6 +282,18 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
     def version_file(scene: str, run: str, name: str) -> ResponseReturnValue:
         return send_from_directory(viewer, name)
 
+    # ---------------------------------------------------------------- 從錄影建立場景（M11b）
+    checker, fetcher = IN.Checker(paths), FT.Fetcher(paths)
+
+    @app.get("/api/next/recordings")
+    def recordings() -> ResponseReturnValue:
+        return jsonify(json_safe({**IN.recordings_view(paths, checker), "fetch": fetcher.view(),
+                                  "enabled": scheduler is not None}))
+
+    @app.get("/api/next/pi")
+    def on_pi() -> ResponseReturnValue:
+        return jsonify(json_safe(FT.pi_view(paths)))
+
     if scheduler is None:
         return app
     sched = scheduler
@@ -322,6 +342,21 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
     def adopt(scene: str, run: str) -> ResponseReturnValue:
         check_scene(paths, scene)
         return jsonify(json_safe(VS.adopt_version(paths, assets, scene, run, sched.jobs())))
+
+    @app.post("/api/next/check")
+    def check_recording() -> ResponseReturnValue:
+        data = body()
+        checker.submit(*IN.check_recording_name(paths, data.get("scene"), data.get("session")))
+        return jsonify({"ok": True})
+
+    @app.post("/api/next/fetch")
+    def fetch() -> ResponseReturnValue:
+        fetcher.start(body())
+        return jsonify({"ok": True})
+
+    @app.post("/api/next/scenes")
+    def create_scene() -> ResponseReturnValue:
+        return jsonify(IN.create_scene(paths, body()))
 
     return app
 

@@ -421,6 +421,9 @@ M8c：從 Pi 下載的工作 `kind` 為 `fetch`（`step` 為 null），有自己
 **`workspace/incoming/<場景>/`**：
 - `<session>/`：從 Pi 下載完成的 session，內容與 Pi 上 `<data_root>/<video|photo>/<場景>/<session>/` 相同（rsync，只增不刪）；
 - `.partial_<session>/`：下載中或中斷的 session（完成才改名）。`.` 開頭的資料夾 ingest、網頁、`gs3d pi list` 都不列。
+- 新網站用現有的錄影建立另一個場景時（M11b），`incoming/<新場景>/<session>/` 是原本檔案的硬連結；`session.json` 是新的檔案：
+  `scene` 改成新名稱，多一個 `copied_from`（`<原場景>/<session>`）。照片的 `SHA256SUMS` 也只換 `session.json` 那一行。
+- 新網站的下載紀錄在 `workspace/fetch/job_*/`，格式同第 17 節；錄影的檢查結果在 `workspace/cache/intake/`（可以刪除，會重新檢查）。
 
 **`gs3d pi list --json`**：
 ```json

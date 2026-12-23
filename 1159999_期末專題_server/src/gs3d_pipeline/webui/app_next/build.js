@@ -1,7 +1,9 @@
 // 建立重建、排程的操作、版本清單（M10c-1，PLAN.md 第 5.27 節 I）。資料格式見 webui/rebuild.py、schedule.py、versions.py。
 // M11a（2026-12-23，第 5.31 節 K）：建立頁一個步驟一個畫面；排程的內容分成三份，由工作頁放進各段。
+// M11b（2026-12-23，第 5.31 節 N）：建立新場景的入口（create.js）；第一次重建先勾好錄影、列出參考時間。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
+import { createLink } from "./create.js";
 import { button, duration, getJSON, h, link, localTime, number, pageHead, postJSON, row, scenePills, section, shortName,
   shotTime, when } from "./dom.js";
 import { flow, screen } from "./flow.js";
@@ -22,7 +24,11 @@ function changesText(changes) {
 
 function estimateText(e) {
   if (!e) return "無法預估時間";
-  if (e.seconds === null) return "沒有過去的紀錄，無法預估時間";
+  if (e.seconds === null) {
+    const r = e.reference;
+    return r ? `第一次重建，無法預估。參考：「${shortName(r.title)}」${r.n_images ? `用 ${r.n_images} 張影像` : ""}花了 ${
+      duration(r.seconds)}（影像越多越久，快速預覽的訓練會短很多）` : "沒有過去的紀錄，無法預估時間";
+  }
   const parts = [`約 ${duration(e.seconds)}`];
   if (e.unknown.length) parts.push(`不含「${e.unknown.join("、")}」（沒有過去的紀錄）`);
   if (e.rough) parts.push("影像會重新挑選，張數不同時差距會很大");
@@ -110,23 +116,34 @@ function choiceCards(name, items, current, onPick) {
   }));
 }
 
+// 第一次重建時還沒有「目前的版本」：先勾剛才建立場景時選的錄影，沒有紀錄時勾全部可以用的
+function firstPick(scene, sessions) {
+  let chosen = null;
+  try { chosen = JSON.parse(sessionStorage.getItem(`gs3d.sessions.${scene}`)); } catch { /* 沒有紀錄或格式不對 */ }
+  const usable = sessions.filter((s) => s.calibration_ok !== false);
+  if (Array.isArray(chosen)) return usable.filter((s) => chosen.includes(s.session));
+  return usable.length === 1 ? usable : usable.filter((s) => s.mode === "video");       // 照片不能合併，由使用者選一份
+}
+
 export async function buildPage(root, args, signal) {
   const { scenes, enabled } = await getJSON("/api/next/rebuild", signal);
   if (!scenes.length) {
-    flow(root, [{ name: "場景", world: "off", el: screen("", pageHead("新增重建", "還沒有場景。")) }], signal);
+    flow(root, [{ name: "場景", world: "off", el: screen("", pageHead("新增重建", "還沒有場景。"),
+      createLink()) }], signal);
     return;
   }
   const scene = args[0];
   if (!scene) {
     flow(root, [{ name: "場景", world: "off", el: screen("wide",
-      pageHead("新增重建", "選一個場景，調整想改的地方，再加入排程。"),
-      h("div", "choices", ...scenes.map((s) => link(`#/build/${enc(s.scene)}`, "panel choice",
+      pageHead("新增重建", "用新的錄影建立場景，或選一個現有的場景調整後重建。"), createLink(),
+      h("div", "choices gap", ...scenes.map((s) => link(`#/build/${enc(s.scene)}`, "panel choice",
         h("span", "", h("strong", "", s.title), h("span", "meta", s.scene))))),
       h("p", "actions", link("#/data", "quiet", "查看伺服器上的錄影"))) }], signal);
     return;
   }
   const [form] = await Promise.all([getJSON(`/api/next/rebuild/${enc(scene)}`, signal), openScene(scene, signal)]);
-  const picked = new Set(form.sessions.filter((s) => s.used).map((s) => s.session));
+  const used = form.sessions.filter((s) => s.used);
+  const picked = new Set((used.length ? used : firstPick(scene, form.sessions)).map((s) => s.session));
   const changes = new Map();
   const invalid = new Set();
   let quality = "standard";
@@ -366,7 +383,7 @@ export function versionsPanel(scene, { versions, enabled }, reload) {
     li.append(link(`/version/${enc(scene)}/${enc(v.run)}/?scene=${enc(scene)}&home=1`, "btn small", "進去看"));
     if (!v.current && enabled) {
       const b = button("使用這個版本", "btn small", async () => {
-        if (!confirm(`要改用 ${when(v.created)} 的版本嗎？「探索」會改成顯示它；現在的版本會留著，可以再換回來。`)) return;
+        if (!confirm(`要使用 ${when(v.created)} 的版本嗎？「探索」會顯示它；其他版本會留著，之後可以再換。`)) return;
         b.disabled = true;
         try {
           await postJSON(`/api/next/versions/${enc(scene)}/${enc(v.run)}/adopt`, {});

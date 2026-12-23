@@ -319,8 +319,10 @@ def wrapper_command(job: Path) -> list[str]:
     return [sys.executable, "-m", "gs3d_pipeline.webui.jobrun", str(job)]
 
 
-def create_job(paths: ProjectPaths, spec: JobSpec, cmd: Sequence[str], now: datetime | None = None) -> Path:
-    base = jobs_dir(paths)
+def create_job(paths: ProjectPaths, spec: JobSpec, cmd: Sequence[str], now: datetime | None = None,
+               base: Path | None = None) -> Path:
+    """base（M11b）：工作資料夾放在哪裡，省略時 workspace/jobs/（新網站的下載放在 workspace/fetch/）。"""
+    base = base if base is not None else jobs_dir(paths)
     base.mkdir(parents=True, exist_ok=True)
     t = now or datetime.now()
     stamp = t.strftime("job_%Y%m%d_%H%M%S")

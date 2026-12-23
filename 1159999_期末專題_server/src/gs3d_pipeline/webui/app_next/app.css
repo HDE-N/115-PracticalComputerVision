@@ -271,6 +271,14 @@ td .tag { margin-left: 10px; }
 .wide .machine h2, .wide > div > .block:only-child > h2 { font-size: clamp(32px, 4.6vw, 70px); }
 
 /* ================ 新增 */
+.gap { margin-top: 22px; }
+.check-card { padding: 22px 30px; }
+.check-card + .check-card { margin-top: 10px; }
+.check-card .job-title { align-items: center; }
+.rows.flat { padding: 10px 0 0; }
+.plain-set { min-width: 0; margin: 0; padding: 0; border: 0; }
+.plain-set legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-width: 380px; }
 .pick { display: flex; flex: 1; align-items: center; gap: 14px; cursor: pointer; }
 .choices { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .head + .choices { margin-top: 30px; }
