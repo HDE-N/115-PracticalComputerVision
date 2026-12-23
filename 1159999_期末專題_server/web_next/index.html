@@ -4,7 +4,7 @@
   正式切換（M10d）之前，舊檢視器 web/index.html 照舊；試用方式：python -m gs3d_pipeline.webui.preview
 
   程式來源：
-    ① 外部（從 jsDelivr CDN 載入，未複製原始碼）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）、
+    ① 外部（M11a 起放在 vendor/，原檔未修改，授權文字在同一個資料夾）：GaussianSplats3D 0.4.7（github.com/mkkellogg/GaussianSplats3D，MIT）、
        three.js 0.160.0（MIT；PerspectiveCamera、examples/jsm 的 OrbitControls）
     ② 本專題既有：export 的 assets/<scene>.json、<scene>.splat、<scene>_walkable.json；
        舊檢視器 web/index.html 的走動、擋牆、環繞、手機搖桿（M7e）
@@ -22,10 +22,9 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-    "@mkkellogg/gaussian-splats-3d": "https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js"
+    "three": "./vendor/three.module.js",
+    "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js",
+    "@mkkellogg/gaussian-splats-3d": "./vendor/gaussian-splats-3d.module.js"
   }
 }
 </script>
@@ -108,12 +107,12 @@
 </div>
 
 <script>
-  // 模組載入失敗（例：連不到 CDN）時，模組程式完全不會執行：20 秒後顯示提示（同舊檢視器）
+  // 模組載入失敗（例：vendor/ 少了檔案）時，模組程式完全不會執行：20 秒後顯示提示（同舊檢視器）
   setTimeout(function () {
     if (window.__moduleLoaded) return;
     document.getElementById("l-title").textContent = "3D 程式沒有載入";
     document.getElementById("l-text").textContent =
-      "這台電腦可能連不到 cdn.jsdelivr.net，或瀏覽器版本太舊。請確認網路，更新瀏覽器後再試一次。";
+      "可能是連線中斷、網站少了檔案（vendor 資料夾），或瀏覽器版本太舊。請重新整理，或更新瀏覽器後再試一次。";
     document.getElementById("l-bar").hidden = true;
     document.getElementById("l-pct").hidden = true;
     document.getElementById("load").classList.add("failed");

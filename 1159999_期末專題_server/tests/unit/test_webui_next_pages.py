@@ -279,7 +279,8 @@ def test_page_scripts() -> None:
         for names, rel in re.findall(r'import \{([^}]+)\} from "(\./[^"]+)"', src):
             target = (f.parent / rel).read_text(encoding="utf-8")
             for n in (x.strip() for x in names.split(",")):
-                assert re.search(rf"export (?:async )?(?:function|const|class) {re.escape(n)}\b", target), f"{f.name}：{n}"
+                pattern = rf"export (?:async )?(?:function|const|class) {re.escape(n)}\b"
+                assert re.search(pattern, target), f"{f.name}：{n}"
         assert "innerHTML" not in re.sub(r"//.*", "", src), f.name          # 內容一律以文字放入
     app = (PV.APP_DIR / "app.js").read_text(encoding="utf-8")
     pages = set(re.findall(r"^  (\w+): \{ title:", app, re.MULTILINE))

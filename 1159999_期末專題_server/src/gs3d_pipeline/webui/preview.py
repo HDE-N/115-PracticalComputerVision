@@ -36,12 +36,12 @@
 
 程式來源：
   ① Flask（路由、jsonify、send_from_directory）、Werkzeug 的開發用伺服器；
-     Python 標準函式庫 argparse、importlib.util、re
+     Python 標準函式庫 argparse、datetime、importlib.util、re
   ② 本專題既有模組：webui/app（web_dir_of、host_name、check_host、LOCAL_HOSTS、CSRF_HEADER）、
      runtime/run（read_latest）、runtime/layout（step_dir）、webui/overview、webui/param_help（M10b）、
      webui/rebuild、schedule、versions（M10c-1）
   ③ 自行撰寫（M10a，2026-12-20）；M10b（同日）：排程、結果、資料、參數說明的路由；
-     M10c-1（2026-12-22）：建立重建、排程、版本的路由
+     M10c-1（2026-12-22）：建立重建、排程、版本的路由；M11a（2026-12-23）：伺服器時區的標頭
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ import math
 import re
 import sys
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -76,6 +77,7 @@ if TYPE_CHECKING:
     from flask.typing import ResponseReturnValue
 
 DEFAULT_PORT = 8091
+OFFSET_HEADER = "X-Gs3d-Utc-Offset"
 APP_DIR = Path(__file__).resolve().with_name("app_next")
 VIEWER_DIR = "web_next"                          # 相對於專案根目錄
 SCENE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -152,6 +154,14 @@ def create_preview_app(paths: ProjectPaths, web_root: Path | None = None, viewer
         if request.method == "POST" and (request.headers.get(CSRF_HEADER) != "1" or not request.is_json):
             return jsonify({"error": f"拒絕：送出要是 JSON、帶 {CSRF_HEADER}: 1"}), 403
         return None
+
+    @app.after_request
+    def server_clock(response: Response) -> Response:
+        """紀錄裡的時間沒有時區：告訴網頁伺服器和 UTC 差幾秒，由瀏覽器換算（app_next/dom.js 的 when）。"""
+        offset = datetime.now().astimezone().utcoffset()
+        if request.path.startswith("/api/") and offset is not None:
+            response.headers[OFFSET_HEADER] = str(int(offset.total_seconds()))
+        return response
 
     @app.get("/")
     def home() -> ResponseReturnValue:

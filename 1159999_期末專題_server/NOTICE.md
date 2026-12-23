@@ -1,6 +1,7 @@
 # 第三方套件、工具與方法
 
-本專案不複製外部原始碼，只呼叫套件 API 或以子行程執行工具。依論文或官方程式的做法自行實作的部分，在程式中以 `# [引用]` 標註。
+除了 `web_next/vendor/` 的兩個網頁函式庫（原檔未修改，附授權文字），本專案不複製外部原始碼，只呼叫套件 API 或以子行程執行工具。
+依論文或官方程式的做法自行實作的部分，在程式中以 `# [引用]` 標註。
 新增依賴前先在此表加一列，並經使用者同意（CONTRIBUTING.md 第 8 節）。
 
 ## Python 套件
@@ -25,8 +26,8 @@
 |------|------|------|------|
 | COLMAP | 4.2.1（conda-forge，CUDA） | BSD-3 | SfM、去畸變、稠密重建 |
 | ffmpeg / ffprobe | 系統 / imageio-ffmpeg | LGPL / GPL | 影片讀取（M6） |
-| GaussianSplats3D | 0.4.7（jsDelivr） | MIT | 網頁檢視器 |
-| three.js | 0.160.0（jsDelivr） | MIT | 網頁檢視器 |
+| GaussianSplats3D | 0.4.7（`web_next/vendor/`；舊檢視器用 jsDelivr） | MIT | 網頁檢視器 |
+| three.js | 0.160.0（`web_next/vendor/`；舊檢視器用 jsDelivr） | MIT | 網頁檢視器 |
 
 ## 方法（論文）
 

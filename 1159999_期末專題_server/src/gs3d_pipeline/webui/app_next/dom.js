@@ -1,6 +1,14 @@
 // 各頁共用的小工具（M10b）：建立元素、讀 API、數字與時間的格式。
 // 所有文字都以 textContent 放入，不用 innerHTML。
-// 程式來源：③ 自行撰寫（2026-12-20）
+// 程式來源：③ 自行撰寫（2026-12-20）；M11a（2026-12-23，第 5.31 節 M）：伺服器的時間換算成瀏覽器的時區
+
+// 伺服器時區和 UTC 差幾秒（每個 /api/ 回應的標頭）。伺服器記的時間沒有時區，要有這個值才能換算
+let serverOffset = null;
+
+function readClock(response) {
+  const v = response.headers.get("X-Gs3d-Utc-Offset");
+  if (v !== null && Number.isFinite(Number(v))) serverOffset = Number(v);
+}
 
 // h("p", "note", "文字", 子元素…)：第二個參數是 class 名稱，其餘是文字或元素（null 略過）
 export function h(tag, cls, ...children) {
@@ -18,6 +26,7 @@ export function link(href, cls, ...children) {
 
 export async function getJSON(url, signal) {
   const r = await fetch(url, { cache: "no-store", signal });
+  readClock(r);
   let body = null;
   try { body = await r.json(); } catch { /* 不是 JSON：下面用狀態碼說明 */ }
   if (!r.ok) throw new Error(body?.error || `HTTP ${r.status}`);
@@ -87,10 +96,26 @@ export function bytes(n) {
   return `${Math.max(Math.round(n / 1e6), n > 0 ? 1 : 0)} MB`;
 }
 
-// "2026-12-19T21:06:52" 或 "2026-12-19 21:06:52" → "12/19 21:06"
+// 時間戳（秒）→ 瀏覽器時區的「12/22 23:00」
+export function localTime(ts) {
+  const d = new Date(ts * 1000);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+const TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/;
+
+// 拍攝、標定的時間：由 Pi 以當地時間記錄，照原樣顯示。"2026-12-19T21:06:52" → "12/19 21:06"
+export function shotTime(text) {
+  const m = TIME_RE.exec(text || "");
+  return m ? `${Number(m[2])}/${Number(m[3])} ${m[4]}:${m[5]}` : "—";
+}
+
+// 伺服器記的時間（沒有時區，"T" 或空白分隔）→ 瀏覽器的時區；不知道伺服器時區時照原樣
 export function when(text) {
-  const m = /^\d{4}-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/.exec(text || "");
-  return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}` : "—";
+  const m = TIME_RE.exec(text || "");
+  if (!m || serverOffset === null) return shotTime(text);
+  return localTime(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) / 1000 - serverOffset);
 }
 
 export function number(v, digits) {

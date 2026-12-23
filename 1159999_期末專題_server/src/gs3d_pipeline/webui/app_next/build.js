@@ -2,8 +2,8 @@
 // M11a（2026-12-23，第 5.31 節 K）：建立頁一個步驟一個畫面；排程的內容分成三份，由工作頁放進各段。
 // 程式來源：③ 自行撰寫（2026-12-22）
 
-import { button, duration, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
-  when } from "./dom.js";
+import { button, duration, getJSON, h, link, localTime, number, pageHead, postJSON, row, scenePills, section, shortName,
+  shotTime, when } from "./dom.js";
 import { flow, screen } from "./flow.js";
 import { openScene, world } from "./world.js";
 
@@ -27,13 +27,6 @@ function estimateText(e) {
   if (e.unknown.length) parts.push(`不含「${e.unknown.join("、")}」（沒有過去的紀錄）`);
   if (e.rough) parts.push("影像會重新挑選，張數不同時差距會很大");
   return parts.join("；");
-}
-
-// 時間戳（秒）→ 瀏覽器時區的「12/22 23:00」
-function localTime(ts) {
-  const d = new Date(ts * 1000);
-  const two = (n) => String(n).padStart(2, "0");
-  return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 // ================================================================ 建立
@@ -196,14 +189,14 @@ export async function buildPage(root, args, signal) {
     const other = s.calibration_ok === false;                    // 內外參不同：不能和這個場景一起重建
     box.disabled = other && !box.checked;
     const detail = [s.mode === "video" ? "錄影" : "照片", s.duration_s ? duration(s.duration_s) : "",
-      s.used ? "目前的版本有用到" : "", other ? `拍攝時用的是 ${when(s.calibrated)} 的標定` : ""].filter(Boolean).join(" · ");
-    return h("li", "row", h("label", "pick", box, h("span", "row-text", h("strong", "", when(s.created)),
+      s.used ? "目前的版本有用到" : "", other ? `拍攝時用的是 ${shotTime(s.calibrated)} 的標定` : ""].filter(Boolean).join(" · ");
+    return h("li", "row", h("label", "pick", box, h("span", "row-text", h("strong", "", shotTime(s.created)),
       h("span", "meta", detail))),
     other ? h("span", "tag fail", "標定不同") : s.calibration_ok === null ? h("span", "tag warn", "沒有標定紀錄") : null);
   });
   const c = form.calibration;
   const calibration = c.calibrated
-    ? `鏡頭標定（內外參）：${when(c.calibrated)}，${c.camera || "USB"} 相機 ${c.n_cameras} 顆。每個場景用自己的標定，只能選同一份標定拍的錄影。`
+    ? `鏡頭標定（內外參）：${shotTime(c.calibrated)}，${c.camera || "USB"} 相機 ${c.n_cameras} 顆。每個場景用自己的標定，只能選同一份標定拍的錄影。`
     : "這個場景沒有鏡頭標定，會由電腦自行估計。";
 
   // ---- 3. 參數
@@ -280,7 +273,7 @@ function planView(p) {
   add("沿用現有的結果", p.reused.join("、"));
   add("原因", p.reasons.map((r) => r.text).join("；"));
   add("調整的參數", changesText(p.changes));
-  add("鏡頭標定", p.calibration.calibrated ? `${when(p.calibration.calibrated)}（${p.calibration.file}）` : "沒有");
+  add("鏡頭標定", p.calibration.calibrated ? `${shotTime(p.calibration.calibrated)}（${p.calibration.file}）` : "沒有");
   add("請注意", p.warnings.join(" "));
   add("預估時間", estimateText(p.estimate));
   return facts;

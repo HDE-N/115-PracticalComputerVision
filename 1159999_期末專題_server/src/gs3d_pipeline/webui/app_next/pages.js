@@ -7,7 +7,7 @@
 
 import { schedulePanels, versionsPanel } from "./build.js";
 import { bytes, duration, fileURL, getJSON, h, link, number, pageHead, postJSON, row, scenePills, section, shortName,
-  when } from "./dom.js";
+  shotTime, when } from "./dom.js";
 import { flow, screen } from "./flow.js";
 import { compareGallery, placeKeys, placesItem, timeBars } from "./showcase.js";
 import { openScene, world } from "./world.js";
@@ -267,12 +267,12 @@ function sessionRow(s) {
   const size = s.duration_s ? duration(s.duration_s) : s.groups ? `${s.groups} 組照片` : "";
   const detail = [s.mode === "video" ? "錄影" : "照片", size, s.cameras ? `${s.cameras} 台相機` : "", bytes(s.bytes),
     s.ended ? "" : "沒有正常結束的紀錄"].filter(Boolean).join(" · ");
-  const li = row(when(s.created), detail, s.ingested ? "已匯入" : "尚未匯入", s.ingested ? "ok" : "");
+  const li = row(shotTime(s.created), detail, s.ingested ? "已匯入" : "尚未匯入", s.ingested ? "ok" : "");
   if (s.contact_sheet) {
     const b = h("button", "btn", "看縮圖");
     b.type = "button";
     b.dataset.photo = fileURL(s.contact_sheet);
-    b.setAttribute("aria-label", `${when(s.created)} 的拍攝內容縮圖`);
+    b.setAttribute("aria-label", `${shotTime(s.created)} 的拍攝內容縮圖`);
     li.append(b);
   }
   return li;

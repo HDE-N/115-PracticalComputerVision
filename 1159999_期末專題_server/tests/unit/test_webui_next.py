@@ -5,7 +5,7 @@ JavaScript 沒有執行環境可以測，這裡只檢查會讓頁面整個壞掉
 
 程式來源：
   ① pytest；Flask test_client；Python 標準函式庫 json、re
-  ③ 自行撰寫（M10a，2026-12-20）
+  ③ 自行撰寫（M10a，2026-12-20）；M11a（2026-12-23）：3D 函式庫在專案內、伺服器時區的標頭
 """
 
 from __future__ import annotations
@@ -120,6 +120,31 @@ def test_html_references_exist(folder: Path) -> None:
         p = (VIEWER / r[len("/viewer/"):] if r.startswith("/viewer/")
              else PV.APP_DIR / r[len("/app/"):] if r.startswith("/app/") else folder / r)
         assert p.is_file(), r
+
+
+def test_viewer_libraries_local() -> None:
+    """3D 函式庫在專案內（M11a）：沒有外部網路也能開；程式 import 的名稱都在 import map。"""
+    html = (VIEWER / "index.html").read_text(encoding="utf-8")
+    found = re.search(r'<script type="importmap">(.*?)</script>', html, re.DOTALL)
+    assert found
+    imports = json.loads(found.group(1))["imports"]
+    for target in imports.values():
+        assert target.startswith("./vendor/") and (VIEWER / target).stat().st_size > 10_000, target
+    sources = [*(VIEWER / "js").glob("*.js"), *(VIEWER / "vendor").glob("*.js")]
+    pattern = re.compile(r"""^(?:import|\}) .*?from ['"]([^./'"][^'"]*)['"]""", re.MULTILINE)
+    for f in sources:
+        used = pattern.findall(f.read_text(encoding="utf-8"))
+        assert set(used) <= set(imports), f.name
+    for name in ("three", "gaussian-splats-3d"):
+        assert "MIT" in (VIEWER / "vendor" / f"LICENSE.{name}.md").read_text(encoding="utf-8")
+
+
+def test_server_clock_header(client: Any) -> None:
+    """網頁用這個標頭把伺服器的時間換算成瀏覽器的時區；只加在 /api/。"""
+    assert abs(int(client.get("/api/next/scenes").headers[PV.OFFSET_HEADER])) <= 14 * 3600
+    assert PV.OFFSET_HEADER not in client.get("/").headers
+    dom = (PV.APP_DIR / "dom.js").read_text(encoding="utf-8")
+    assert f'"{PV.OFFSET_HEADER}"' in dom
 
 
 def test_js_imports_exist() -> None:
